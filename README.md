@@ -1,0 +1,53 @@
+# DADL
+
+DADL (Declarative Application Definition Language) is a declarative language and
+platform for describing, validating, and executing applications from one model.
+
+The repository currently implements the first vertical slice of the language
+toolchain: parsing restricted YAML/JSON, building a typed normalized Application
+Model, static semantic validation, and the `dadl check` CLI.
+
+High-level concept and roadmap: [`docs/concept.md`](docs/concept.md).
+
+## Requirements
+
+- Rust toolchain (`cargo`, `rustc`) for building and testing the CLI.
+- Node.js only for repository SDD tooling (`openspec` is invoked through pinned
+  `npx`; no npm/pnpm manifest is required).
+
+## Usage
+
+```bash
+cargo run -p dadl-cli -- check examples/issue-tracker/dadl.yaml
+cargo run -p dadl-cli -- check examples/issue-tracker/dadl.json
+cargo run -p dadl-cli -- check examples/issue-tracker/dadl.yaml --print-model
+cargo run -p dadl-cli -- check examples/issue-tracker/dadl.yaml --format json
+```
+
+Invalid examples live under `examples/invalid/`.
+
+## Development
+
+```bash
+cargo fmt --workspace -- --check
+cargo clippy --workspace --all-targets -- -D warnings
+cargo test --workspace
+```
+
+SDD checks:
+
+```bash
+node scripts/sdd-state.mjs check
+node scripts/check-change-size.mjs
+npx --yes @fission-ai/openspec@1.15.0 validate --all --strict --no-interactive
+```
+
+## Documentation
+
+- [`docs/language.md`](docs/language.md) — MVP language reference and restricted
+  YAML/JSON profile.
+- [`docs/diagnostics.md`](docs/diagnostics.md) — diagnostic shape, codes, and CLI
+  contract.
+- [`docs/concept.md`](docs/concept.md) — preliminary platform concept and long-term
+  plan.
+- [`openspec/`](openspec/) — SDD specs, changes, and the `sdd-loop` schema.

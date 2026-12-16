@@ -1,0 +1,16 @@
+[package]
+name = "dadl-cli"
+version.workspace = true
+edition.workspace = true
+
+[[bin]]
+name = "dadl"
+path = "src/main.rs"
+
+[dependencies]
+clap.workspace = true
+dadl-analyzer.workspace = true
+dadl-model.workspace = true
+dadl-parser.workspace = true
+serde.workspace = true
+serde_json.workspace = true

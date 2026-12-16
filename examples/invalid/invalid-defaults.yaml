@@ -1,0 +1,20 @@
+version: 1
+application:
+  id: demo
+  name: Demo
+entities:
+  issue:
+    fields:
+      status:
+        type: enum
+        values: [open, done]
+        default: closed
+      count:
+        type: integer
+        default: "many"
+      due:
+        type: date
+        default: 2026-12-17
+      required:
+        type: boolean
+        required: "yes"

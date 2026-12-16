@@ -1,0 +1,12 @@
+{
+  "version": 1,
+  "application": {"id": "demo", "name": "Demo"},
+  "entities": {
+    "issue": {
+      "fields": {
+        "title": {"type": "string"},
+        "title": {"type": "text"}
+      }
+    }
+  }
+}

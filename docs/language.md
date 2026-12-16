@@ -1,0 +1,123 @@
+# DADL MVP language reference
+
+This document describes the first DADL language slice implemented by the `dadl` CLI:
+the document root, entities, MVP field types, constraints, references, and the
+restricted YAML/JSON input profile.
+
+## Document root
+
+A document is a mapping with exactly these root keys:
+
+```yaml
+version: 1
+
+application:
+  id: issue-tracker   # ^[a-z][a-z0-9-]*$
+  name: Issue Tracker # non-empty string
+
+entities:
+  # non-empty mapping of entity names to entity definitions
+```
+
+- `version` is required and MUST be the integer `1`.
+- `application` is required and has only `id` and `name`.
+- `entities` is required, non-empty, and each entity has only `fields`.
+- Unknown keys at the root, in `application`, in an entity, or in a field are rejected.
+- Out-of-scope concepts such as computed fields, permissions, workflows, and storage
+  settings are not part of the MVP language and are rejected as unknown properties.
+
+## Entity and field names
+
+- Entity and field names MUST match `^[a-z][a-z0-9_]*$`.
+- Leading underscores and uppercase letters are rejected.
+- Names are unique within their mapping; duplicate YAML/JSON mapping keys are rejected
+  by the loader.
+- To avoid future system-name collisions, names beginning with `_` are reserved.
+
+## Field types
+
+Every field is a mapping with a required `type`:
+
+| Type | Meaning | Type-specific rules |
+|---|---|---|
+| `string` | Short text value | none |
+| `email` | Email address string | none in the MVP |
+| `text` | Long text value | none |
+| `integer` | Signed 64-bit integer | default MUST be an integer |
+| `decimal` | Exact decimal number | default MUST be an integer or decimal literal |
+| `boolean` | Boolean value | default MUST be a boolean |
+| `date` | Calendar date (`YYYY-MM-DD`) | default MUST be a quoted valid ISO date |
+| `datetime` | Timestamp (RFC 3339) | default MUST be a quoted valid RFC 3339 timestamp |
+| `enum` | One of a declared set of strings | requires non-empty unique `values` |
+| `reference` | Reference to another entity | requires `target` naming a declared entity |
+
+### Constraints
+
+- `required` (optional boolean, default `false`)
+- `unique` (optional boolean, default `false`)
+- `values` (required on `enum`; non-empty list of unique non-empty strings; rejected on
+  other types)
+- `target` (required on `reference`; must name a declared entity; rejected on other
+  types)
+- `default` (optional; must match the field type; enum defaults must be listed in
+  `values`; reference defaults are non-empty strings checked statically in the MVP)
+
+YAML date/datetime defaults must be quoted strings. YAML does not implicitly convert
+unquoted dates or timestamps into date objects in the DADL profile; an unquoted
+`2026-12-17` is a plain string and is rejected where a quoted date default is required.
+`decimal` defaults are normalized to a canonical decimal literal (for example `12.50`
+becomes `12.5`) to avoid floating-point precision loss.
+
+## Restricted YAML and JSON profile
+
+YAML input uses YAML 1.2 with the following restrictions:
+
+- mapping keys MUST be strings (quoted numeric/boolean keys are allowed; unquoted
+  non-string scalars and complex keys are rejected);
+- anchors and aliases are rejected;
+- custom tags (and explicit tags generally) are rejected;
+- duplicate mapping keys are rejected;
+- only plain scalars, quoted scalars, block scalars, sequences, and mappings are
+  accepted;
+- plain scalars are resolved only as null, boolean (`true`/`false` with YAML core
+  case forms), decimal integer, decimal number, or string; dates and timestamps are
+  kept as strings and never implicitly converted.
+
+JSON input is accepted as an alternative authoring format with duplicate-key detection
+and exact decimal literal preservation. YAML and JSON documents that describe the same
+model produce identical canonical JSON from `--print-model`.
+
+## Normalized Application Model
+
+The CLI normalizes a valid document into a typed model:
+
+- entities and fields are ordered lexicographically by name;
+- every field carries `required` and `unique`, materialized to `false` when omitted;
+- enum `values` preserve declaration order;
+- entities have deterministic ids `entity:<name>` and fields have ids
+  `field:<entity>.<field>`;
+- `type` names are lowercase strings;
+- defaults are serialized as their typed values (booleans, integers, strings).
+
+Example:
+
+```json
+{
+  "version": 1,
+  "application": { "id": "issue-tracker", "name": "Issue Tracker" },
+  "entities": {
+    "issue": {
+      "id": "entity:issue",
+      "fields": {
+        "status": {
+          "id": "field:issue.status",
+          "type": "enum",
+          "required": false,
+          "unique": false,
+          "values": ["open", "done"]
+        }
+      }
+    }
+  }
+}
+```

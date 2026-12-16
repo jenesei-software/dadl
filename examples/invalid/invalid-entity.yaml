@@ -1,0 +1,8 @@
+version: 1
+application:
+  id: demo
+  name: Demo
+entities:
+  _bad:
+    extra: true
+    fields: {}

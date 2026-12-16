@@ -1,0 +1,94 @@
+name: sdd-loop
+version: 1
+description: Basic SDD loop — specify → clarify → plan → tasks → implement → verify
+
+artifacts:
+  - id: proposal
+    generates: proposal.md
+    description: Goal, boundaries, acceptance criteria, and affected capabilities
+    template: proposal.md
+    instruction: |
+      Specify phase. Describe WHAT changes and WHY without designing the implementation.
+      Record the goal, context, scope boundaries, acceptance criteria, assumptions,
+      and capabilities. Every new or modified capability must have a delta spec.
+    requires: []
+
+  - id: specs
+    generates: "specs/**/*.md"
+    description: Testable behavior contracts in the OpenSpec format
+    template: spec.md
+    instruction: |
+      Continue the specify phase. Create one delta spec for every capability in proposal.md.
+      Use ADDED, MODIFIED, REMOVED, or RENAMED Requirements headings.
+      State every requirement with SHALL or MUST and give it at least one scenario
+      whose heading is exactly level four: #### Scenario.
+      Give each new capability a Purpose of at least 50 characters.
+    requires:
+      - proposal
+
+  - id: clarify
+    generates: clarify.md
+    description: Uncertainty gate and gap register
+    template: clarify.md
+    instruction: |
+      Clarify phase. Find ambiguity, edge cases, compatibility concerns, security,
+      performance, observability, rollout, and rollback questions.
+      Separate BLOCKER questions from non-blockers. Do not silently decide anything
+      that can alter behavior, approach, or scope. If any BLOCKER remains open,
+      stop and request an architect decision. Set the artifact to CLOSED only
+      after every blocker has an explicit answer. When work returns to an active
+      change, append a rework-history row that records the trigger, classification,
+      return phase, invalidated artifacts, and regression scenario.
+    requires:
+      - proposal
+      - specs
+
+  - id: plan
+    generates: plan.md
+    description: Technical design, risks, and verification strategy
+    template: plan.md
+    instruction: |
+      Plan phase. First confirm that clarify.md contains no open BLOCKER questions.
+      Describe the smallest viable technical approach grounded in the actual project,
+      affected files, key decisions and alternatives, compatibility, risks and
+      mitigations, rollback, and exact verification steps. Return new material
+      decision points to clarify instead of resolving them silently.
+    requires:
+      - clarify
+
+  - id: tasks
+    generates: tasks.md
+    description: Ordered and executable implementation checklist
+    template: tasks.md
+    instruction: |
+      Tasks phase. Break plan.md into small verifiable steps in dependency order.
+      Every step must be a checkbox in the form - [ ] X.Y and name its verification.
+      Do not introduce design decisions that are absent from plan.md.
+    requires:
+      - specs
+      - plan
+
+  - id: verify
+    generates: verify.md
+    description: Evidence-based comparison of implementation and specification
+    template: verify.md
+    instruction: |
+      Verify phase. Create this artifact only after implementation and after all
+      tasks.md checkboxes are complete. For every acceptance criterion and OpenSpec
+      scenario, record the result and verifiable evidence: a test, command, log,
+      or observation. Record CURRENT status, the verification cycle, and the
+      planning and implementation fingerprints printed by the project command.
+      Record deviations and residual gaps. If a criterion fails or an upstream
+      artifact changes, mark verification STALE and return to plan or implement.
+    requires:
+      - tasks
+
+apply:
+  requires: [tasks]
+  tracks: tasks.md
+  instruction: |
+    Implement phase. Read proposal, specs, clarify, plan, and tasks.
+    Complete tasks in order and check each box only after verification.
+    If a new material uncertainty appears, stop and return to clarify or plan.
+    Add a regression scenario before fixing a discovered bug. Do not create
+    verify.md until code implementation is complete.

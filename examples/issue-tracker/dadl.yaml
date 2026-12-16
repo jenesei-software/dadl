@@ -1,0 +1,39 @@
+version: 1
+
+application:
+  id: issue-tracker
+  name: Issue Tracker
+
+entities:
+  user:
+    fields:
+      name:
+        type: string
+        required: true
+      email:
+        type: email
+        required: true
+      role:
+        type: reference
+        target: role
+
+  role:
+    fields:
+      name:
+        type: string
+        required: true
+
+  issue:
+    fields:
+      title:
+        type: string
+        required: true
+      assignee:
+        type: reference
+        target: user
+      status:
+        type: enum
+        values:
+          - open
+          - in_progress
+          - done

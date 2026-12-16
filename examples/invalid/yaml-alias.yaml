@@ -1,0 +1,5 @@
+version: &v 1
+application:
+  id: demo
+  name: Demo
+entities: *v

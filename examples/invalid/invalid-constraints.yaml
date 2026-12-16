@@ -1,0 +1,16 @@
+version: 1
+application:
+  id: demo
+  name: Demo
+entities:
+  issue:
+    fields:
+      status:
+        type: enum
+        values: []
+      owner:
+        type: reference
+      title:
+        type: string
+        values: [a]
+        target: issue

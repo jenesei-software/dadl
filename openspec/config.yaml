@@ -1,0 +1,26 @@
+schema: sdd-loop
+
+context: |
+  Language: English.
+  All project files and OpenSpec artifacts must be written in English.
+  Keep OpenSpec structural headings and SHALL/MUST keywords in English.
+  Before implementation, read AGENTS.md as the project constitution.
+  Do not guess material product or architecture decisions: record them in clarify.md.
+  This repository has no package manager yet. SDD tooling runs on Node.js:
+  invoke the OpenSpec CLI through pinned npx (`npx --yes @fission-ai/openspec@1.15.0`)
+  and run repository SDD guards directly with `node scripts/<file>.mjs`.
+
+rules:
+  proposal:
+    - Keep scope and acceptance criteria observable and implementation-neutral
+  clarify:
+    - Never close the gate while a BLOCKER question has no explicit answer
+  verify:
+    - Every completed criterion must reference concrete evidence
+    - Verification must be CURRENT and fingerprints must match current files
+
+operations:
+  apply:
+    guidance:
+      - Run the SDD state check before declaring implementation complete
+      - Add a regression scenario before fixing a discovered bug

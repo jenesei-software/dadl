@@ -1,0 +1,8 @@
+version: 2
+unknownRoot: true
+
+application:
+  id: Demo_App
+  name: ""
+
+entities: {}

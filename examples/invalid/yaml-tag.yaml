@@ -1,0 +1,9 @@
+version: !!int 1
+application:
+  id: demo
+  name: Demo
+entities:
+  issue:
+    fields:
+      title:
+        type: string

@@ -1,0 +1,21 @@
+[workspace]
+resolver = "3"
+members = [
+  "crates/dadl-model",
+  "crates/dadl-parser",
+  "crates/dadl-analyzer",
+  "crates/dadl-cli",
+]
+
+[workspace.package]
+version = "0.1.0"
+edition = "2024"
+
+[workspace.dependencies]
+clap = { version = "4", features = ["derive"] }
+dadl-analyzer = { path = "crates/dadl-analyzer" }
+dadl-model = { path = "crates/dadl-model" }
+dadl-parser = { path = "crates/dadl-parser" }
+serde = { version = "1", features = ["derive"] }
+serde_json = { version = "1", features = ["arbitrary_precision"] }
+yaml-rust2 = "0.13"

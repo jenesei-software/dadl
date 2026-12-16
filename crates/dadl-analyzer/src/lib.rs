@@ -1,0 +1,1181 @@
+//! Semantic analyzer and normalizer for DADL documents.
+
+use dadl_model::{
+    ApplicationMeta, ApplicationModel, DefaultValue, Diagnostic, EntityModel, FieldModel,
+    FieldType, sort_diagnostics,
+};
+use dadl_parser::{DocumentFormat, RawValue, StringStyle, parse_document};
+use std::collections::{BTreeMap, BTreeSet};
+
+/// Result of validating and normalizing a DADL document.
+#[derive(Debug)]
+pub struct CheckResult {
+    pub valid: bool,
+    pub model: Option<ApplicationModel>,
+    pub diagnostics: Vec<Diagnostic>,
+}
+
+/// Parse, validate, and normalize a DADL document.
+pub fn check_document(source: &str, format: DocumentFormat) -> CheckResult {
+    let root = match parse_document(source, format) {
+        Ok(root) => root,
+        Err(mut diagnostics) => {
+            sort_diagnostics(&mut diagnostics);
+            return CheckResult {
+                valid: false,
+                model: None,
+                diagnostics,
+            };
+        }
+    };
+
+    let (model, mut diagnostics) = analyze_root(&root);
+    sort_diagnostics(&mut diagnostics);
+    let valid = diagnostics.is_empty();
+    CheckResult {
+        valid,
+        model: valid.then_some(model.expect("model exists when document is valid")),
+        diagnostics,
+    }
+}
+
+fn child_path(path: &str, key: &str) -> String {
+    if path == "$" {
+        key.to_string()
+    } else {
+        format!("{path}.{key}")
+    }
+}
+
+fn index_path(path: &str, index: usize) -> String {
+    if path == "$" {
+        format!("$.{index}")
+    } else {
+        format!("{path}.{index}")
+    }
+}
+
+fn matches_name(value: &str, allow_hyphen: bool) -> bool {
+    let mut chars = value.chars();
+    let Some(first) = chars.next() else {
+        return false;
+    };
+    if !first.is_ascii_lowercase() {
+        return false;
+    }
+    chars.all(|ch| {
+        ch.is_ascii_lowercase() || ch.is_ascii_digit() || ch == '_' || (allow_hyphen && ch == '-')
+    })
+}
+
+struct Analyzer {
+    diagnostics: Vec<Diagnostic>,
+}
+
+impl Analyzer {
+    fn new() -> Self {
+        Self {
+            diagnostics: Vec::new(),
+        }
+    }
+
+    fn error(&mut self, code: &str, path: impl Into<String>, message: impl Into<String>) {
+        self.diagnostics
+            .push(Diagnostic::error(code, path, message));
+    }
+
+    fn validate_application(&mut self, application: Option<&RawValue>) -> ApplicationMeta {
+        let Some(application) = application else {
+            self.error(
+                "DADL_MISSING_PROPERTY",
+                "application",
+                "missing required property `application`",
+            );
+            return ApplicationMeta {
+                id: String::new(),
+                name: String::new(),
+            };
+        };
+        let Some(entries) = application.as_mapping() else {
+            self.error(
+                "DADL_INVALID_TYPE",
+                "application",
+                "application must be a mapping",
+            );
+            return ApplicationMeta {
+                id: String::new(),
+                name: String::new(),
+            };
+        };
+
+        for (key, _) in entries {
+            if !matches!(key.as_str(), "id" | "name") {
+                self.error(
+                    "DADL_UNKNOWN_PROPERTY",
+                    child_path("application", key),
+                    format!("unknown application property `{key}`"),
+                );
+            }
+        }
+
+        let id = self.validate_application_id(application.get("id"));
+        let name = self.validate_application_name(application.get("name"));
+        ApplicationMeta { id, name }
+    }
+
+    fn validate_application_id(&mut self, value: Option<&RawValue>) -> String {
+        let Some(value) = value else {
+            self.error(
+                "DADL_MISSING_PROPERTY",
+                "application.id",
+                "missing required property `application.id`",
+            );
+            return String::new();
+        };
+        let Some(text) = value.as_str() else {
+            self.error(
+                "DADL_INVALID_TYPE",
+                "application.id",
+                "application.id must be a string",
+            );
+            return String::new();
+        };
+        if !matches_name(text, true) {
+            self.error(
+                "DADL_INVALID_NAME",
+                "application.id",
+                "application.id must match ^[a-z][a-z0-9-]*$",
+            );
+        }
+        text.to_string()
+    }
+
+    fn validate_application_name(&mut self, value: Option<&RawValue>) -> String {
+        let Some(value) = value else {
+            self.error(
+                "DADL_MISSING_PROPERTY",
+                "application.name",
+                "missing required property `application.name`",
+            );
+            return String::new();
+        };
+        let Some(text) = value.as_str() else {
+            self.error(
+                "DADL_INVALID_TYPE",
+                "application.name",
+                "application.name must be a string",
+            );
+            return String::new();
+        };
+        if text.trim().is_empty() {
+            self.error(
+                "DADL_INVALID_VALUE",
+                "application.name",
+                "application.name must not be empty",
+            );
+        }
+        text.to_string()
+    }
+
+    fn validate_entities(
+        &mut self,
+        entities: Option<&RawValue>,
+        declared_entities: &BTreeSet<String>,
+    ) -> BTreeMap<String, EntityModel> {
+        let Some(entities) = entities else {
+            self.error(
+                "DADL_MISSING_PROPERTY",
+                "entities",
+                "missing required property `entities`",
+            );
+            return BTreeMap::new();
+        };
+        let Some(entries) = entities.as_mapping() else {
+            self.error(
+                "DADL_INVALID_TYPE",
+                "entities",
+                "entities must be a mapping",
+            );
+            return BTreeMap::new();
+        };
+        if entries.is_empty() {
+            self.error(
+                "DADL_INVALID_VALUE",
+                "entities",
+                "entities must declare at least one entity",
+            );
+            return BTreeMap::new();
+        }
+
+        let mut models = BTreeMap::new();
+        for (entity_name, entity_value) in entries {
+            let entity_path = child_path("entities", entity_name);
+            if !matches_name(entity_name, false) {
+                self.error(
+                    "DADL_INVALID_NAME",
+                    &entity_path,
+                    format!("entity name `{entity_name}` must match ^[a-z][a-z0-9_]*$"),
+                );
+            }
+            let Some(entity_entries) = entity_value.as_mapping() else {
+                self.error(
+                    "DADL_INVALID_TYPE",
+                    &entity_path,
+                    "entity must be a mapping",
+                );
+                continue;
+            };
+            for (key, _) in entity_entries {
+                if key != "fields" {
+                    self.error(
+                        "DADL_UNKNOWN_PROPERTY",
+                        child_path(&entity_path, key),
+                        format!("unknown entity property `{key}`"),
+                    );
+                }
+            }
+            let fields = self.validate_fields(
+                entity_name,
+                &entity_path,
+                entity_value.get("fields"),
+                declared_entities,
+            );
+            models.insert(
+                entity_name.clone(),
+                EntityModel {
+                    id: format!("entity:{entity_name}"),
+                    fields,
+                },
+            );
+        }
+        models
+    }
+
+    fn validate_fields(
+        &mut self,
+        entity_name: &str,
+        entity_path: &str,
+        fields: Option<&RawValue>,
+        declared_entities: &BTreeSet<String>,
+    ) -> BTreeMap<String, FieldModel> {
+        let fields_path = child_path(entity_path, "fields");
+        let Some(fields) = fields else {
+            self.error(
+                "DADL_MISSING_PROPERTY",
+                &fields_path,
+                "missing required property `fields`",
+            );
+            return BTreeMap::new();
+        };
+        let Some(entries) = fields.as_mapping() else {
+            self.error(
+                "DADL_INVALID_TYPE",
+                &fields_path,
+                "fields must be a mapping",
+            );
+            return BTreeMap::new();
+        };
+        if entries.is_empty() {
+            self.error(
+                "DADL_INVALID_VALUE",
+                &fields_path,
+                "entity must declare at least one field",
+            );
+            return BTreeMap::new();
+        }
+
+        let mut models = BTreeMap::new();
+        for (field_name, field_value) in entries {
+            let field_path = child_path(&fields_path, field_name);
+            if !matches_name(field_name, false) {
+                self.error(
+                    "DADL_INVALID_NAME",
+                    &field_path,
+                    format!("field name `{field_name}` must match ^[a-z][a-z0-9_]*$"),
+                );
+            }
+            let Some(field_entries) = field_value.as_mapping() else {
+                self.error("DADL_INVALID_TYPE", &field_path, "field must be a mapping");
+                continue;
+            };
+            for (key, _) in field_entries {
+                if !matches!(
+                    key.as_str(),
+                    "type" | "required" | "unique" | "values" | "target" | "default"
+                ) {
+                    self.error(
+                        "DADL_UNKNOWN_PROPERTY",
+                        child_path(&field_path, key),
+                        format!("unknown field property `{key}`"),
+                    );
+                }
+            }
+
+            let required = self.validate_bool_property(
+                field_value.get("required"),
+                &child_path(&field_path, "required"),
+                "required",
+            );
+            let unique = self.validate_bool_property(
+                field_value.get("unique"),
+                &child_path(&field_path, "unique"),
+                "unique",
+            );
+
+            let type_path = child_path(&field_path, "type");
+            let field_type = match field_value.get("type") {
+                None => {
+                    self.error(
+                        "DADL_MISSING_PROPERTY",
+                        &type_path,
+                        "missing required property `type`",
+                    );
+                    None
+                }
+                Some(value) => match value.as_str() {
+                    Some(type_name) => match FieldType::from_name(type_name) {
+                        Some(field_type) => Some(field_type),
+                        None => {
+                            self.error(
+                                "DADL_INVALID_FIELD_TYPE",
+                                &type_path,
+                                format!("unknown field type `{type_name}`"),
+                            );
+                            None
+                        }
+                    },
+                    None => {
+                        self.error(
+                            "DADL_INVALID_FIELD_TYPE",
+                            &type_path,
+                            "field type must be a string",
+                        );
+                        None
+                    }
+                },
+            };
+
+            let values = self.validate_values(field_value.get("values"), &field_path, field_type);
+            let target = self.validate_target(
+                field_value.get("target"),
+                &field_path,
+                field_type,
+                declared_entities,
+            );
+            let default = self.validate_default(
+                field_value.get("default"),
+                &field_path,
+                field_type,
+                values.as_deref().unwrap_or(&[]),
+            );
+
+            let effective_type = field_type.unwrap_or(FieldType::String);
+            let mut model =
+                FieldModel::new(format!("field:{entity_name}.{field_name}"), effective_type);
+            model.required = required;
+            model.unique = unique;
+            if effective_type == FieldType::Enum {
+                model.values = values;
+            }
+            if effective_type == FieldType::Reference {
+                model.target = target;
+            }
+            model.default = default;
+            models.insert(field_name.clone(), model);
+        }
+        models
+    }
+
+    fn validate_bool_property(
+        &mut self,
+        value: Option<&RawValue>,
+        path: &str,
+        property: &str,
+    ) -> bool {
+        match value {
+            None => false,
+            Some(RawValue::Bool(value)) => *value,
+            Some(_) => {
+                self.error(
+                    "DADL_INVALID_TYPE",
+                    path,
+                    format!("`{property}` must be a boolean"),
+                );
+                false
+            }
+        }
+    }
+
+    fn validate_values(
+        &mut self,
+        value: Option<&RawValue>,
+        field_path: &str,
+        field_type: Option<FieldType>,
+    ) -> Option<Vec<String>> {
+        let values_path = child_path(field_path, "values");
+        match field_type {
+            Some(FieldType::Enum) => {}
+            Some(_) => {
+                if value.is_some() {
+                    self.error(
+                        "DADL_INVALID_CONSTRAINT",
+                        &values_path,
+                        "`values` is only allowed on enum fields",
+                    );
+                }
+                return None;
+            }
+            None => return None,
+        }
+
+        let Some(value) = value else {
+            self.error(
+                "DADL_MISSING_PROPERTY",
+                &values_path,
+                "enum field must declare `values`",
+            );
+            return None;
+        };
+        let Some(items) = value.as_sequence() else {
+            self.error(
+                "DADL_INVALID_TYPE",
+                &values_path,
+                "enum values must be a sequence",
+            );
+            return None;
+        };
+        if items.is_empty() {
+            self.error(
+                "DADL_INVALID_CONSTRAINT",
+                &values_path,
+                "enum values must not be empty",
+            );
+            return Some(Vec::new());
+        }
+
+        let mut values = Vec::new();
+        let mut seen = BTreeSet::new();
+        let mut duplicate = false;
+        for (index, item) in items.iter().enumerate() {
+            let item_path = index_path(&values_path, index);
+            match item {
+                RawValue::String { value, .. } if !value.is_empty() => {
+                    if !seen.insert(value.clone()) {
+                        duplicate = true;
+                    }
+                    values.push(value.clone());
+                }
+                RawValue::String { .. } => self.error(
+                    "DADL_INVALID_VALUE",
+                    &item_path,
+                    "enum value must not be empty",
+                ),
+                _ => self.error(
+                    "DADL_INVALID_TYPE",
+                    &item_path,
+                    "enum value must be a string",
+                ),
+            }
+        }
+        if duplicate {
+            self.error(
+                "DADL_INVALID_CONSTRAINT",
+                &values_path,
+                "enum values must be unique",
+            );
+        }
+        Some(values)
+    }
+
+    fn validate_target(
+        &mut self,
+        value: Option<&RawValue>,
+        field_path: &str,
+        field_type: Option<FieldType>,
+        declared_entities: &BTreeSet<String>,
+    ) -> Option<String> {
+        let target_path = child_path(field_path, "target");
+        match field_type {
+            Some(FieldType::Reference) => {}
+            Some(_) => {
+                if value.is_some() {
+                    self.error(
+                        "DADL_INVALID_CONSTRAINT",
+                        &target_path,
+                        "`target` is only allowed on reference fields",
+                    );
+                }
+                return None;
+            }
+            None => return None,
+        }
+
+        let Some(value) = value else {
+            self.error(
+                "DADL_MISSING_PROPERTY",
+                &target_path,
+                "reference field must declare `target`",
+            );
+            return None;
+        };
+        let Some(target) = value.as_str() else {
+            self.error(
+                "DADL_INVALID_TYPE",
+                &target_path,
+                "reference target must be a string",
+            );
+            return None;
+        };
+        if target.is_empty() {
+            self.error(
+                "DADL_INVALID_VALUE",
+                &target_path,
+                "reference target must not be empty",
+            );
+        } else if !declared_entities.contains(target) {
+            self.error(
+                "DADL_UNKNOWN_REFERENCE",
+                &target_path,
+                format!("unknown reference target `{target}`"),
+            );
+        }
+        Some(target.to_string())
+    }
+
+    fn validate_default(
+        &mut self,
+        value: Option<&RawValue>,
+        field_path: &str,
+        field_type: Option<FieldType>,
+        enum_values: &[String],
+    ) -> Option<DefaultValue> {
+        let value = value?;
+        let field_type = field_type?;
+        let default_path = child_path(field_path, "default");
+        let invalid = |analyzer: &mut Self, message: String| {
+            analyzer.error("DADL_INVALID_DEFAULT", &default_path, message);
+            None
+        };
+
+        match field_type {
+            FieldType::String | FieldType::Email | FieldType::Text => match value {
+                RawValue::String { value, .. } => Some(DefaultValue::String(value.clone())),
+                _ => invalid(self, "default must be a string".to_string()),
+            },
+            FieldType::Integer => match value {
+                RawValue::Integer(value) => Some(DefaultValue::Integer(*value)),
+                _ => invalid(self, "default must be an integer".to_string()),
+            },
+            FieldType::Decimal => match value {
+                RawValue::Decimal(value) => Some(DefaultValue::Decimal(value.clone())),
+                RawValue::Integer(value) => Some(DefaultValue::Decimal(value.to_string())),
+                _ => invalid(self, "default must be a decimal number".to_string()),
+            },
+            FieldType::Boolean => match value {
+                RawValue::Bool(value) => Some(DefaultValue::Boolean(*value)),
+                _ => invalid(self, "default must be a boolean".to_string()),
+            },
+            FieldType::Date => match value {
+                RawValue::String {
+                    style: StringStyle::Plain,
+                    ..
+                } => invalid(
+                    self,
+                    "date default must be a quoted ISO-8601 date string (YYYY-MM-DD)".to_string(),
+                ),
+                RawValue::String { value, .. } if is_valid_date(value) => {
+                    Some(DefaultValue::Date(value.clone()))
+                }
+                RawValue::String { .. } => invalid(
+                    self,
+                    "date default must be a valid ISO-8601 date (YYYY-MM-DD)".to_string(),
+                ),
+                _ => invalid(
+                    self,
+                    "date default must be a quoted ISO-8601 date string (YYYY-MM-DD)".to_string(),
+                ),
+            },
+            FieldType::Datetime => match value {
+                RawValue::String {
+                    style: StringStyle::Plain,
+                    ..
+                } => invalid(
+                    self,
+                    "datetime default must be a quoted RFC 3339 timestamp".to_string(),
+                ),
+                RawValue::String { value, .. } if is_valid_rfc3339(value) => {
+                    Some(DefaultValue::DateTime(value.clone()))
+                }
+                RawValue::String { .. } => invalid(
+                    self,
+                    "datetime default must be a valid RFC 3339 timestamp".to_string(),
+                ),
+                _ => invalid(
+                    self,
+                    "datetime default must be a quoted RFC 3339 timestamp".to_string(),
+                ),
+            },
+            FieldType::Enum => match value {
+                RawValue::String { value, .. } if enum_values.contains(value) => {
+                    Some(DefaultValue::String(value.clone()))
+                }
+                RawValue::String { value, .. } => invalid(
+                    self,
+                    format!("enum default `{value}` is not one of the declared values"),
+                ),
+                _ => invalid(
+                    self,
+                    "enum default must be one of the declared string values".to_string(),
+                ),
+            },
+            FieldType::Reference => match value {
+                RawValue::String { value, .. } if !value.is_empty() => {
+                    Some(DefaultValue::String(value.clone()))
+                }
+                _ => invalid(
+                    self,
+                    "reference default must be a non-empty string".to_string(),
+                ),
+            },
+        }
+    }
+}
+
+fn is_valid_date(value: &str) -> bool {
+    parse_date(value).is_some()
+}
+
+fn parse_date(value: &str) -> Option<(i32, u32, u32)> {
+    let bytes = value.as_bytes();
+    if bytes.len() != 10 || bytes[4] != b'-' || bytes[7] != b'-' {
+        return None;
+    }
+    if !bytes[..4].iter().all(u8::is_ascii_digit)
+        || !bytes[5..7].iter().all(u8::is_ascii_digit)
+        || !bytes[8..].iter().all(u8::is_ascii_digit)
+    {
+        return None;
+    }
+    let year: i32 = value[..4].parse().ok()?;
+    let month: u32 = value[5..7].parse().ok()?;
+    let day: u32 = value[8..].parse().ok()?;
+    if year == 0 || !(1..=12).contains(&month) {
+        return None;
+    }
+    let leap = year % 4 == 0 && (year % 100 != 0 || year % 400 == 0);
+    let max_day = match month {
+        1 | 3 | 5 | 7 | 8 | 10 | 12 => 31,
+        4 | 6 | 9 | 11 => 30,
+        2 if leap => 29,
+        2 => 28,
+        _ => return None,
+    };
+    (day >= 1 && day <= max_day).then_some((year, month, day))
+}
+
+fn is_valid_rfc3339(value: &str) -> bool {
+    let bytes = value.as_bytes();
+    if bytes.len() < 20 {
+        return false;
+    }
+    let separator = bytes[10];
+    if separator != b'T' && separator != b't' {
+        return false;
+    }
+    if parse_date(&value[..10]).is_none() {
+        return false;
+    }
+    let time_and_zone = &value[11..];
+    let (time, offset) = if let Some(time) = time_and_zone.strip_suffix(['Z', 'z']) {
+        (time, None)
+    } else if time_and_zone.len() >= 6 {
+        let split = time_and_zone.len() - 6;
+        let zone = &time_and_zone[split..];
+        if zone.as_bytes()[0] != b'+' && zone.as_bytes()[0] != b'-' {
+            return false;
+        }
+        if zone.as_bytes()[3] != b':' {
+            return false;
+        }
+        let hours = &zone[1..3];
+        let minutes = &zone[4..6];
+        if !hours.bytes().all(|byte| byte.is_ascii_digit())
+            || !minutes.bytes().all(|byte| byte.is_ascii_digit())
+        {
+            return false;
+        }
+        let hours: u32 = hours.parse().unwrap_or(99);
+        let minutes: u32 = minutes.parse().unwrap_or(99);
+        if hours > 23 || minutes > 59 {
+            return false;
+        }
+        (&time_and_zone[..split], Some(zone))
+    } else {
+        return false;
+    };
+    let _ = offset;
+
+    let (main_time, fraction) = match time.split_once('.') {
+        Some((main, fraction)) => (main, Some(fraction)),
+        None => (time, None),
+    };
+    if let Some(fraction) = fraction
+        && (fraction.is_empty() || !fraction.bytes().all(|byte| byte.is_ascii_digit()))
+    {
+        return false;
+    }
+    let parts: Vec<&str> = main_time.split(':').collect();
+    if parts.len() != 3 {
+        return false;
+    }
+    if parts
+        .iter()
+        .any(|part| part.len() != 2 || !part.bytes().all(|byte| byte.is_ascii_digit()))
+    {
+        return false;
+    }
+    let hours: u32 = parts[0].parse().unwrap_or(99);
+    let minutes: u32 = parts[1].parse().unwrap_or(99);
+    let seconds: u32 = parts[2].parse().unwrap_or(99);
+    hours <= 23 && minutes <= 59 && seconds <= 59
+}
+
+fn analyze_root(root: &RawValue) -> (Option<ApplicationModel>, Vec<Diagnostic>) {
+    let mut analyzer = Analyzer::new();
+    let Some(entries) = root.as_mapping() else {
+        analyzer.error("DADL_INVALID_TYPE", "$", "document root must be a mapping");
+        return (None, analyzer.diagnostics);
+    };
+
+    for (key, _) in entries {
+        if !matches!(key.as_str(), "version" | "application" | "entities") {
+            analyzer.error(
+                "DADL_UNKNOWN_PROPERTY",
+                key,
+                format!("unknown root property `{key}`"),
+            );
+        }
+    }
+
+    let version = match root.get("version") {
+        None => {
+            analyzer.error(
+                "DADL_MISSING_PROPERTY",
+                "version",
+                "missing required property `version`",
+            );
+            0
+        }
+        Some(RawValue::Integer(1)) => 1,
+        Some(_) => {
+            analyzer.error(
+                "DADL_INVALID_VALUE",
+                "version",
+                "version must be the integer 1",
+            );
+            0
+        }
+    };
+
+    let application = analyzer.validate_application(root.get("application"));
+    let mut declared_entities = BTreeSet::new();
+    if let Some(entities) = root.get("entities")
+        && let Some(entity_entries) = entities.as_mapping()
+    {
+        for (entity_name, _) in entity_entries {
+            declared_entities.insert(entity_name.clone());
+        }
+    }
+    let entities = analyzer.validate_entities(root.get("entities"), &declared_entities);
+
+    let model = ApplicationModel {
+        version,
+        application,
+        entities,
+    };
+    (Some(model), analyzer.diagnostics)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use dadl_model::Severity;
+
+    const MINIMAL: &str = r#"
+version: 1
+application:
+  id: demo-app
+  name: Demo App
+entities:
+  user:
+    fields:
+      name:
+        type: string
+        required: true
+"#;
+
+    fn diagnostics(source: &str) -> Vec<Diagnostic> {
+        check_document(source, DocumentFormat::Yaml).diagnostics
+    }
+
+    fn has(diagnostics: &[Diagnostic], code: &str, path: &str) -> bool {
+        diagnostics
+            .iter()
+            .any(|diagnostic| diagnostic.code == code && diagnostic.path == path)
+    }
+
+    #[test]
+    fn validates_minimal_document() {
+        let result = check_document(MINIMAL, DocumentFormat::Yaml);
+        assert!(result.valid, "{:?}", result.diagnostics);
+        let model = result.model.unwrap();
+        assert_eq!(model.application.id, "demo-app");
+        let field = &model.entities["user"].fields["name"];
+        assert_eq!(field.id, "field:user.name");
+        assert!(field.required);
+        assert!(!field.unique);
+    }
+
+    #[test]
+    fn rejects_invalid_root() {
+        let result = check_document("version: 2\nfoo: bar\n", DocumentFormat::Yaml);
+        assert!(!result.valid);
+        let diagnostics = result.diagnostics;
+        assert!(has(&diagnostics, "DADL_INVALID_VALUE", "version"));
+        assert!(has(&diagnostics, "DADL_UNKNOWN_PROPERTY", "foo"));
+        assert!(has(&diagnostics, "DADL_MISSING_PROPERTY", "application"));
+        assert!(has(&diagnostics, "DADL_MISSING_PROPERTY", "entities"));
+    }
+
+    #[test]
+    fn rejects_invalid_entity_and_field_names() {
+        let source = r#"
+version: 1
+application:
+  id: demo
+  name: Demo
+entities:
+  _bad:
+    fields:
+      BadName:
+        type: string
+"#;
+        let diagnostics = diagnostics(source);
+        assert!(has(&diagnostics, "DADL_INVALID_NAME", "entities._bad"));
+        assert!(has(
+            &diagnostics,
+            "DADL_INVALID_NAME",
+            "entities._bad.fields.BadName"
+        ));
+    }
+
+    #[test]
+    fn accepts_all_mvp_types() {
+        let source = r#"
+version: 1
+application:
+  id: types
+  name: Types
+entities:
+  other:
+    fields:
+      id:
+        type: string
+  record:
+    fields:
+      s:
+        type: string
+      e:
+        type: email
+      t:
+        type: text
+      i:
+        type: integer
+        default: 42
+      d:
+        type: decimal
+        default: 12.50
+      b:
+        type: boolean
+        default: true
+      dt:
+        type: date
+        default: "2026-12-17"
+      ts:
+        type: datetime
+        default: "2026-12-17T12:30:00Z"
+      status:
+        type: enum
+        values: [open, done]
+        default: open
+      ref:
+        type: reference
+        target: other
+        default: abc
+"#;
+        let result = check_document(source, DocumentFormat::Yaml);
+        assert!(result.valid, "{:?}", result.diagnostics);
+        let model = result.model.unwrap();
+        let fields = &model.entities["record"].fields;
+        assert_eq!(fields["i"].default, Some(DefaultValue::Integer(42)));
+        assert_eq!(
+            fields["d"].default,
+            Some(DefaultValue::Decimal("12.5".to_string()))
+        );
+        assert_eq!(
+            fields["dt"].default,
+            Some(DefaultValue::Date("2026-12-17".to_string()))
+        );
+        assert_eq!(
+            fields["status"].values,
+            Some(vec!["open".into(), "done".into()])
+        );
+    }
+
+    #[test]
+    fn rejects_unknown_field_type_and_property() {
+        let source = r#"
+version: 1
+application:
+  id: demo
+  name: Demo
+entities:
+  issue:
+    fields:
+      title:
+        type: strings
+        weird: true
+"#;
+        let diagnostics = diagnostics(source);
+        assert!(has(
+            &diagnostics,
+            "DADL_INVALID_FIELD_TYPE",
+            "entities.issue.fields.title.type"
+        ));
+        assert!(has(
+            &diagnostics,
+            "DADL_UNKNOWN_PROPERTY",
+            "entities.issue.fields.title.weird"
+        ));
+    }
+
+    #[test]
+    fn rejects_invalid_enum_and_reference_constraints() {
+        let source = r#"
+version: 1
+application:
+  id: demo
+  name: Demo
+entities:
+  issue:
+    fields:
+      status:
+        type: enum
+        values: []
+      owner:
+        type: reference
+      title:
+        type: string
+        values: [a]
+        target: issue
+"#;
+        let diagnostics = diagnostics(source);
+        assert!(has(
+            &diagnostics,
+            "DADL_INVALID_CONSTRAINT",
+            "entities.issue.fields.status.values"
+        ));
+        assert!(has(
+            &diagnostics,
+            "DADL_MISSING_PROPERTY",
+            "entities.issue.fields.owner.target"
+        ));
+        assert!(has(
+            &diagnostics,
+            "DADL_INVALID_CONSTRAINT",
+            "entities.issue.fields.title.values"
+        ));
+        assert!(has(
+            &diagnostics,
+            "DADL_INVALID_CONSTRAINT",
+            "entities.issue.fields.title.target"
+        ));
+    }
+
+    #[test]
+    fn rejects_invalid_defaults() {
+        let source = r#"
+version: 1
+application:
+  id: demo
+  name: Demo
+entities:
+  issue:
+    fields:
+      status:
+        type: enum
+        values: [open, done]
+        default: closed
+      count:
+        type: integer
+        default: "many"
+      due:
+        type: date
+        default: 2026-12-17
+      required:
+        type: boolean
+        required: "yes"
+"#;
+        let diagnostics = diagnostics(source);
+        assert!(has(
+            &diagnostics,
+            "DADL_INVALID_DEFAULT",
+            "entities.issue.fields.status.default"
+        ));
+        assert!(has(
+            &diagnostics,
+            "DADL_INVALID_DEFAULT",
+            "entities.issue.fields.count.default"
+        ));
+        assert!(has(
+            &diagnostics,
+            "DADL_INVALID_DEFAULT",
+            "entities.issue.fields.due.default"
+        ));
+        assert!(has(
+            &diagnostics,
+            "DADL_INVALID_TYPE",
+            "entities.issue.fields.required.required"
+        ));
+    }
+
+    #[test]
+    fn rejects_unknown_reference_target() {
+        let source = r#"
+version: 1
+application:
+  id: demo
+  name: Demo
+entities:
+  issue:
+    fields:
+      assignee:
+        type: reference
+        target: user
+"#;
+        let diagnostics = diagnostics(source);
+        assert!(has(
+            &diagnostics,
+            "DADL_UNKNOWN_REFERENCE",
+            "entities.issue.fields.assignee.target"
+        ));
+    }
+
+    #[test]
+    fn collects_multiple_semantic_errors_and_sorts() {
+        let source = r#"
+version: 1
+application:
+  id: demo
+  name: Demo
+entities:
+  a:
+    fields:
+      ref1:
+        type: reference
+        target: missing
+      ref2:
+        type: enum
+        values: [x]
+        default: y
+"#;
+        let diagnostics = diagnostics(source);
+        assert!(diagnostics.len() >= 2);
+        assert!(
+            diagnostics
+                .iter()
+                .any(|diagnostic| diagnostic.code == "DADL_UNKNOWN_REFERENCE")
+        );
+        assert!(
+            diagnostics
+                .iter()
+                .any(|diagnostic| diagnostic.code == "DADL_INVALID_DEFAULT")
+        );
+        let mut sorted = diagnostics.clone();
+        sorted.sort_by(|left, right| {
+            left.path
+                .cmp(&right.path)
+                .then_with(|| left.code.cmp(&right.code))
+                .then_with(|| left.message.cmp(&right.message))
+        });
+        assert_eq!(diagnostics, sorted);
+        assert!(
+            diagnostics
+                .iter()
+                .all(|diagnostic| diagnostic.severity == Severity::Error)
+        );
+    }
+
+    #[test]
+    fn equivalent_yaml_and_json_produce_same_model() {
+        let yaml = r#"
+version: 1
+application:
+  id: demo
+  name: Demo
+entities:
+  issue:
+    fields:
+      status:
+        type: enum
+        values: [open, done]
+        default: open
+"#;
+        let json = r#"{
+          "version": 1,
+          "application": {"id": "demo", "name": "Demo"},
+          "entities": {
+            "issue": {
+              "fields": {
+                "status": {
+                  "type": "enum",
+                  "values": ["open", "done"],
+                  "default": "open"
+                }
+              }
+            }
+          }
+        }"#;
+        let yaml_result = check_document(yaml, DocumentFormat::Yaml);
+        let json_result = check_document(json, DocumentFormat::Json);
+        assert!(yaml_result.valid, "{:?}", yaml_result.diagnostics);
+        assert!(json_result.valid, "{:?}", json_result.diagnostics);
+        assert_eq!(
+            yaml_result.model.unwrap().to_canonical_json(),
+            json_result.model.unwrap().to_canonical_json()
+        );
+    }
+
+    #[test]
+    fn rejects_unknown_out_of_scope_properties() {
+        let source = r#"
+version: 1
+application:
+  id: demo
+  name: Demo
+  computed:
+    total: "1 + 1"
+entities:
+  issue:
+    fields:
+      title:
+        type: string
+"#;
+        let diagnostics = diagnostics(source);
+        assert!(has(
+            &diagnostics,
+            "DADL_UNKNOWN_PROPERTY",
+            "application.computed"
+        ));
+    }
+}

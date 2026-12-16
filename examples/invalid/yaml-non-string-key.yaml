@@ -1,0 +1,9 @@
+version: 1
+application:
+  id: demo
+  name: Demo
+entities:
+  123:
+    fields:
+      title:
+        type: string
