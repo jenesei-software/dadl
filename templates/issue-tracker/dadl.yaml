@@ -1,0 +1,257 @@
+version: 1
+
+application:
+  id: issue-tracker
+  name: Issue Tracker
+
+entities:
+  user:
+    fields:
+      name:
+        type: string
+        required: true
+      email:
+        type: email
+        required: true
+      role:
+        type: reference
+        target: role
+
+  role:
+    fields:
+      name:
+        type: string
+        required: true
+
+  issue:
+    fields:
+      title:
+        type: string
+        required: true
+      assignee:
+        type: reference
+        target: user
+      status:
+        type: enum
+        values:
+          - open
+          - in_progress
+          - done
+      resolution:
+        type: string
+      display:
+        type: string
+        computed: 'concat(title, " [", coalesce(status, "open"), "]")'
+      assignee_label:
+        type: string
+        computed: 'coalesce(assignee.name, "Unassigned")'
+
+permissions:
+  user_entity: user
+  role_field: role
+  role_name_field: name
+  policies:
+    role:
+      read:
+        - admin
+        - member
+      create:
+        - admin
+      update:
+        - admin
+      delete:
+        - admin
+    user:
+      read:
+        - admin
+        - member
+      create:
+        - admin
+      update:
+        - admin
+        - member
+      delete:
+        - admin
+    issue:
+      read:
+        - admin
+        - member
+      create:
+        - admin
+        - member
+      update:
+        - admin
+        - member
+      delete:
+        - admin
+
+workflows:
+  issue:
+    field: status
+    initial: open
+    transitions:
+      - from: open
+        to: in_progress
+        roles:
+          - admin
+          - member
+      - from: in_progress
+        to: done
+        roles:
+          - admin
+          - member
+        set:
+          resolution: done
+      - from: open
+        to: done
+        roles:
+          - admin
+        set:
+          resolution: done
+
+views:
+  default: issue_list
+  navigation:
+    - label: Issues
+      view: issue_list
+    - label: Users
+      view: user_list
+    - label: Roles
+      view: role_list
+  pages:
+    issue_list:
+      type: table
+      entity: issue
+      title: Issues
+      columns:
+        - field: title
+        - field: status
+        - field: assignee_label
+        - field: display
+        - field: resolution
+          visible_when:
+            field: status
+            op: eq
+            value: done
+      filters:
+        - field: status
+          label: Status
+          operators:
+            - eq
+            - ne
+            - in
+            - isnull
+        - field: title
+          label: Title
+          operators:
+            - eq
+            - ne
+        - field: assignee
+          label: Assignee
+          operators:
+            - isnull
+      actions:
+        - kind: create
+          label: New Issue
+          view: issue_form
+        - kind: view
+          label: Open
+          view: issue_detail
+        - kind: edit
+          label: Edit
+          view: issue_form
+        - kind: delete
+          label: Delete
+          visible_when:
+            field: status
+            op: ne
+            value: done
+    issue_form:
+      type: form
+      entity: issue
+      title: Issue Form
+      fields:
+        - field: title
+        - field: assignee
+          label: Assignee
+        - field: status
+        - field: resolution
+          visible_when:
+            field: status
+            op: eq
+            value: done
+      submit_label: Save Issue
+      cancel_view: issue_list
+    issue_detail:
+      type: card
+      entity: issue
+      title: Issue Detail
+      fields:
+        - field: title
+        - field: status
+        - field: assignee_label
+        - field: resolution
+          visible_when:
+            field: status
+            op: eq
+            value: done
+        - field: display
+      actions:
+        - kind: edit
+          label: Edit
+          view: issue_form
+        - kind: delete
+          label: Delete
+          visible_when:
+            field: status
+            op: ne
+            value: done
+        - kind: back
+          label: Back
+          view: issue_list
+    user_list:
+      type: table
+      entity: user
+      title: Users
+      columns:
+        - field: name
+        - field: email
+        - field: role
+      actions:
+        - kind: create
+          label: New User
+          view: user_form
+        - kind: edit
+          label: Edit
+          view: user_form
+    user_form:
+      type: form
+      entity: user
+      title: User Form
+      fields:
+        - field: name
+        - field: email
+        - field: role
+      submit_label: Save User
+      cancel_view: user_list
+    role_list:
+      type: table
+      entity: role
+      title: Roles
+      columns:
+        - field: name
+      actions:
+        - kind: create
+          label: New Role
+          view: role_form
+        - kind: edit
+          label: Edit
+          view: role_form
+    role_form:
+      type: form
+      entity: role
+      title: Role Form
+      fields:
+        - field: name
+      submit_label: Save Role
+      cancel_view: role_list

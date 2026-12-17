@@ -113,6 +113,12 @@ cargo run -p dadl-cli -- check examples/issue-tracker/dadl.yaml
 cargo run -p dadl-cli -- check examples/issue-tracker/dadl.json
 cargo run -p dadl-cli -- check examples/issue-tracker/dadl.yaml --print-model
 cargo run -p dadl-cli -- check examples/issue-tracker/dadl.yaml --format json
+cargo run -p dadl-cli -- inspect examples/issue-tracker/dadl.yaml
+cargo run -p dadl-cli -- graph examples/computed-fields/dadl.yaml --format mermaid
+cargo run -p dadl-cli -- eval examples/computed-fields/dadl.yaml \
+  --entity order --expression "subtotal * 2" \
+  --context '{"price":"10.5","quantity":2}' --format json
+cargo run -p dadl-cli -- init my-app --template issue-tracker
 ```
 
 Run the HTTP Runtime API against PostgreSQL:
@@ -184,4 +190,6 @@ npx --yes @fission-ai/openspec@1.15.0 validate --all --strict --no-interactive
   computed-field evaluation, error mapping, and Issue Tracker walkthrough.
 - [`docs/web-runtime.md`](docs/web-runtime.md) - React web runtime setup, static
   hosting, actor/permissions UI flow, and Issue Tracker walkthrough.
+- [`docs/devtools.md`](docs/devtools.md) - CLI developer tools: model inspection,
+  dependency graphs, expression debugger, templates, and dev workflow.
 - [`openspec/`](openspec/) — SDD specs, changes, and the `sdd-loop` schema.

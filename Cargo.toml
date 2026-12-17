@@ -8,6 +8,7 @@ members = [
   "crates/dadl-data-postgres",
   "crates/dadl-expressions",
   "crates/dadl-dependencies",
+  "crates/dadl-devtools",
   "crates/dadl-runtime",
   "crates/dadl-cli",
 ]
@@ -24,6 +25,7 @@ dadl-analyzer = { path = "crates/dadl-analyzer" }
 dadl-data = { path = "crates/dadl-data" }
 dadl-data-postgres = { path = "crates/dadl-data-postgres" }
 dadl-dependencies = { path = "crates/dadl-dependencies" }
+dadl-devtools = { path = "crates/dadl-devtools" }
 dadl-expressions = { path = "crates/dadl-expressions" }
 dadl-model = { path = "crates/dadl-model" }
 dadl-parser = { path = "crates/dadl-parser" }

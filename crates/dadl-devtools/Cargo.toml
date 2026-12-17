@@ -1,0 +1,12 @@
+[package]
+name = "dadl-devtools"
+version.workspace = true
+edition.workspace = true
+
+[dependencies]
+dadl-analyzer.workspace = true
+dadl-dependencies.workspace = true
+dadl-expressions.workspace = true
+dadl-model.workspace = true
+serde.workspace = true
+serde_json.workspace = true

@@ -1,0 +1,165 @@
+# DADL Developer Tools
+
+`dadl-devtools` (`crates/dadl-devtools`) provides model inspection, computed-field
+dependency graphs, expression debugging, and project templates shared by the `dadl`
+CLI and the Runtime dev API used by DADL Studio.
+
+## `dadl check`
+
+Validate a YAML/JSON model (existing command):
+
+```bash
+cargo run -p dadl-cli -- check examples/issue-tracker/dadl.yaml
+cargo run -p dadl-cli -- check examples/issue-tracker/dadl.yaml --format json
+cargo run -p dadl-cli -- check examples/issue-tracker/dadl.yaml --print-model
+```
+
+## `dadl inspect` — model inspector
+
+Print a structural summary of a valid model:
+
+```bash
+cargo run -p dadl-cli -- inspect examples/issue-tracker/dadl.yaml
+cargo run -p dadl-cli -- inspect examples/issue-tracker/dadl.yaml --format json
+```
+
+Human output includes application metadata, entity/field counts, each entity's fields
+with types/constraints/computed expressions, permissions policies, workflow
+transitions and actions, and views pages/navigation. JSON output serializes the
+`InspectReport`:
+
+```json
+{
+  "application_id": "issue-tracker",
+  "application_name": "Issue Tracker",
+  "entity_count": 3,
+  "field_count": 10,
+  "computed_field_count": 2,
+  "entities": [{"name": "issue", "id": "entity:issue", "fields": []}],
+  "permissions": {"user_entity": "user", "role_field": "role", "role_name_field": "name", "policies": {}},
+  "workflows": [{"entity": "issue", "field": "status", "initial": "open", "transitions": []}],
+  "views": {"default": "issue_list", "navigation": [], "pages": []}
+}
+```
+
+Invalid models print the same diagnostics as `dadl check` and exit `1`.
+
+## `dadl graph` — dependency graph viewer
+
+Show computed-field dependencies and evaluation order per entity:
+
+```bash
+cargo run -p dadl-cli -- graph examples/computed-fields/dadl.yaml
+cargo run -p dadl-cli -- graph examples/computed-fields/dadl.yaml --format json
+cargo run -p dadl-cli -- graph examples/computed-fields/dadl.yaml --format mermaid
+```
+
+Human output example:
+
+```text
+Entity order:
+  evaluation order: greeting, subtotal, doubled
+  - doubled = subtotal * 2
+    dependencies: subtotal
+    external inputs: none
+  - subtotal = price * quantity
+    dependencies: none
+    external inputs: price, quantity
+```
+
+JSON serializes `GraphReport { entities: [{ entity, evaluation_order, nodes: [{ field,
+expression, dependencies, external_inputs }] }] }`. Mermaid emits a
+`flowchart LR` diagram with computed dependency edges (`dependency --> dependent`).
+Models without computed fields print `No computed fields.` / empty entities.
+
+## `dadl eval` — expression debugger
+
+Compile and evaluate an expression in an entity's type environment with JSON context:
+
+```bash
+cargo run -p dadl-cli -- eval examples/computed-fields/dadl.yaml \
+  --entity order \
+  --expression "subtotal * 2" \
+  --context '{"price":"10.5","quantity":2}'
+
+cargo run -p dadl-cli -- eval examples/issue-tracker/dadl.yaml \
+  --entity issue \
+  --expression 'coalesce(assignee.name, "Unassigned")' \
+  --context '{"title":"Fix","status":"open","assignee":null}' \
+  --format json
+```
+
+Behavior:
+
+- Context is a JSON object keyed by entity field names; unknown keys or wrong JSON
+  types produce `DADL_INVALID_CONTEXT`.
+- Missing stored fields default to null; missing reference fields default to a
+  null-shaped object so nested paths/`coalesce` work; reference context values accept
+  objects or null.
+- Context values are converted by model type (integer, decimal string/number,
+  boolean, date/datetime/string).
+- Computed fields referenced by the expression are evaluated automatically in
+  dependency order from the stored-field context unless explicitly supplied in the
+  context; unrelated computed fields are not evaluated.
+- JSON success output: `{ "valid": true, "entity", "expression", "type",
+  "references", "value" }`; human output prints `type`, `references`, and `result`.
+- Failures exit `1` with human error on stderr or JSON
+  `{ "valid": false, "error": { "code", "message" } }` on stdout using codes
+  `DADL_UNKNOWN_ENTITY`, `DADL_INVALID_CONTEXT`, `DADL_INVALID_EXPRESSION`, and
+  `DADL_EVAL_ERROR` (invalid models print normal diagnostics).
+
+## `dadl init` — project templates
+
+Create a new project directory with a valid `dadl.yaml`:
+
+```bash
+cargo run -p dadl-cli -- init my-app
+cargo run -p dadl-cli -- init my-issue-tracker --template issue-tracker
+```
+
+Templates:
+
+- `blank` (default): minimal `my-app` model with a `note` entity (`title`, `done`).
+- `issue-tracker`: full Issue Tracker example with computed fields, permissions,
+  workflows, and views.
+
+`dadl init` creates the directory when absent, writes `dadl.yaml`, prints
+`Created <path> (template: <name>)`, and refuses to overwrite an existing
+`dadl.yaml` (exit `1`; existing file untouched). Filesystem errors exit `1`; invalid
+CLI usage/template names exit `2`.
+
+## Developer workflow and hot reload
+
+```bash
+cargo run -p dadl-cli -- init demo --template issue-tracker
+cargo run -p dadl-cli -- check demo/dadl.yaml
+cargo run -p dadl-cli -- inspect demo/dadl.yaml
+cargo run -p dadl-cli -- graph demo/dadl.yaml --format mermaid
+cargo run -p dadl-cli -- eval demo/dadl.yaml --entity issue \
+  --expression 'concat(title, " [", coalesce(status, "open"), "]")' \
+  --context '{"title":"Demo","status":"open"}'
+```
+
+Frontend applications use Vite dev servers with hot module reload:
+
+```bash
+pnpm --dir apps/web-runtime dev
+```
+
+Vite proxies `/api` and `/health` to the Rust runtime on `http://127.0.0.1:3000`.
+Production builds are served same-origin through `dadl-runtime --web-dir <dist>`
+(see `docs/web-runtime.md`).
+
+## Library API
+
+`dadl-devtools` exposes:
+
+- `inspect_model(&ApplicationModel) -> InspectReport`
+- `dependency_graph(&ApplicationModel) -> Result<GraphReport, ToolError>`
+- `evaluate_expression(&ApplicationModel, entity, expression, &serde_json::Value) ->
+  Result<EvalReport, ToolError>`
+- `TEMPLATES`, `template_by_name(name)` (embedded root `templates/*/dadl.yaml`)
+
+The analyzer exposes `entity_type_environment(model, entity)` for building the same
+cycle-guarded expression type environment used by computed-field validation and
+debugging.

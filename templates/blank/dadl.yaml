@@ -1,0 +1,14 @@
+version: 1
+
+application:
+  id: my-app
+  name: My App
+
+entities:
+  note:
+    fields:
+      title:
+        type: string
+        required: true
+      done:
+        type: boolean

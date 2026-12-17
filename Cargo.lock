@@ -334,6 +334,7 @@ version = "0.1.0"
 dependencies = [
  "clap",
  "dadl-analyzer",
+ "dadl-devtools",
  "dadl-model",
  "dadl-parser",
  "serde",
@@ -371,6 +372,18 @@ name = "dadl-dependencies"
 version = "0.1.0"
 dependencies = [
  "dadl-expressions",
+]
+
+[[package]]
+name = "dadl-devtools"
+version = "0.1.0"
+dependencies = [
+ "dadl-analyzer",
+ "dadl-dependencies",
+ "dadl-expressions",
+ "dadl-model",
+ "serde",
+ "serde_json",
 ]
 
 [[package]]

@@ -10,6 +10,7 @@ path = "src/main.rs"
 [dependencies]
 clap.workspace = true
 dadl-analyzer.workspace = true
+dadl-devtools.workspace = true
 dadl-model.workspace = true
 dadl-parser.workspace = true
 serde.workspace = true

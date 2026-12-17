@@ -2766,6 +2766,25 @@ impl Analyzer {
     }
 }
 
+/// Build the expression type environment for one entity, including nested reference
+/// object types with a cycle guard.
+pub fn entity_type_environment(
+    model: &ApplicationModel,
+    entity_name: &str,
+) -> Option<TypeEnvironment> {
+    let entity = model.entities.get(entity_name)?;
+    let mut environment = TypeEnvironment::new();
+    let mut visiting = BTreeSet::new();
+    visiting.insert(entity_name.to_string());
+    for (field_name, field_model) in &entity.fields {
+        environment.insert(
+            field_name.clone(),
+            field_env_type(field_model, model, &mut visiting),
+        );
+    }
+    Some(environment)
+}
+
 fn field_env_type(
     field: &FieldModel,
     model: &ApplicationModel,
