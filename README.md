@@ -9,6 +9,90 @@ fields, and the `dadl check` CLI), the Data Engine with in-memory and PostgreSQL
 adapters, and the first HTTP Runtime API (`dadl-runtime`) over an Issue Tracker
 vertical slice.
 
+## How DADL works
+
+```mermaid
+flowchart TD
+    MODEL(["<code>dadl.yaml</code> / <code>dadl.json</code><br/>Declarative application model"])
+
+    subgraph LANG["Language toolchain"]
+        direction LR
+        PARSER["parser<br/><code>dadl-parser</code>"]
+        ANALYZER["analyzer<br/><code>dadl-analyzer</code>"]
+        EXPR["expressions<br/><code>dadl-expressions</code>"]
+        DEPS["dependencies<br/><code>dadl-dependencies</code>"]
+        APPMODEL[("Normalized<br/><code>ApplicationModel</code>")]
+        CLI["<code>dadl check</code> CLI"]
+        PARSER --> ANALYZER
+        EXPR --> ANALYZER
+        DEPS --> ANALYZER
+        ANALYZER --> APPMODEL
+        ANALYZER --> CLI
+    end
+
+    MODEL --> PARSER
+
+    subgraph RUNTIME["Runtime startup - <code>dadl-runtime</code>"]
+        direction TB
+        LOAD["Load and analyze model"]
+        COMPARE{"Same content as<br/>active model?"}
+        PLAN["SchemaPlanner<br/>classify changes + backfills"]
+        APPLY["Apply schema plan<br/>transaction + migration history"]
+        SKIP["Reuse active model"]
+        COMPUTED["Compile computed fields<br/>+ dependency graph"]
+        LOAD --> COMPARE
+        COMPARE -->|"no / new"| PLAN
+        PLAN --> APPLY
+        COMPARE -->|"yes"| SKIP
+        APPLY --> COMPUTED
+        SKIP --> COMPUTED
+    end
+
+    APPMODEL --> LOAD
+
+    subgraph DATA["Data Engine - <code>StoragePort</code>"]
+        direction LR
+        PORT["Logical CRUD / queries<br/>transactions / schema plans"]
+        MEMORY["In-memory adapter<br/><code>InMemoryStorage</code>"]
+        POSTGRES["PostgreSQL adapter<br/><code>PostgresStorage</code>"]
+        PORT --> MEMORY
+        PORT --> POSTGRES
+    end
+
+    APPLY --> PORT
+    COMPUTED --> API
+
+    subgraph API["HTTP API - <code>axum</code>"]
+        direction TB
+        ENDPOINTS["<code>/health</code> - <code>/api/model</code><br/>CRUD - list - typed query"]
+        EVAL["Evaluate computed fields on reads<br/>chains + nested references"]
+        ERR["Typed JSON errors<br/>stable status mapping"]
+        ENDPOINTS --> EVAL
+        ENDPOINTS --> ERR
+    end
+
+    CLIENT(["HTTP client"]) --> ENDPOINTS
+    ENDPOINTS -->|"read / write"| PORT
+    POSTGRES --> POSTGRES_DB[("PostgreSQL<br/><code>_dadl</code> metadata + app schema")]
+
+    classDef model fill:#f3eefc,stroke:#7a5ac8,color:#1c2b3a
+    classDef toolchain fill:#eef6ff,stroke:#4a7fc1,color:#1c2b3a
+    classDef runtime fill:#eefbf3,stroke:#3d9a67,color:#1c2b3a
+    classDef data fill:#fff4e5,stroke:#c98428,color:#1c2b3a
+    classDef api fill:#fceef2,stroke:#b5567a,color:#1c2b3a
+
+    class MODEL,APPMODEL,POSTGRES_DB model
+    class PARSER,ANALYZER,EXPR,DEPS,CLI toolchain
+    class LOAD,COMPARE,PLAN,APPLY,SKIP,COMPUTED runtime
+    class PORT,MEMORY,POSTGRES data
+    class ENDPOINTS,EVAL,ERR,CLIENT api
+```
+
+A single DADL model is validated by the language toolchain, synchronized into storage
+by the runtime schema planner, and served through the HTTP API. Reads return stored
+`fields` plus evaluated `computed` values; writes and queries go through the same
+`StoragePort` contract for in-memory or PostgreSQL storage.
+
 High-level concept and roadmap: [`docs/concept.md`](docs/concept.md).
 
 ## Requirements
