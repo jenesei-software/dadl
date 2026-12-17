@@ -1,13 +1,14 @@
 use crate::ddl::{
-    add_column_sql, add_foreign_key_sql, create_table_sql, default_literal, drop_column_sql,
-    drop_table_sql, pg_type, quote_ident, schema_name_for_app,
+    add_column_sql, add_enum_check_sql, add_foreign_key_sql, add_unique_constraint_sql,
+    create_table_sql, default_literal, drop_column_sql, drop_constraint_sql, drop_table_sql,
+    pg_type, quote_ident, schema_name_for_app,
 };
 use crate::sql::{build_query, decode_value, encode_parameter, select_columns};
 use dadl_data::{
-    ApplyOptions, ChangeClass, ComparisonOperator, ConstraintKind, DataError, DataValue,
-    FieldChange, Filter, FilterOperator, IsolationLevel, MigrationRecord, MigrationStatus,
-    NewRecord, Page, PageRequest, Query, Record, RecordId, RecordPatch, SchemaChange,
-    SchemaChangeKind, SchemaPlan, SchemaState, StorageCapabilities, StoragePort,
+    ApplyOptions, BackfillTransformation, ChangeClass, ComparisonOperator, ConstraintKind,
+    DataError, DataValue, FieldChange, Filter, FilterOperator, IsolationLevel, MigrationRecord,
+    MigrationStatus, NewRecord, Page, PageRequest, Query, Record, RecordId, RecordPatch,
+    SchemaChange, SchemaChangeKind, SchemaPlan, SchemaState, StorageCapabilities, StoragePort,
 };
 use dadl_model::{ApplicationModel, DefaultValue, EntityModel, FieldModel, FieldType};
 use serde_json::Value;
@@ -180,15 +181,6 @@ impl PostgresStorage {
                 message: "plan to_version must match target model version".to_string(),
             });
         }
-        if plan
-            .changes
-            .iter()
-            .any(|change| change.class == ChangeClass::Backfill)
-        {
-            return Err(DataError::UnsupportedCapability {
-                capability: "schema change class backfill".to_string(),
-            });
-        }
         let has_destructive = plan
             .changes
             .iter()
@@ -288,11 +280,55 @@ impl PostgresStorage {
                             ),
                         });
                     }
-                    let sql = add_column_sql(schema, entity, field, field_model);
+                    let is_backfill = change.class == ChangeClass::Backfill;
+                    let sql = if is_backfill {
+                        let mut nullable_field = field_model.clone();
+                        nullable_field.required = false;
+                        add_column_sql(schema, entity, field, &nullable_field)
+                    } else {
+                        add_column_sql(schema, entity, field, field_model)
+                    };
                     self.client
                         .batch_execute(&sql)
                         .await
                         .map_err(map_pg_error)?;
+                    if is_backfill {
+                        match &change.transformation {
+                            Some(BackfillTransformation::FillWith(value)) => {
+                                self.fill_column_with_value(
+                                    schema,
+                                    entity,
+                                    field,
+                                    field_model.field_type,
+                                    value,
+                                )
+                                .await?;
+                            }
+                            Some(BackfillTransformation::FillNulls) | None => {
+                                self.fill_column_with_default(schema, entity, field, field_model)
+                                    .await?;
+                            }
+                            Some(_) => {
+                                return Err(DataError::SchemaConflict {
+                                    message: format!(
+                                        "unsupported backfill transformation for `{entity}.{field}`"
+                                    ),
+                                });
+                            }
+                        }
+                        if field_model.required {
+                            let sql = format!(
+                                "ALTER TABLE {}.{} ALTER COLUMN {} SET NOT NULL",
+                                quote_ident(schema),
+                                quote_ident(entity),
+                                quote_ident(field)
+                            );
+                            self.client
+                                .batch_execute(&sql)
+                                .await
+                                .map_err(map_pg_error)?;
+                        }
+                    }
                     if field_model.field_type == FieldType::Reference
                         && field_model.target.is_some()
                     {
@@ -409,8 +445,86 @@ impl PostgresStorage {
                                 .await
                                 .map_err(map_pg_error)?;
                         }
-                        FieldChange::Type { .. } => {
-                            if change.class != ChangeClass::Destructive {
+                        FieldChange::Type { from, to: _ } => {
+                            if change.class == ChangeClass::Destructive {
+                                let drop_sql = drop_column_sql(schema, entity, field);
+                                self.client
+                                    .batch_execute(&drop_sql)
+                                    .await
+                                    .map_err(map_pg_error)?;
+                                let add_sql = add_column_sql(schema, entity, field, field_model);
+                                self.client
+                                    .batch_execute(&add_sql)
+                                    .await
+                                    .map_err(map_pg_error)?;
+                                if field_model.field_type == FieldType::Reference
+                                    && field_model.target.is_some()
+                                {
+                                    deferred_foreign_keys.push((
+                                        entity.clone(),
+                                        field.clone(),
+                                        field_model.clone(),
+                                    ));
+                                }
+                            } else if change.class == ChangeClass::Backfill {
+                                let transformation_ok = match &change.transformation {
+                                    Some(BackfillTransformation::Convert { from: a, to: b }) => {
+                                        a == from && b == &field_model.field_type
+                                    }
+                                    None => true,
+                                    Some(_) => false,
+                                };
+                                if !transformation_ok {
+                                    return Err(DataError::SchemaConflict {
+                                        message: format!(
+                                            "unsupported conversion transformation for `{entity}.{field}`"
+                                        ),
+                                    });
+                                }
+                                self.drop_column_constraints(schema, entity, field, "c")
+                                    .await?;
+                                let drop_default = format!(
+                                    "ALTER TABLE {table} ALTER COLUMN {} DROP DEFAULT",
+                                    quote_ident(field)
+                                );
+                                self.client
+                                    .batch_execute(&drop_default)
+                                    .await
+                                    .map_err(map_pg_error)?;
+                                let from_pg = pg_type(*from);
+                                let to_pg = pg_type(field_model.field_type);
+                                if from_pg != to_pg {
+                                    let sql = format!(
+                                        "ALTER TABLE {table} ALTER COLUMN {} TYPE {to_pg} USING {}::text::{to_pg}",
+                                        quote_ident(field),
+                                        quote_ident(field)
+                                    );
+                                    self.client
+                                        .batch_execute(&sql)
+                                        .await
+                                        .map_err(map_pg_error)?;
+                                }
+                                if let Some(default) = &field_model.default {
+                                    let sql = format!(
+                                        "ALTER TABLE {table} ALTER COLUMN {} SET DEFAULT {}",
+                                        quote_ident(field),
+                                        default_literal(field_model.field_type, default)
+                                    );
+                                    self.client
+                                        .batch_execute(&sql)
+                                        .await
+                                        .map_err(map_pg_error)?;
+                                }
+                                if field_model.field_type == FieldType::Enum
+                                    && let Some(sql) =
+                                        add_enum_check_sql(schema, entity, field, field_model)
+                                {
+                                    self.client
+                                        .batch_execute(&sql)
+                                        .await
+                                        .map_err(map_pg_error)?;
+                                }
+                            } else {
                                 return Err(DataError::SchemaConflict {
                                     message: format!(
                                         "unsupported type alteration class {:?}",
@@ -418,19 +532,53 @@ impl PostgresStorage {
                                     ),
                                 });
                             }
-                            let drop_sql = drop_column_sql(schema, entity, field);
+                        }
+                        FieldChange::Required {
+                            from: false,
+                            to: true,
+                        } => {
+                            self.fill_column_with_default(schema, entity, field, field_model)
+                                .await?;
+                            let sql = format!(
+                                "ALTER TABLE {table} ALTER COLUMN {} SET NOT NULL",
+                                quote_ident(field)
+                            );
                             self.client
-                                .batch_execute(&drop_sql)
+                                .batch_execute(&sql)
                                 .await
                                 .map_err(map_pg_error)?;
-                            let add_sql = add_column_sql(schema, entity, field, field_model);
+                        }
+                        FieldChange::Unique {
+                            from: false,
+                            to: true,
+                        } => {
+                            let sql = add_unique_constraint_sql(schema, entity, field);
                             self.client
-                                .batch_execute(&add_sql)
+                                .batch_execute(&sql)
                                 .await
                                 .map_err(map_pg_error)?;
-                            if field_model.field_type == FieldType::Reference
-                                && field_model.target.is_some()
+                        }
+                        FieldChange::Unique { .. } => {
+                            self.drop_column_constraints(schema, entity, field, "u")
+                                .await?;
+                        }
+                        FieldChange::Values { .. } => {
+                            self.drop_column_constraints(schema, entity, field, "c")
+                                .await?;
+                            if field_model.field_type == FieldType::Enum
+                                && let Some(sql) =
+                                    add_enum_check_sql(schema, entity, field, field_model)
                             {
+                                self.client
+                                    .batch_execute(&sql)
+                                    .await
+                                    .map_err(map_pg_error)?;
+                            }
+                        }
+                        FieldChange::Target { .. } => {
+                            self.drop_column_constraints(schema, entity, field, "f")
+                                .await?;
+                            if field_model.target.is_some() {
                                 deferred_foreign_keys.push((
                                     entity.clone(),
                                     field.clone(),
@@ -577,6 +725,87 @@ impl PostgresStorage {
         Ok(())
     }
 
+    async fn drop_column_constraints(
+        &self,
+        schema: &str,
+        entity: &str,
+        field: &str,
+        constraint_type: &str,
+    ) -> Result<(), DataError> {
+        let rows = self
+            .client
+            .query(
+                "SELECT con.conname::text FROM pg_constraint con \
+                 JOIN pg_class rel ON rel.oid = con.conrelid \
+                 JOIN pg_namespace ns ON ns.oid = rel.relnamespace \
+                 JOIN pg_attribute att ON att.attrelid = rel.oid AND att.attnum = ANY(con.conkey) \
+                 WHERE ns.nspname = $1::text AND rel.relname = $2::text \
+                   AND att.attname = $3::text AND con.contype::text = $4::text \
+                 ORDER BY con.conname",
+                &[&schema, &entity, &field, &constraint_type],
+            )
+            .await
+            .map_err(map_pg_error)?;
+        for row in rows {
+            let constraint: String = row.try_get(0).map_err(map_pg_error)?;
+            let sql = drop_constraint_sql(schema, entity, &constraint);
+            self.client
+                .batch_execute(&sql)
+                .await
+                .map_err(map_pg_error)?;
+        }
+        Ok(())
+    }
+
+    async fn fill_column_with_value(
+        &self,
+        schema: &str,
+        entity: &str,
+        field: &str,
+        field_type: FieldType,
+        value: &DataValue,
+    ) -> Result<(), DataError> {
+        let sql = format!(
+            "UPDATE {}.{} SET {} = $1::text::{}",
+            quote_ident(schema),
+            quote_ident(entity),
+            quote_ident(field),
+            crate::sql::pg_cast(field_type)
+        );
+        let encoded = encode_parameter(value);
+        let param: &(dyn ToSql + Sync) = &encoded;
+        self.client
+            .execute(&sql, &[param])
+            .await
+            .map_err(map_pg_error)?;
+        Ok(())
+    }
+
+    async fn fill_column_with_default(
+        &self,
+        schema: &str,
+        entity: &str,
+        field: &str,
+        field_model: &FieldModel,
+    ) -> Result<(), DataError> {
+        let Some(default) = &field_model.default else {
+            return Ok(());
+        };
+        let sql = format!(
+            "UPDATE {}.{} SET {} = {} WHERE {} IS NULL",
+            quote_ident(schema),
+            quote_ident(entity),
+            quote_ident(field),
+            default_literal(field_model.field_type, default),
+            quote_ident(field)
+        );
+        self.client
+            .batch_execute(&sql)
+            .await
+            .map_err(map_pg_error)?;
+        Ok(())
+    }
+
     fn require_transaction(&self) -> Result<(), DataError> {
         if self.in_transaction {
             Ok(())
@@ -651,8 +880,11 @@ impl StoragePort for PostgresStorage {
             IsolationLevel::RepeatableRead,
             IsolationLevel::Serializable,
         ]);
-        let schema_change_classes =
-            BTreeSet::from([ChangeClass::Additive, ChangeClass::Destructive]);
+        let schema_change_classes = BTreeSet::from([
+            ChangeClass::Additive,
+            ChangeClass::Backfill,
+            ChangeClass::Destructive,
+        ]);
         StorageCapabilities {
             transactions: true,
             isolation_levels,
@@ -1075,9 +1307,11 @@ impl StoragePort for PostgresStorage {
 fn class_matches_change(change: &SchemaChange) -> bool {
     match &change.kind {
         SchemaChangeKind::CreateEntity { .. }
-        | SchemaChangeKind::AddField { .. }
         | SchemaChangeKind::RenameEntity { .. }
         | SchemaChangeKind::RenameField { .. } => change.class == ChangeClass::Additive,
+        SchemaChangeKind::AddField { .. } => {
+            change.class == ChangeClass::Additive || change.class == ChangeClass::Backfill
+        }
         SchemaChangeKind::DropField { .. } | SchemaChangeKind::DropEntity { .. } => {
             change.class == ChangeClass::Destructive
         }

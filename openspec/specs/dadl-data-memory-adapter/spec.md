@@ -90,8 +90,8 @@ total, limit, and offset.
 ### Requirement: Schema state and safe plan application
 
 `schema_state` SHALL return active model and migration history. `apply_schema_plan`
-SHALL require matching `from_version`, apply additive changes, reject backfill with
-`UnsupportedCapability`, and reject destructive with `MigrationRequired` unless
+SHALL require matching `from_version`, apply additive changes, execute backfill
+transformations, and reject destructive changes with `MigrationRequired` unless
 `allow_destructive` is true. Success records applied migration with plan hash and
 activates target; failure records failed migration and keeps previous active state.
 Applying while a transaction is open MUST fail with `SchemaConflict`.
@@ -113,14 +113,14 @@ Applying while a transaction is open MUST fail with `SchemaConflict`.
 
 #### Scenario: Backfill plan unsupported
 
-- **WHEN** a plan contains a backfill change
-- **THEN** apply fails with `UnsupportedCapability` and storage state remains unchanged
+- **WHEN** a plan contains backfill changes with valid data and transformations
+- **THEN** the adapter executes them atomically instead of rejecting them, records applied migration, and activates the target version
 
 ### Requirement: Capability enforcement
 
-`InMemoryStorage` SHALL report only capabilities it implements, including additive
-and destructive schema classes (not backfill), and MUST reject unsupported operations
-such as nested transactions with `UnsupportedCapability` without partial changes.
+`InMemoryStorage` SHALL report only capabilities it implements, including additive,
+backfill, and destructive schema classes, and MUST reject unsupported operations such
+as nested transactions with `UnsupportedCapability` without partial changes.
 
 #### Scenario: Nested transaction is rejected
 

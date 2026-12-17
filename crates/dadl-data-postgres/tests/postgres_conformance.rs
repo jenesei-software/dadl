@@ -137,7 +137,7 @@ async fn postgres_adapter_conformance() {
             .contains(&ChangeClass::Destructive)
     );
     assert!(
-        !capabilities
+        capabilities
             .schema_change_classes
             .contains(&ChangeClass::Backfill)
     );
@@ -710,7 +710,15 @@ async fn postgres_adapter_conformance() {
         .apply_schema_plan(backfill_plan, ApplyOptions::default())
         .await
         .unwrap_err();
-    assert!(matches!(error, DataError::UnsupportedCapability { .. }));
+    assert!(matches!(
+        error,
+        DataError::ConstraintViolation {
+            kind: ConstraintKind::NotNull,
+            ..
+        }
+    ));
+    let state = storage.schema_state().await.unwrap();
+    assert_eq!(state.active_model.as_ref().unwrap().version, 3);
 
     let mismatch_plan = SchemaPlan::new(
         Some(99),
@@ -1099,4 +1107,332 @@ async fn postgres_computed_field_policy() {
         let error = storage.query("order", &invalid).await.unwrap_err();
         assert!(matches!(error, DataError::InvalidQuery { .. }));
     }
+}
+
+fn backfill_model(app_id: &str, version: u32) -> ApplicationModel {
+    let mut name = field("field:order.name", FieldType::String);
+    name.required = true;
+    let mut price = field("field:order.price", FieldType::Integer);
+    price.required = true;
+    let due = field("field:order.due", FieldType::Date);
+    let mut status = field("field:order.status", FieldType::Enum);
+    status.values = Some(vec!["open".to_string(), "done".to_string()]);
+    status.default = Some(DefaultValue::String("open".to_string()));
+    let note = field("field:order.note", FieldType::String);
+    let mut owner = field("field:order.owner", FieldType::Reference);
+    owner.target = Some("user".to_string());
+    ApplicationModel {
+        version,
+        application: ApplicationMeta {
+            id: app_id.to_string(),
+            name: "Backfill Postgres".to_string(),
+        },
+        entities: BTreeMap::from([
+            (
+                "order".to_string(),
+                entity(
+                    "order-core",
+                    vec![
+                        ("name", name),
+                        ("price", price),
+                        ("due", due),
+                        ("status", status),
+                        ("note", note),
+                        ("owner", owner),
+                    ],
+                ),
+            ),
+            (
+                "user".to_string(),
+                entity(
+                    "user-core",
+                    vec![("name", field("field:user.name", FieldType::String))],
+                ),
+            ),
+            (
+                "team".to_string(),
+                entity(
+                    "team-core",
+                    vec![("name", field("field:team.name", FieldType::String))],
+                ),
+            ),
+        ]),
+    }
+}
+
+fn backfill_target_v2(v1: &ApplicationModel) -> ApplicationModel {
+    let mut target = v1.clone();
+    target.version = 2;
+    let order = target.entities.get_mut("order").unwrap();
+    let mut code = field("field:order.code", FieldType::String);
+    code.required = true;
+    order.fields.insert("code".to_string(), code);
+    order.fields.get_mut("price").unwrap().field_type = FieldType::Decimal;
+    order.fields.get_mut("due").unwrap().field_type = FieldType::Datetime;
+    let note = order.fields.get_mut("note").unwrap();
+    note.required = true;
+    note.default = Some(DefaultValue::String("default-note".to_string()));
+    order.fields.get_mut("name").unwrap().unique = true;
+    order.fields.get_mut("status").unwrap().values = Some(vec![
+        "open".to_string(),
+        "done".to_string(),
+        "archived".to_string(),
+    ]);
+    order.fields.get_mut("owner").unwrap().target = Some("team".to_string());
+    target
+}
+
+#[tokio::test]
+async fn postgres_backfill_transformations() {
+    let url = match std::env::var("DADL_TEST_DATABASE_URL") {
+        Ok(value) if !value.trim().is_empty() => value,
+        _ => {
+            eprintln!("skipping postgres backfill test: DADL_TEST_DATABASE_URL is not set");
+            return;
+        }
+    };
+    let app_id = format!("bf-{}", Uuid::new_v4().simple());
+    let mut storage = PostgresStorage::connect(&url, &app_id)
+        .await
+        .expect("connect postgres adapter");
+    let schema = storage.schema_name().to_string();
+    let raw = raw_client(&url).await;
+
+    let v1 = backfill_model(&app_id, 1);
+    storage
+        .apply_schema_plan(SchemaPlanner::plan(None, &v1), ApplyOptions::default())
+        .await
+        .unwrap();
+    storage.begin_transaction().await.unwrap();
+    storage
+        .insert(
+            "order",
+            NewRecord::new(fields(vec![
+                ("name", DataValue::String("A".to_string())),
+                ("price", DataValue::Integer(10)),
+                ("due", DataValue::Date("2026-12-17".to_string())),
+                ("status", DataValue::String("open".to_string())),
+                ("note", DataValue::Null),
+            ])),
+        )
+        .await
+        .unwrap();
+    storage
+        .insert(
+            "order",
+            NewRecord::new(fields(vec![
+                ("name", DataValue::String("B".to_string())),
+                ("price", DataValue::Integer(20)),
+                ("status", DataValue::String("done".to_string())),
+                ("note", DataValue::String("note2".to_string())),
+            ])),
+        )
+        .await
+        .unwrap();
+    storage.commit_transaction().await.unwrap();
+
+    let v2 = backfill_target_v2(&v1);
+    let fill = BTreeMap::from([(
+        "order.code".to_string(),
+        DataValue::String("C1".to_string()),
+    )]);
+    let plan = SchemaPlanner::plan_with_backfills(Some(&v1), &v2, &fill);
+    let migration = storage
+        .apply_schema_plan(plan, ApplyOptions::default())
+        .await
+        .unwrap();
+    assert_eq!(migration.status, dadl_data::MigrationStatus::Applied);
+    assert_eq!(
+        storage
+            .schema_state()
+            .await
+            .unwrap()
+            .active_model
+            .unwrap()
+            .version,
+        2
+    );
+
+    let column_types: Vec<(String, String, String)> = raw
+        .query(
+            "SELECT column_name::text, data_type::text, is_nullable::text \
+             FROM information_schema.columns \
+             WHERE table_schema = $1::text AND table_name = 'order' \
+               AND column_name IN ('code', 'price', 'due', 'note') \
+             ORDER BY column_name",
+            &[&schema],
+        )
+        .await
+        .unwrap()
+        .into_iter()
+        .map(|row| (row.get(0), row.get(1), row.get(2)))
+        .collect();
+    assert_eq!(
+        column_types,
+        vec![
+            ("code".to_string(), "text".to_string(), "NO".to_string()),
+            (
+                "due".to_string(),
+                "timestamp with time zone".to_string(),
+                "YES".to_string()
+            ),
+            ("note".to_string(), "text".to_string(), "NO".to_string()),
+            ("price".to_string(), "numeric".to_string(), "NO".to_string()),
+        ]
+    );
+
+    let unique_constraint_count: i64 = raw
+        .query_one(
+            "SELECT count(*) FROM pg_constraint con \
+             JOIN pg_class rel ON rel.oid = con.conrelid \
+             JOIN pg_namespace ns ON ns.oid = rel.relnamespace \
+             JOIN pg_attribute att ON att.attrelid = rel.oid AND att.attnum = ANY(con.conkey) \
+             WHERE ns.nspname = $1::text AND rel.relname = 'order' \
+               AND con.contype = 'u' AND att.attname = 'name'",
+            &[&schema],
+        )
+        .await
+        .unwrap()
+        .get(0);
+    assert_eq!(unique_constraint_count, 1);
+
+    let fk_target_team: i64 = raw
+        .query_one(
+            "SELECT count(*) FROM pg_constraint con \
+             JOIN pg_class rel ON rel.oid = con.conrelid \
+             JOIN pg_namespace ns ON ns.oid = rel.relnamespace \
+             JOIN pg_class frel ON frel.oid = con.confrelid \
+             JOIN pg_attribute att ON att.attrelid = rel.oid AND att.attnum = ANY(con.conkey) \
+             WHERE ns.nspname = $1::text AND rel.relname = 'order' AND frel.relname = 'team' \
+               AND con.contype = 'f' AND att.attname = 'owner'",
+            &[&schema],
+        )
+        .await
+        .unwrap()
+        .get(0);
+    assert_eq!(fk_target_team, 1);
+
+    let status_check_defs: Vec<String> = raw
+        .query(
+            "SELECT pg_get_constraintdef(con.oid)::text FROM pg_constraint con \
+             JOIN pg_class rel ON rel.oid = con.conrelid \
+             JOIN pg_namespace ns ON ns.oid = rel.relnamespace \
+             JOIN pg_attribute att ON att.attrelid = rel.oid AND att.attnum = ANY(con.conkey) \
+             WHERE ns.nspname = $1::text AND rel.relname = 'order' \
+               AND con.contype = 'c' AND att.attname = 'status'",
+            &[&schema],
+        )
+        .await
+        .unwrap()
+        .into_iter()
+        .map(|row| row.get(0))
+        .collect();
+    assert!(
+        status_check_defs
+            .iter()
+            .any(|definition| definition.contains("archived"))
+    );
+
+    let page = storage
+        .query(
+            "order",
+            &Query::new(PageRequest::new(10, 0)).with_sort(vec![Sort::asc("name")]),
+        )
+        .await
+        .unwrap();
+    assert_eq!(page.total, 2);
+    let first = &page.items[0];
+    assert_eq!(
+        first.fields.get("code"),
+        Some(&DataValue::String("C1".to_string()))
+    );
+    assert_eq!(
+        first.fields.get("price"),
+        Some(&DataValue::Decimal("10".to_string()))
+    );
+    assert_eq!(
+        first.fields.get("due"),
+        Some(&DataValue::DateTime("2026-12-17T00:00:00Z".to_string()))
+    );
+    assert_eq!(
+        first.fields.get("note"),
+        Some(&DataValue::String("default-note".to_string()))
+    );
+    assert_eq!(
+        page.items[1].fields.get("note"),
+        Some(&DataValue::String("note2".to_string()))
+    );
+
+    // Missing required fill rolls back and keeps active v2.
+    let mut v3 = v2.clone();
+    v3.version = 3;
+    let mut missing = field("field:order.missing", FieldType::String);
+    missing.required = true;
+    v3.entities
+        .get_mut("order")
+        .unwrap()
+        .fields
+        .insert("missing".to_string(), missing);
+    let plan_v3 = SchemaPlanner::plan(Some(&v2), &v3);
+    let error = storage
+        .apply_schema_plan(plan_v3, ApplyOptions::default())
+        .await
+        .unwrap_err();
+    assert!(matches!(
+        error,
+        DataError::ConstraintViolation {
+            kind: ConstraintKind::NotNull,
+            ..
+        }
+    ));
+    let state = storage.schema_state().await.unwrap();
+    assert_eq!(state.active_model.as_ref().unwrap().version, 2);
+    assert_eq!(
+        state.migrations.last().unwrap().status,
+        dadl_data::MigrationStatus::Failed
+    );
+    let missing_column_count: i64 = raw
+        .query_one(
+            "SELECT count(*) FROM information_schema.columns \
+             WHERE table_schema = $1::text AND table_name = 'order' AND column_name = 'missing'",
+            &[&schema],
+        )
+        .await
+        .unwrap()
+        .get(0);
+    assert_eq!(missing_column_count, 0);
+
+    // Invalid enum tightening rolls back and keeps active v2.
+    let mut v3_enum = v2.clone();
+    v3_enum.version = 3;
+    v3_enum
+        .entities
+        .get_mut("order")
+        .unwrap()
+        .fields
+        .get_mut("status")
+        .unwrap()
+        .values = Some(vec!["open".to_string()]);
+    let plan_enum = SchemaPlanner::plan(Some(&v2), &v3_enum);
+    let error = storage
+        .apply_schema_plan(plan_enum, ApplyOptions::default())
+        .await
+        .unwrap_err();
+    assert!(matches!(
+        error,
+        DataError::ConstraintViolation {
+            kind: ConstraintKind::Check,
+            ..
+        }
+    ));
+    assert_eq!(
+        storage
+            .schema_state()
+            .await
+            .unwrap()
+            .active_model
+            .unwrap()
+            .version,
+        2
+    );
 }

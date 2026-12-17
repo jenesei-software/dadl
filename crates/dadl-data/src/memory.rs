@@ -6,8 +6,8 @@ use crate::record::{
     DataValue, NewRecord, Record, RecordId, RecordPatch, compare_values, is_valid_decimal_literal,
 };
 use crate::schema::{
-    ApplyOptions, FieldChange, MigrationRecord, MigrationStatus, SchemaChange, SchemaChangeKind,
-    SchemaPlan, SchemaState,
+    ApplyOptions, BackfillTransformation, FieldChange, MigrationRecord, MigrationStatus,
+    SchemaChange, SchemaChangeKind, SchemaPlan, SchemaState,
 };
 use async_trait::async_trait;
 use dadl_model::{ApplicationModel, DefaultValue, EntityModel, FieldModel, FieldType};
@@ -59,8 +59,11 @@ impl StoragePort for InMemoryStorage {
             FilterOperator::IsNull,
         ]);
         let isolation_levels = BTreeSet::from([IsolationLevel::Serializable]);
-        let schema_change_classes =
-            BTreeSet::from([ChangeClass::Additive, ChangeClass::Destructive]);
+        let schema_change_classes = BTreeSet::from([
+            ChangeClass::Additive,
+            ChangeClass::Backfill,
+            ChangeClass::Destructive,
+        ]);
         StorageCapabilities {
             transactions: true,
             isolation_levels,
@@ -378,13 +381,6 @@ fn apply_plan_inner(
             "plan to_version must match target model version",
         ));
     }
-    if plan
-        .changes
-        .iter()
-        .any(|change| change.class == ChangeClass::Backfill)
-    {
-        return Err(DataError::unsupported("schema change class backfill"));
-    }
     let has_destructive = plan
         .changes
         .iter()
@@ -433,19 +429,62 @@ fn apply_plan_inner(
                         "computed field `{entity}.{field}` has no physical column"
                     )));
                 }
-                let table = next.tables.get_mut(entity).ok_or_else(|| {
-                    DataError::schema_conflict(format!("missing table for entity `{entity}`"))
-                })?;
                 let default = default_value_for_field(entity, field, field_model)?;
-                if field_model.required && default.is_none() && !table.is_empty() {
-                    return Err(DataError::schema_conflict(format!(
-                        "adding required field `{entity}.{field}` without default requires backfill"
-                    )));
+                let fill_value = match change.class {
+                    ChangeClass::Additive => {
+                        if field_model.required
+                            && default.is_none()
+                            && next
+                                .tables
+                                .get(entity)
+                                .is_some_and(|table| !table.is_empty())
+                        {
+                            return Err(DataError::schema_conflict(format!(
+                                "adding required field `{entity}.{field}` without default requires backfill"
+                            )));
+                        }
+                        default.clone()
+                    }
+                    ChangeClass::Backfill => match &change.transformation {
+                        Some(BackfillTransformation::FillWith(value)) => Some(value.clone()),
+                        Some(BackfillTransformation::FillNulls) | None => default.clone(),
+                        Some(_) => {
+                            return Err(DataError::schema_conflict(format!(
+                                "unsupported backfill transformation for `{entity}.{field}`"
+                            )));
+                        }
+                    },
+                    ChangeClass::Destructive => {
+                        return Err(DataError::schema_conflict(format!(
+                            "destructive AddField for `{entity}.{field}`"
+                        )));
+                    }
+                };
+                if let Some(value) = &fill_value {
+                    if field_model.required && value.is_null() {
+                        return Err(DataError::constraint(
+                            ConstraintKind::NotNull,
+                            format!("field `{entity}.{field}` is required"),
+                        ));
+                    }
+                    validate_field_value(entity, field, field_model, value)?;
                 }
-                for record in table.values_mut() {
-                    record
-                        .fields
-                        .insert(field.clone(), default.clone().unwrap_or(DataValue::Null));
+                {
+                    let table = next.tables.get_mut(entity).ok_or_else(|| {
+                        DataError::schema_conflict(format!("missing table for entity `{entity}`"))
+                    })?;
+                    for record in table.values_mut() {
+                        record
+                            .fields
+                            .insert(field.clone(), fill_value.clone().unwrap_or(DataValue::Null));
+                    }
+                }
+                validate_existing_field_values(&next.tables, entity, field, field_model)?;
+                if field_model.unique {
+                    validate_unique_values(&next.tables, entity, field)?;
+                }
+                if field_model.field_type == FieldType::Reference {
+                    validate_reference_values(&next.tables, entity, field, field_model)?;
                 }
             }
             SchemaChangeKind::DropField { entity, field } => {
@@ -530,33 +569,89 @@ fn apply_plan_inner(
                         "computed field `{entity}.{field}` has no physical column"
                     )));
                 }
-                let table = next.tables.get_mut(entity).ok_or_else(|| {
-                    DataError::schema_conflict(format!("missing table for entity `{entity}`"))
-                })?;
                 match field_change {
                     FieldChange::Default { .. } => {}
                     FieldChange::Required {
                         from: true,
                         to: false,
                     } => {}
-                    FieldChange::Type { .. } => {
-                        if change.class != ChangeClass::Destructive {
+                    FieldChange::Type { from, to } => {
+                        if change.class == ChangeClass::Destructive {
+                            let table = next.tables.get_mut(entity).ok_or_else(|| {
+                                DataError::schema_conflict(format!(
+                                    "missing table for entity `{entity}`"
+                                ))
+                            })?;
+                            let default = default_value_for_field(entity, field, field_model)?;
+                            for record in table.values_mut() {
+                                record.fields.insert(
+                                    field.clone(),
+                                    default.clone().unwrap_or(DataValue::Null),
+                                );
+                            }
+                        } else if change.class == ChangeClass::Backfill {
+                            let table = next.tables.get_mut(entity).ok_or_else(|| {
+                                DataError::schema_conflict(format!(
+                                    "missing table for entity `{entity}`"
+                                ))
+                            })?;
+                            for record in table.values_mut() {
+                                let current =
+                                    record.fields.get(field).cloned().unwrap_or(DataValue::Null);
+                                let converted = convert_backfill_value(
+                                    entity,
+                                    field,
+                                    field_model,
+                                    *from,
+                                    *to,
+                                    &current,
+                                )?;
+                                record.fields.insert(field.clone(), converted);
+                            }
+                        } else {
                             return Err(DataError::schema_conflict(format!(
                                 "unsupported type alteration class {:?}",
                                 change.class
                             )));
                         }
-                        let default = default_value_for_field(entity, field, field_model)?;
-                        for record in table.values_mut() {
-                            record
-                                .fields
-                                .insert(field.clone(), default.clone().unwrap_or(DataValue::Null));
-                        }
                     }
-                    other => {
-                        return Err(DataError::schema_conflict(format!(
-                            "unsupported alteration {other:?} for `{entity}.{field}`"
-                        )));
+                    FieldChange::Required {
+                        from: false,
+                        to: true,
+                    } => {
+                        let default = default_value_for_field(entity, field, field_model)?;
+                        {
+                            let table = next.tables.get_mut(entity).ok_or_else(|| {
+                                DataError::schema_conflict(format!(
+                                    "missing table for entity `{entity}`"
+                                ))
+                            })?;
+                            for record in table.values_mut() {
+                                let needs_fill =
+                                    record.fields.get(field).is_none_or(DataValue::is_null);
+                                if needs_fill {
+                                    record.fields.insert(
+                                        field.clone(),
+                                        default.clone().unwrap_or(DataValue::Null),
+                                    );
+                                }
+                            }
+                        }
+                        validate_existing_field_values(&next.tables, entity, field, field_model)?;
+                    }
+                    FieldChange::Required { .. } => {}
+                    FieldChange::Unique {
+                        from: false,
+                        to: true,
+                    } => {
+                        validate_unique_values(&next.tables, entity, field)?;
+                    }
+                    FieldChange::Unique { .. } => {}
+                    FieldChange::Values { .. } => {
+                        validate_existing_field_values(&next.tables, entity, field, field_model)?;
+                    }
+                    FieldChange::Target { .. } => {
+                        validate_reference_values(&next.tables, entity, field, field_model)?;
                     }
                 }
             }
@@ -605,9 +700,11 @@ fn apply_plan_inner(
 fn class_matches_change(change: &SchemaChange) -> bool {
     match &change.kind {
         SchemaChangeKind::CreateEntity { .. }
-        | SchemaChangeKind::AddField { .. }
         | SchemaChangeKind::RenameEntity { .. }
         | SchemaChangeKind::RenameField { .. } => change.class == ChangeClass::Additive,
+        SchemaChangeKind::AddField { .. } => {
+            change.class == ChangeClass::Additive || change.class == ChangeClass::Backfill
+        }
         SchemaChangeKind::DropField { .. } | SchemaChangeKind::DropEntity { .. } => {
             change.class == ChangeClass::Destructive
         }
@@ -629,6 +726,150 @@ fn class_matches_change(change: &SchemaChange) -> bool {
             | FieldChange::Target { .. } => change.class == ChangeClass::Backfill,
         },
     }
+}
+
+fn validate_existing_field_values(
+    tables: &BTreeMap<String, BTreeMap<Uuid, Record>>,
+    entity: &str,
+    field: &str,
+    field_model: &FieldModel,
+) -> Result<(), DataError> {
+    let table = tables.get(entity).ok_or_else(|| {
+        DataError::schema_conflict(format!("missing table for entity `{entity}`"))
+    })?;
+    for record in table.values() {
+        let value = record.fields.get(field).unwrap_or(&DataValue::Null);
+        if field_model.required && value.is_null() {
+            return Err(DataError::constraint(
+                ConstraintKind::NotNull,
+                format!("field `{entity}.{field}` is required"),
+            ));
+        }
+        validate_field_value(entity, field, field_model, value)?;
+    }
+    Ok(())
+}
+
+fn validate_unique_values(
+    tables: &BTreeMap<String, BTreeMap<Uuid, Record>>,
+    entity: &str,
+    field: &str,
+) -> Result<(), DataError> {
+    let table = tables.get(entity).ok_or_else(|| {
+        DataError::schema_conflict(format!("missing table for entity `{entity}`"))
+    })?;
+    let mut seen = Vec::new();
+    for record in table.values() {
+        let Some(value) = record.fields.get(field) else {
+            continue;
+        };
+        if value.is_null() {
+            continue;
+        }
+        if seen.contains(value) {
+            return Err(DataError::constraint(
+                ConstraintKind::Unique,
+                format!("duplicate value for unique field `{entity}.{field}`"),
+            ));
+        }
+        seen.push(value.clone());
+    }
+    Ok(())
+}
+
+fn validate_reference_values(
+    tables: &BTreeMap<String, BTreeMap<Uuid, Record>>,
+    entity: &str,
+    field: &str,
+    field_model: &FieldModel,
+) -> Result<(), DataError> {
+    let table = tables.get(entity).ok_or_else(|| {
+        DataError::schema_conflict(format!("missing table for entity `{entity}`"))
+    })?;
+    let target_name = field_model.target.as_deref().ok_or_else(|| {
+        DataError::schema_conflict(format!("reference field `{entity}.{field}` has no target"))
+    })?;
+    let target_table = tables.get(target_name);
+    for record in table.values() {
+        match record.fields.get(field) {
+            None | Some(DataValue::Null) => {}
+            Some(DataValue::Uuid(id)) => {
+                if !target_table.is_some_and(|target| target.contains_key(id)) {
+                    return Err(DataError::constraint(
+                        ConstraintKind::ForeignKey,
+                        format!(
+                            "reference field `{entity}.{field}` points to missing `{target_name}` record"
+                        ),
+                    ));
+                }
+            }
+            Some(_) => {
+                return Err(DataError::constraint(
+                    ConstraintKind::Check,
+                    format!("reference field `{entity}.{field}` must contain UUID values"),
+                ));
+            }
+        }
+    }
+    Ok(())
+}
+
+fn convert_backfill_value(
+    entity: &str,
+    field: &str,
+    field_model: &FieldModel,
+    from: FieldType,
+    to: FieldType,
+    value: &DataValue,
+) -> Result<DataValue, DataError> {
+    if value.is_null() {
+        return Ok(DataValue::Null);
+    }
+    let converted = match (from, to) {
+        (
+            FieldType::String | FieldType::Email | FieldType::Text | FieldType::Enum,
+            FieldType::String | FieldType::Email | FieldType::Text | FieldType::Enum,
+        ) => match value {
+            DataValue::String(value) => DataValue::String(value.clone()),
+            _ => {
+                return Err(DataError::constraint(
+                    ConstraintKind::Check,
+                    format!("field `{entity}.{field}` cannot convert non-string value"),
+                ));
+            }
+        },
+        (FieldType::Integer, FieldType::Decimal) => match value {
+            DataValue::Integer(value) => DataValue::Decimal(value.to_string()),
+            _ => {
+                return Err(DataError::constraint(
+                    ConstraintKind::Check,
+                    format!("field `{entity}.{field}` cannot convert non-integer value"),
+                ));
+            }
+        },
+        (FieldType::Date, FieldType::Datetime) => match value {
+            DataValue::Date(value) => DataValue::DateTime(format!("{value}T00:00:00Z")),
+            _ => {
+                return Err(DataError::constraint(
+                    ConstraintKind::Check,
+                    format!("field `{entity}.{field}` cannot convert non-date value"),
+                ));
+            }
+        },
+        _ => {
+            return Err(DataError::schema_conflict(format!(
+                "unsupported type conversion `{from:?}` -> `{to:?}` for `{entity}.{field}`"
+            )));
+        }
+    };
+    if field_model.required && converted.is_null() {
+        return Err(DataError::constraint(
+            ConstraintKind::NotNull,
+            format!("field `{entity}.{field}` is required"),
+        ));
+    }
+    validate_field_value(entity, field, field_model, &converted)?;
+    Ok(converted)
 }
 
 fn reject_unknown_fields(

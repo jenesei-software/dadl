@@ -16,7 +16,7 @@ pub use port::StoragePort;
 pub use query::{ComparisonOperator, Filter, Page, PageRequest, Query, Sort, SortDirection};
 pub use record::{DataValue, NewRecord, Record, RecordId, RecordPatch};
 pub use schema::{
-    ApplyOptions, FieldChange, MigrationRecord, MigrationStatus, SchemaChange, SchemaChangeKind,
-    SchemaPlan, SchemaState,
+    ApplyOptions, BackfillTransformation, FieldChange, MigrationRecord, MigrationStatus,
+    SchemaChange, SchemaChangeKind, SchemaPlan, SchemaState,
 };
 pub use schema_planner::SchemaPlanner;

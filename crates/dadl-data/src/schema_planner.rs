@@ -1,5 +1,8 @@
 use crate::capabilities::ChangeClass;
-use crate::schema::{FieldChange, SchemaChange, SchemaChangeKind, SchemaPlan};
+use crate::record::DataValue;
+use crate::schema::{
+    BackfillTransformation, FieldChange, SchemaChange, SchemaChangeKind, SchemaPlan,
+};
 use dadl_model::{ApplicationModel, EntityModel, FieldModel, FieldType};
 use std::collections::BTreeMap;
 
@@ -9,8 +12,17 @@ pub struct SchemaPlanner;
 impl SchemaPlanner {
     /// Build a deterministic schema plan from the current active model to the target.
     pub fn plan(current: Option<&ApplicationModel>, target: &ApplicationModel) -> SchemaPlan {
+        Self::plan_with_backfills(current, target, &BTreeMap::new())
+    }
+
+    /// Build a plan attaching explicit fill values for required backfills.
+    pub fn plan_with_backfills(
+        current: Option<&ApplicationModel>,
+        target: &ApplicationModel,
+        backfills: &BTreeMap<String, DataValue>,
+    ) -> SchemaPlan {
         let from_version = current.map(|model| model.version);
-        let changes = plan_changes(current, target);
+        let changes = plan_changes(current, target, backfills);
         SchemaPlan::new(from_version, target.version, changes, target.clone())
     }
 }
@@ -35,6 +47,7 @@ pub fn is_safe_type_conversion(from: FieldType, to: FieldType) -> bool {
 fn plan_changes(
     current: Option<&ApplicationModel>,
     target: &ApplicationModel,
+    backfills: &BTreeMap<String, DataValue>,
 ) -> Vec<SchemaChange> {
     let Some(current) = current else {
         return initial_changes(target);
@@ -79,6 +92,7 @@ fn plan_changes(
             target_entity_name,
             current_entity,
             target_entity,
+            backfills,
         ));
     }
 
@@ -155,6 +169,7 @@ fn plan_entity_fields(
     target_entity_name: &str,
     current_entity: &EntityModel,
     target_entity: &EntityModel,
+    backfills: &BTreeMap<String, DataValue>,
 ) -> Vec<SchemaChange> {
     let current_fields = fields_by_id(current_entity);
     let target_fields = fields_by_id(target_entity);
@@ -180,28 +195,40 @@ fn plan_entity_fields(
                     },
                 ));
             }
-            for (class, change) in field_changes(current_field, target_field) {
-                changes.push(SchemaChange::new(
+            for (class, change, transformation) in field_changes(current_field, target_field) {
+                let mut schema_change = SchemaChange::new(
                     class,
                     SchemaChangeKind::AlterField {
                         entity: target_entity_name.to_string(),
                         field: target_field_name.clone(),
                         change,
                     },
-                ));
+                );
+                if let Some(transformation) = transformation {
+                    schema_change = schema_change.with_transformation(transformation);
+                }
+                changes.push(schema_change);
             }
-        } else {
-            let class = if !target_field.required || target_field.default.is_some() {
-                ChangeClass::Additive
-            } else {
-                ChangeClass::Backfill
-            };
+        } else if !target_field.required || target_field.default.is_some() {
             changes.push(SchemaChange::new(
-                class,
+                ChangeClass::Additive,
                 SchemaChangeKind::AddField {
                     entity: target_entity_name.to_string(),
                     field: target_field_name.clone(),
                 },
+            ));
+        } else {
+            let key = format!("{target_entity_name}.{target_field_name}");
+            let transformation = match backfills.get(&key) {
+                Some(value) => BackfillTransformation::FillWith(value.clone()),
+                None => BackfillTransformation::FillNulls,
+            };
+            changes.push(SchemaChange::backfill(
+                SchemaChangeKind::AddField {
+                    entity: target_entity_name.to_string(),
+                    field: target_field_name.clone(),
+                },
+                transformation,
             ));
         }
     }
@@ -226,27 +253,39 @@ fn plan_entity_fields(
     changes
 }
 
-fn field_changes(current: &FieldModel, target: &FieldModel) -> Vec<(ChangeClass, FieldChange)> {
+fn field_changes(
+    current: &FieldModel,
+    target: &FieldModel,
+) -> Vec<(ChangeClass, FieldChange, Option<BackfillTransformation>)> {
     let mut changes = Vec::new();
     if current.field_type != target.field_type {
-        let class = if is_safe_type_conversion(current.field_type, target.field_type) {
+        let safe = is_safe_type_conversion(current.field_type, target.field_type);
+        let class = if safe {
             ChangeClass::Backfill
         } else {
             ChangeClass::Destructive
         };
+        let transformation = safe.then_some(BackfillTransformation::Convert {
+            from: current.field_type,
+            to: target.field_type,
+        });
         changes.push((
             class,
             FieldChange::Type {
                 from: current.field_type,
                 to: target.field_type,
             },
+            transformation,
         ));
     }
     if current.required != target.required {
-        let class = if current.required && !target.required {
-            ChangeClass::Additive
+        let (class, transformation) = if current.required && !target.required {
+            (ChangeClass::Additive, None)
         } else {
-            ChangeClass::Backfill
+            (
+                ChangeClass::Backfill,
+                Some(BackfillTransformation::FillNulls),
+            )
         };
         changes.push((
             class,
@@ -254,6 +293,7 @@ fn field_changes(current: &FieldModel, target: &FieldModel) -> Vec<(ChangeClass,
                 from: current.required,
                 to: target.required,
             },
+            transformation,
         ));
     }
     if current.unique != target.unique {
@@ -263,6 +303,7 @@ fn field_changes(current: &FieldModel, target: &FieldModel) -> Vec<(ChangeClass,
                 from: current.unique,
                 to: target.unique,
             },
+            Some(BackfillTransformation::Validate),
         ));
     }
     if current.values != target.values {
@@ -272,6 +313,7 @@ fn field_changes(current: &FieldModel, target: &FieldModel) -> Vec<(ChangeClass,
                 from: current.values.clone(),
                 to: target.values.clone(),
             },
+            Some(BackfillTransformation::RebuildConstraint),
         ));
     }
     if current.target != target.target {
@@ -281,6 +323,7 @@ fn field_changes(current: &FieldModel, target: &FieldModel) -> Vec<(ChangeClass,
                 from: current.target.clone(),
                 to: target.target.clone(),
             },
+            Some(BackfillTransformation::RebuildConstraint),
         ));
     }
     if current.default != target.default {
@@ -290,6 +333,7 @@ fn field_changes(current: &FieldModel, target: &FieldModel) -> Vec<(ChangeClass,
                 from: current.default.clone(),
                 to: target.default.clone(),
             },
+            None,
         ));
     }
     changes

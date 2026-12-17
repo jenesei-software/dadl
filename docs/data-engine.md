@@ -275,9 +275,19 @@ entity renames, retained-entity field changes, entity drops, entity creates.
 Type changes are classified as safe `Backfill` (`string`/`email`/`text`/`enum` family,
 `integer -> decimal`, `date -> datetime`) or `Destructive` otherwise. Metadata changes:
 `required true -> false` and `default` changes are `Additive`; `required false -> true`,
-`unique`, `enum values`, and reference `target` changes are `Backfill`. Backfill
-changes still require an explicit transformation step and are rejected by current
-adapters with `UnsupportedCapability`.
+`unique`, `enum values`, and reference `target` changes are `Backfill`.
+
+Backfill changes carry an explicit `BackfillTransformation` (`Convert` for safe type
+conversion, `FillNulls`/`FillWith(DataValue)` for required fills, `Validate` for unique
+changes, `RebuildConstraint` for enum values/reference target), included in the plan
+hash. `SchemaPlanner::plan_with_backfills(current, target, &BTreeMap<String, DataValue>)`
+accepts explicit fill values keyed by `"<entity>.<field>"`; `plan` uses an empty map.
+Both adapters advertise `Additive`, `Backfill`, and `Destructive` classes and execute
+backfill plans: memory converts/fills/validates over cloned state; PostgreSQL runs
+transactional DDL/DML (nullable add + fill + SET NOT NULL, type conversion USING cast,
+unique/check/FK rebuild) and rolls back with failed migration history on validation
+errors. Backfill failures surface stable `ConstraintViolation` kinds (`NotNull`,
+`Unique`, `Check`, `ForeignKey`) or `SchemaConflict` for unsupported conversions.
 
 The schema planner compares the active model version and recorded schema state with
 the target model and produces an ordered, inspectable `SchemaPlan` without modifying
@@ -303,8 +313,9 @@ target object, and any backfill description.
 ### 7.3 Safe apply, opt-in, history, and activation
 
 - Additive changes may be applied automatically in plan order.
-- Backfill changes must name their data transformation and result and run as an
-  explicit backfill step.
+- Backfill changes execute their declared `BackfillTransformation` atomically as part
+  of the schema-application transaction; validation data failures roll back and record
+  failed migration history without activating the target version.
 - Destructive changes MUST NOT apply automatically. They require explicit opt-in;
   without opt-in, applying the plan fails with `MigrationRequired` or a blocked-plan
   result and storage stays unchanged. No automatic `DROP` is permitted.
@@ -370,9 +381,10 @@ Planned/remaining follow-ups:
    follow-up.
 2. **`implement-data-engine-port`** — implemented in `crates/dadl-data`.
 3. **`implement-postgres-data-adapter`** — implemented in `crates/dadl-data-postgres`;
-   automatic schema planner (`SchemaPlanner` in `dadl-data`) and planner-generated
-   rename/additive alteration execution are implemented in both adapters. Connection
-   pooling/reconnect/TLS and backfill transformation execution remain follow-ups.
+   automatic schema planner (`SchemaPlanner` in `dadl-data`), rename/additive alteration
+   execution, and backfill transformations (`BackfillTransformation`,
+   `plan_with_backfills`, adapter conversion/fill/constraint rebuild) are implemented in
+   both adapters. Connection pooling/reconnect/TLS remain follow-ups.
 4. **`add-expression-engine`** — standalone typed expression engine implemented in
    `crates/dadl-expressions`; **`add-dependency-engine`** — dependency graph/order and
    incremental recomputation implemented in `crates/dadl-dependencies`;

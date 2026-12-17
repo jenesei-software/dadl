@@ -182,6 +182,49 @@ pub fn drop_table_sql(schema: &str, entity_name: &str) -> String {
     )
 }
 
+pub fn add_unique_constraint_sql(schema: &str, entity_name: &str, field_name: &str) -> String {
+    let constraint = constraint_name("uniq", &[entity_name, field_name]);
+    format!(
+        "ALTER TABLE {}.{} ADD CONSTRAINT {} UNIQUE ({})",
+        quote_ident(schema),
+        quote_ident(entity_name),
+        quote_ident(&constraint),
+        quote_ident(field_name)
+    )
+}
+
+pub fn add_enum_check_sql(
+    schema: &str,
+    entity_name: &str,
+    field_name: &str,
+    field: &FieldModel,
+) -> Option<String> {
+    let values = field.values.as_ref()?;
+    let constraint = constraint_name("chk", &[entity_name, field_name]);
+    let list = values
+        .iter()
+        .map(|value| quote_literal(value))
+        .collect::<Vec<_>>()
+        .join(", ");
+    Some(format!(
+        "ALTER TABLE {}.{} ADD CONSTRAINT {} CHECK ({} IN ({}))",
+        quote_ident(schema),
+        quote_ident(entity_name),
+        quote_ident(&constraint),
+        quote_ident(field_name),
+        list
+    ))
+}
+
+pub fn drop_constraint_sql(schema: &str, entity_name: &str, constraint: &str) -> String {
+    format!(
+        "ALTER TABLE {}.{} DROP CONSTRAINT {}",
+        quote_ident(schema),
+        quote_ident(entity_name),
+        quote_ident(constraint)
+    )
+}
+
 fn constraint_name(prefix: &str, parts: &[&str]) -> String {
     let raw = format!("{prefix}_{}", parts.join("_"));
     if raw.len() <= 63 {

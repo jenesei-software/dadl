@@ -493,10 +493,10 @@ fn memory_destructive_type_alter_requires_opt_in_and_backfill_rejected() {
 
         let mut target_backfill = target.clone();
         target_backfill.version = 3;
-        let issue = target_backfill.entities.get_mut("issue").unwrap();
+        let issue_entity = target_backfill.entities.get_mut("issue").unwrap();
         let mut required_new = field("field:required_new", FieldType::String);
         required_new.required = true;
-        issue
+        issue_entity
             .fields
             .insert("required_new".to_string(), required_new);
         let backfill_plan = SchemaPlanner::plan(Some(&target), &target_backfill);
@@ -510,6 +510,33 @@ fn memory_destructive_type_alter_requires_opt_in_and_backfill_rejected() {
             .apply_schema_plan(backfill_plan, ApplyOptions::default())
             .await
             .unwrap_err();
-        assert!(matches!(error, DataError::UnsupportedCapability { .. }));
+        assert!(matches!(
+            error,
+            DataError::ConstraintViolation {
+                kind: dadl_data::ConstraintKind::NotNull,
+                ..
+            }
+        ));
+        let state = storage.schema_state().await.unwrap();
+        assert_eq!(state.active_model.as_ref().unwrap().version, 2);
+
+        let mut fill = BTreeMap::new();
+        fill.insert(
+            "issue.required_new".to_string(),
+            DataValue::String("filled".to_string()),
+        );
+        let filled_plan =
+            SchemaPlanner::plan_with_backfills(Some(&target), &target_backfill, &fill);
+        storage
+            .apply_schema_plan(filled_plan, ApplyOptions::default())
+            .await
+            .unwrap();
+        let stored = storage.get("issue", issue.id).await.unwrap().unwrap();
+        assert_eq!(
+            stored.fields.get("required_new"),
+            Some(&DataValue::String("filled".to_string()))
+        );
+        let state = storage.schema_state().await.unwrap();
+        assert_eq!(state.active_model.as_ref().unwrap().version, 3);
     });
 }

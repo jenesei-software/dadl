@@ -13,12 +13,12 @@ transactions, CRUD constraints, optimistic concurrency, typed queries, and error
 bootstrap `_dadl`, and implement `StoragePort`. Its capabilities MUST advertise
 transactions with isolation levels `ReadCommitted`/`RepeatableRead`/`Serializable`,
 transactional DDL, JSON extension, all baseline filter operators, sorting, pagination,
-optimistic concurrency, and additive/destructive schema classes.
+optimistic concurrency, and additive/backfill/destructive schema classes.
 
 #### Scenario: Connect and capability report
 
 - **WHEN** the adapter connects to PostgreSQL with a valid URL and app id
-- **THEN** `capabilities()` reports the PostgreSQL support descriptor and the adapter is usable through `StoragePort`
+- **THEN** `capabilities()` reports the PostgreSQL support descriptor including additive, backfill, and destructive classes and the adapter is usable through `StoragePort`
 
 ### Requirement: PostgreSQL transactions and optimistic concurrency
 

@@ -35,12 +35,12 @@ references as UUID columns with foreign keys to target `_id` and `ON DELETE REST
 
 ### Requirement: Safe schema-plan application and metadata
 
-`apply_schema_plan` SHALL require active `from_version` and target `to_version` match;
-reject Backfill with `UnsupportedCapability`; reject Destructive with
-`MigrationRequired` unless `allow_destructive`; and fail with `SchemaConflict` during
-an open transaction. Success MUST atomically record migration status/hash, model
-version and schema-object metadata, and activate target; failure MUST record failed
-migration and keep previous active state.
+`apply_schema_plan` SHALL require active `from_version` and target `to_version` match,
+execute additive/backfill transformations atomically (DDL/data), reject Destructive
+with `MigrationRequired` unless `allow_destructive`, and fail with `SchemaConflict`
+during an open transaction. Success MUST record migration status/hash, model version
+and schema-object metadata, and activate target; failure MUST roll back schema/data,
+record failed migration, and keep previous active state.
 
 #### Scenario: Initial and additive plans apply and activate
 
@@ -54,8 +54,8 @@ migration and keep previous active state.
 
 #### Scenario: Backfill and validation failures are rejected
 
-- **WHEN** a plan contains a backfill change, mismatched `from_version`, or schema apply runs during an open transaction
-- **THEN** it returns `UnsupportedCapability` for backfill, `MigrationRequired` for version mismatch, or `SchemaConflict` for open transaction without activating target version
+- **WHEN** backfill execution fails validation or a plan has mismatched `from_version` or schema apply runs during an open transaction
+- **THEN** backfill failure rolls back DDL/data with failed migration and previous active state; version mismatch returns `MigrationRequired`; open transaction returns `SchemaConflict`; target version is not activated
 
 #### Scenario: Schema state returns active model and history
 

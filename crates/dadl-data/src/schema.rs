@@ -1,4 +1,5 @@
 use crate::capabilities::ChangeClass;
+use crate::record::DataValue;
 use dadl_model::{ApplicationModel, DefaultValue, FieldType};
 use sha2::{Digest, Sha256};
 
@@ -71,16 +72,44 @@ pub enum SchemaChangeKind {
     },
 }
 
+/// Explicit transformation attached to a Backfill schema change.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum BackfillTransformation {
+    Convert { from: FieldType, to: FieldType },
+    FillNulls,
+    FillWith(DataValue),
+    Validate,
+    RebuildConstraint,
+}
+
 /// A classified schema change.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct SchemaChange {
     pub class: ChangeClass,
     pub kind: SchemaChangeKind,
+    pub transformation: Option<BackfillTransformation>,
 }
 
 impl SchemaChange {
     pub fn new(class: ChangeClass, kind: SchemaChangeKind) -> Self {
-        Self { class, kind }
+        Self {
+            class,
+            kind,
+            transformation: None,
+        }
+    }
+
+    pub fn with_transformation(mut self, transformation: BackfillTransformation) -> Self {
+        self.transformation = Some(transformation);
+        self
+    }
+
+    pub fn backfill(kind: SchemaChangeKind, transformation: BackfillTransformation) -> Self {
+        Self {
+            class: ChangeClass::Backfill,
+            kind,
+            transformation: Some(transformation),
+        }
     }
 }
 
@@ -164,8 +193,8 @@ fn compute_plan_hash(
     input.push_str(&format!("to={to_version}\n"));
     for change in changes {
         input.push_str(&format!(
-            "class={:?};kind={:?}\n",
-            change.class, change.kind
+            "class={:?};kind={:?};transform={:?}\n",
+            change.class, change.kind, change.transformation
         ));
     }
     input.push_str(&target_model.to_canonical_json());

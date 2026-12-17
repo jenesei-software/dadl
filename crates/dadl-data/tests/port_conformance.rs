@@ -1,7 +1,7 @@
 use dadl_data::{
-    ApplyOptions, ChangeClass, ComparisonOperator, ConstraintKind, DataError, DataValue, Filter,
-    FilterOperator, InMemoryStorage, MigrationStatus, NewRecord, PageRequest, Query, RecordPatch,
-    SchemaChange, SchemaChangeKind, SchemaPlan, Sort, StoragePort,
+    ApplyOptions, BackfillTransformation, ChangeClass, ComparisonOperator, ConstraintKind,
+    DataError, DataValue, Filter, FilterOperator, InMemoryStorage, MigrationStatus, NewRecord,
+    PageRequest, Query, RecordPatch, SchemaChange, SchemaChangeKind, SchemaPlan, Sort, StoragePort,
 };
 use dadl_model::{
     ApplicationMeta, ApplicationModel, DefaultValue, EntityModel, FieldModel, FieldType,
@@ -158,7 +158,7 @@ fn capabilities_describe_logical_support() {
                 .contains(&ChangeClass::Destructive)
         );
         assert!(
-            !capabilities
+            capabilities
                 .schema_change_classes
                 .contains(&ChangeClass::Backfill)
         );
@@ -762,9 +762,22 @@ fn destructive_plan_blocked_without_opt_in() {
 }
 
 #[test]
-fn backfill_plan_unsupported() {
+fn backfill_plan_executes_and_requires_fill_value() {
     pollster::block_on(async {
         let mut storage = initialize(1).await;
+        storage.begin_transaction().await.unwrap();
+        let issue = storage
+            .insert(
+                "issue",
+                NewRecord::new(fields(vec![(
+                    "title",
+                    DataValue::String("First".to_string()),
+                )])),
+            )
+            .await
+            .unwrap();
+        storage.commit_transaction().await.unwrap();
+
         let mut target = base_model();
         target.version = 2;
         let mut notes = field("field:issue.notes", FieldType::Text);
@@ -775,28 +788,68 @@ fn backfill_plan_unsupported() {
             .unwrap()
             .fields
             .insert("notes".to_string(), notes);
-        let plan = SchemaPlan::new(
+
+        let missing_fill = SchemaPlan::new(
             Some(1),
             2,
-            vec![SchemaChange::new(
-                ChangeClass::Backfill,
-                SchemaChangeKind::AddField {
-                    entity: "issue".to_string(),
-                    field: "notes".to_string(),
-                },
-            )],
-            target,
+            vec![
+                SchemaChange::new(
+                    ChangeClass::Backfill,
+                    SchemaChangeKind::AddField {
+                        entity: "issue".to_string(),
+                        field: "notes".to_string(),
+                    },
+                )
+                .with_transformation(BackfillTransformation::FillNulls),
+            ],
+            target.clone(),
         );
         let error = storage
-            .apply_schema_plan(plan, ApplyOptions::default())
+            .apply_schema_plan(missing_fill, ApplyOptions::default())
             .await
             .unwrap_err();
-        assert!(matches!(error, DataError::UnsupportedCapability { .. }));
+        assert!(matches!(
+            error,
+            DataError::ConstraintViolation {
+                kind: ConstraintKind::NotNull,
+                ..
+            }
+        ));
         let state = storage.schema_state().await.unwrap();
         assert_eq!(state.active_model.as_ref().unwrap().version, 1);
         assert_eq!(
             state.migrations.last().unwrap().status,
             MigrationStatus::Failed
+        );
+
+        let explicit_fill = SchemaPlan::new(
+            Some(1),
+            2,
+            vec![
+                SchemaChange::new(
+                    ChangeClass::Backfill,
+                    SchemaChangeKind::AddField {
+                        entity: "issue".to_string(),
+                        field: "notes".to_string(),
+                    },
+                )
+                .with_transformation(BackfillTransformation::FillWith(
+                    DataValue::String("filled".to_string()),
+                )),
+            ],
+            target,
+        );
+        let record = storage
+            .apply_schema_plan(explicit_fill, ApplyOptions::default())
+            .await
+            .unwrap();
+        assert_eq!(record.status, MigrationStatus::Applied);
+        let state = storage.schema_state().await.unwrap();
+        assert_eq!(state.active_model.as_ref().unwrap().version, 2);
+        let stored = storage.get("issue", issue.id).await.unwrap().unwrap();
+        assert_eq!(
+            stored.fields.get("notes"),
+            Some(&DataValue::String("filled".to_string()))
         );
     });
 }
