@@ -5,6 +5,9 @@
   "scripts": {
     "web:dev": "pnpm --dir apps/web-runtime dev",
     "web:build": "pnpm --dir apps/web-runtime build",
-    "web:test": "pnpm --dir apps/web-runtime test"
+    "web:test": "pnpm --dir apps/web-runtime test",
+    "studio:dev": "pnpm --dir apps/studio dev",
+    "studio:build": "pnpm --dir apps/studio build",
+    "studio:test": "pnpm --dir apps/studio test"
   }
 }

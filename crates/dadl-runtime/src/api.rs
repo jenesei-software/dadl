@@ -26,6 +26,10 @@ pub fn router(runtime: Runtime) -> Router {
             get(list_entity).post(create_entity),
         )
         .route("/api/entities/{entity}/query", post(query_entity))
+        .route("/api/dev/templates", get(crate::dev::templates))
+        .route("/api/dev/check", post(crate::dev::check))
+        .route("/api/dev/graph", post(crate::dev::graph))
+        .route("/api/dev/eval", post(crate::dev::eval))
         .route(
             "/api/entities/{entity}/{id}",
             get(read_entity).patch(update_entity).delete(delete_entity),

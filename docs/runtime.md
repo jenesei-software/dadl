@@ -117,6 +117,24 @@ directory with SPA fallback to `index.html` while API routes keep precedence. St
 fails if the directory does not exist. Library callers can use
 `Runtime::router_with_web_dir`.
 
+## Developer endpoints (local Studio)
+
+The runtime exposes local unauthenticated dev endpoints consumed by DADL Studio
+(`docs/studio.md`). They are independent of the active model permissions and
+`X-DADL-Actor`; do not expose them publicly without an access boundary.
+
+| Method | Path | Request / response |
+|---|---|---|
+| `GET` | `/api/dev/templates` | `{templates: [{name, description, source}]}` |
+| `POST` | `/api/dev/check` | `{source, format?}` -> `{valid, diagnostics, model, inspect}` |
+| `POST` | `/api/dev/graph` | `{source, format?}` -> `{valid, diagnostics, graph, error?}` |
+| `POST` | `/api/dev/eval` | `{source, format?, entity, expression, context?}` -> `{valid, diagnostics, result, error}` |
+
+`format` accepts `yaml`/`yml` (default) or `json`. Invalid models return HTTP 200 with
+`valid:false` and diagnostics; malformed requests return HTTP 400 with
+`{error:{code,message}}` (`INVALID_JSON`, `INVALID_BODY`, `INVALID_FORMAT`). See
+`docs/studio.md` for response details.
+
 ## HTTP endpoints
 
 | Method | Path | Purpose | Success |

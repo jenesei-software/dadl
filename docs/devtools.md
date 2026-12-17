@@ -144,11 +144,17 @@ Frontend applications use Vite dev servers with hot module reload:
 
 ```bash
 pnpm --dir apps/web-runtime dev
+pnpm --dir apps/studio dev
 ```
 
 Vite proxies `/api` and `/health` to the Rust runtime on `http://127.0.0.1:3000`.
 Production builds are served same-origin through `dadl-runtime --web-dir <dist>`
 (see `docs/web-runtime.md`).
+
+DADL Studio (`apps/studio`) builds on these CLI/library capabilities through the
+local runtime dev API (`/api/dev/check`, `/graph`, `/eval`, `/templates`) and provides
+a browser editor with live diagnostics, model inspector, dependency graph viewer, and
+expression debugger. See `docs/studio.md` for usage and dev endpoint shapes.
 
 ## Library API
 

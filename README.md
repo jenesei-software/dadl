@@ -76,7 +76,9 @@ flowchart TD
     end
 
     CLIENT(["Browser"]) --> UI["React Web Runtime<br/><code>apps/web-runtime</code><br/>navigation - tables - forms - cards - filters - actions - conditions"]
+    CLIENT --> STUDIO["DADL Studio<br/><code>apps/studio</code><br/>editor - diagnostics - inspector - graph - expression debugger"]
     UI -->|"/api/model + entities<br/><code>X-DADL-Actor</code>"| AUTH
+    STUDIO -->|"/api/dev/check - graph - eval - templates"| ENDPOINTS
     ENDPOINTS -->|"read / write"| PORT
     POSTGRES --> POSTGRES_DB[("PostgreSQL<br/><code>_dadl</code> metadata + app schema")]
 
@@ -90,7 +92,7 @@ flowchart TD
     class PARSER,ANALYZER,EXPR,DEPS,CLI toolchain
     class LOAD,COMPARE,PLAN,APPLY,SKIP,COMPUTED runtime
     class PORT,MEMORY,POSTGRES data
-    class AUTH,ENDPOINTS,EVAL,ERR,CLIENT,UI api
+    class AUTH,ENDPOINTS,EVAL,ERR,CLIENT,UI,STUDIO api
 ```
 
 A single DADL model is validated by the language toolchain, synchronized into storage
@@ -140,6 +142,14 @@ cargo run -p dadl-runtime -- \
   --database-url postgres://postgres:postgres@localhost:55432/dadl_test \
   --bind 127.0.0.1:3000 \
   --web-dir apps/web-runtime/dist
+```
+
+Run DADL Studio (editor, inspector, dependency graph viewer, expression debugger):
+
+```bash
+pnpm --dir apps/studio dev      # http://127.0.0.1:5174, proxies /api to :3000
+pnpm --dir apps/studio build    # dist servable with --web-dir apps/studio/dist
+pnpm --dir apps/studio test
 ```
 
 Invalid examples live under `examples/invalid/`.
@@ -192,4 +202,6 @@ npx --yes @fission-ai/openspec@1.15.0 validate --all --strict --no-interactive
   hosting, actor/permissions UI flow, and Issue Tracker walkthrough.
 - [`docs/devtools.md`](docs/devtools.md) - CLI developer tools: model inspection,
   dependency graphs, expression debugger, templates, and dev workflow.
+- [`docs/studio.md`](docs/studio.md) - DADL Studio editor, runtime dev API,
+  dependency graph viewer, expression debugger, and dev/static hosting.
 - [`openspec/`](openspec/) — SDD specs, changes, and the `sdd-loop` schema.

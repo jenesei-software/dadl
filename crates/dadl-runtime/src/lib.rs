@@ -3,6 +3,7 @@
 mod access;
 mod api;
 mod computed;
+mod dev;
 mod error;
 mod json;
 mod runtime;

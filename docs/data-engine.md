@@ -408,8 +408,13 @@ Planned/remaining follow-ups:
    `views` definitions (`docs/language.md`) are rendered by the React web runtime in
    `apps/web-runtime` (`docs/web-runtime.md`) and can be served same-origin from
    `dadl-runtime --web-dir`. Token auth, record-level filtering, transition guard
-   expressions, workflow audit, CORS/TLS, pooling/reconnect, and Studio visual editor
-   remain follow-ups.
+   expressions, workflow audit, CORS/TLS, and pooling/reconnect remain follow-ups.
+7. **Stage 9 Developer Experience / Studio** — implemented: `dadl-devtools` crate,
+   `dadl inspect`/`graph`/`eval`/`init` CLI commands and templates
+   (`docs/devtools.md`), local `/api/dev/*` runtime endpoints, and DADL Studio React
+   editor with live validation, inspector, dependency graph viewer, and expression
+   debugger (`docs/studio.md`). Browser save/multi-file workspace, HTTP LSP, and
+   authenticated dev endpoints remain follow-ups.
 
 ## 10. Adapter conformance checklist
 

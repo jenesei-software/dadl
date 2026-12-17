@@ -422,6 +422,7 @@ dependencies = [
  "dadl-data",
  "dadl-data-postgres",
  "dadl-dependencies",
+ "dadl-devtools",
  "dadl-expressions",
  "dadl-model",
  "dadl-parser",
