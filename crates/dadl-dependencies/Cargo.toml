@@ -1,0 +1,7 @@
+[package]
+name = "dadl-dependencies"
+version.workspace = true
+edition.workspace = true
+
+[dependencies]
+dadl-expressions.workspace = true

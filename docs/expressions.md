@@ -1,8 +1,8 @@
 # DADL Expression Engine
 
-Status: standalone expression engine (`crates/dadl-expressions`) implemented. DADL
-computed-field syntax, the Dependency Engine, and storage materialization remain
-follow-ups.
+Status: standalone expression engine (`crates/dadl-expressions`) and dependency engine
+(`crates/dadl-dependencies`) implemented. DADL computed-field syntax and storage
+materialization remain follow-ups.
 
 The expression engine is pure and deterministic: compile an expression string against
 an explicit `TypeEnvironment`, then evaluate the `CompiledExpression` against an

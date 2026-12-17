@@ -307,6 +307,13 @@ dependencies = [
 ]
 
 [[package]]
+name = "dadl-dependencies"
+version = "0.1.0"
+dependencies = [
+ "dadl-expressions",
+]
+
+[[package]]
 name = "dadl-expressions"
 version = "0.1.0"
 dependencies = [

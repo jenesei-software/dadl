@@ -62,6 +62,8 @@ npx --yes @fission-ai/openspec@1.15.0 validate --all --strict --no-interactive
   hybrid relational mapping, system schema, migrations, and computed-field policy.
 - [`docs/expressions.md`](docs/expressions.md) — typed expression engine syntax,
   semantics, errors, and built-in functions.
+- [`docs/dependencies.md`](docs/dependencies.md) — dependency graph, cycles,
+  topological evaluation, and incremental recomputation.
 - [`docs/diagnostics.md`](docs/diagnostics.md) — diagnostic shape, codes, and CLI
   contract.
 - [`docs/concept.md`](docs/concept.md) — preliminary platform concept and long-term

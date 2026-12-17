@@ -7,6 +7,7 @@ members = [
   "crates/dadl-data",
   "crates/dadl-data-postgres",
   "crates/dadl-expressions",
+  "crates/dadl-dependencies",
   "crates/dadl-cli",
 ]
 
@@ -19,6 +20,7 @@ async-trait = "0.1"
 clap = { version = "4", features = ["derive"] }
 dadl-analyzer = { path = "crates/dadl-analyzer" }
 dadl-data = { path = "crates/dadl-data" }
+dadl-expressions = { path = "crates/dadl-expressions" }
 dadl-model = { path = "crates/dadl-model" }
 dadl-parser = { path = "crates/dadl-parser" }
 pollster = "1.0"
