@@ -245,3 +245,18 @@ fn missing_file_and_unsupported_extension_exit_one() {
     assert_eq!(unsupported.status.code(), Some(1));
     assert!(stderr(&unsupported).contains("DADL_UNSUPPORTED_FORMAT"));
 }
+
+#[test]
+fn explicit_stable_ids_are_printed_and_yaml_json_models_match() {
+    let yaml = run(&["check", &example("stable-ids/dadl.yaml"), "--print-model"]);
+    let json = run(&["check", &example("stable-ids/dadl.json"), "--print-model"]);
+    assert_eq!(yaml.status.code(), Some(0), "{}", stderr(&yaml));
+    assert_eq!(json.status.code(), Some(0), "{}", stderr(&json));
+    assert_eq!(stdout(&yaml), stdout(&json));
+    let parsed: Value = serde_json::from_str(&stdout(&yaml)).unwrap();
+    assert_eq!(parsed["entities"]["work_item"]["id"], "entity:issue-core");
+    assert_eq!(
+        parsed["entities"]["work_item"]["fields"]["summary"]["id"],
+        "field:issue_title"
+    );
+}

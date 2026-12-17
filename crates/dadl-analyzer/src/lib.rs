@@ -70,18 +70,38 @@ fn matches_name(value: &str, allow_hyphen: bool) -> bool {
 
 struct Analyzer {
     diagnostics: Vec<Diagnostic>,
+    entity_ids: BTreeSet<String>,
+    field_ids: BTreeSet<String>,
 }
 
 impl Analyzer {
     fn new() -> Self {
         Self {
             diagnostics: Vec::new(),
+            entity_ids: BTreeSet::new(),
+            field_ids: BTreeSet::new(),
         }
     }
 
     fn error(&mut self, code: &str, path: impl Into<String>, message: impl Into<String>) {
         self.diagnostics
             .push(Diagnostic::error(code, path, message));
+    }
+
+    fn validate_optional_id(&mut self, value: Option<&RawValue>, path: &str) -> Option<String> {
+        let value = value?;
+        let Some(text) = value.as_str() else {
+            self.error("DADL_INVALID_TYPE", path, "`id` must be a string");
+            return None;
+        };
+        if !matches_name(text, true) {
+            self.error(
+                "DADL_INVALID_ID",
+                path,
+                "`id` must match ^[a-z][a-z0-9_-]*$",
+            );
+        }
+        Some(text.to_string())
     }
 
     fn validate_application(&mut self, application: Option<&RawValue>) -> ApplicationMeta {
@@ -226,13 +246,31 @@ impl Analyzer {
                 continue;
             };
             for (key, _) in entity_entries {
-                if key != "fields" {
+                if !matches!(key.as_str(), "id" | "fields") {
                     self.error(
                         "DADL_UNKNOWN_PROPERTY",
                         child_path(&entity_path, key),
                         format!("unknown entity property `{key}`"),
                     );
                 }
+            }
+            let explicit_id =
+                self.validate_optional_id(entity_value.get("id"), &child_path(&entity_path, "id"));
+            let normalized_id = match &explicit_id {
+                Some(id) => format!("entity:{id}"),
+                None => format!("entity:{entity_name}"),
+            };
+            if !self.entity_ids.insert(normalized_id.clone()) {
+                let id_path = if entity_value.get("id").is_some() {
+                    child_path(&entity_path, "id")
+                } else {
+                    entity_path.clone()
+                };
+                self.error(
+                    "DADL_DUPLICATE_ID",
+                    id_path,
+                    format!("duplicate entity id `{normalized_id}`"),
+                );
             }
             let fields = self.validate_fields(
                 entity_name,
@@ -243,7 +281,7 @@ impl Analyzer {
             models.insert(
                 entity_name.clone(),
                 EntityModel {
-                    id: format!("entity:{entity_name}"),
+                    id: normalized_id,
                     fields,
                 },
             );
@@ -301,7 +339,7 @@ impl Analyzer {
             for (key, _) in field_entries {
                 if !matches!(
                     key.as_str(),
-                    "type" | "required" | "unique" | "values" | "target" | "default"
+                    "id" | "type" | "required" | "unique" | "values" | "target" | "default"
                 ) {
                     self.error(
                         "DADL_UNKNOWN_PROPERTY",
@@ -309,6 +347,24 @@ impl Analyzer {
                         format!("unknown field property `{key}`"),
                     );
                 }
+            }
+            let explicit_id =
+                self.validate_optional_id(field_value.get("id"), &child_path(&field_path, "id"));
+            let normalized_id = match &explicit_id {
+                Some(id) => format!("field:{id}"),
+                None => format!("field:{entity_name}.{field_name}"),
+            };
+            if !self.field_ids.insert(normalized_id.clone()) {
+                let id_path = if field_value.get("id").is_some() {
+                    child_path(&field_path, "id")
+                } else {
+                    field_path.clone()
+                };
+                self.error(
+                    "DADL_DUPLICATE_ID",
+                    id_path,
+                    format!("duplicate field id `{normalized_id}`"),
+                );
             }
 
             let required = self.validate_bool_property(
@@ -370,8 +426,7 @@ impl Analyzer {
             );
 
             let effective_type = field_type.unwrap_or(FieldType::String);
-            let mut model =
-                FieldModel::new(format!("field:{entity_name}.{field_name}"), effective_type);
+            let mut model = FieldModel::new(normalized_id, effective_type);
             model.required = required;
             model.unique = unique;
             if effective_type == FieldType::Enum {
@@ -1177,5 +1232,153 @@ entities:
             "DADL_UNKNOWN_PROPERTY",
             "application.computed"
         ));
+    }
+
+    #[test]
+    fn explicit_stable_ids_are_normalized() {
+        let source = r#"
+version: 1
+application:
+  id: stable-ids
+  name: Stable IDs
+entities:
+  work_item:
+    id: issue-core
+    fields:
+      summary:
+        id: issue_title
+        type: string
+      status:
+        id: issue_status
+        type: enum
+        values: [open, done]
+"#;
+        let result = check_document(source, DocumentFormat::Yaml);
+        assert!(result.valid, "{:?}", result.diagnostics);
+        let model = result.model.unwrap();
+        let entity = &model.entities["work_item"];
+        assert_eq!(entity.id, "entity:issue-core");
+        assert_eq!(entity.fields["summary"].id, "field:issue_title");
+        assert_eq!(entity.fields["status"].id, "field:issue_status");
+    }
+
+    #[test]
+    fn omitted_ids_keep_derived_identity() {
+        let result = check_document(MINIMAL, DocumentFormat::Yaml);
+        assert!(result.valid, "{:?}", result.diagnostics);
+        let model = result.model.unwrap();
+        assert_eq!(model.entities["user"].id, "entity:user");
+        assert_eq!(model.entities["user"].fields["name"].id, "field:user.name");
+    }
+
+    #[test]
+    fn rejects_invalid_explicit_ids() {
+        let source = r#"
+version: 1
+application:
+  id: demo
+  name: Demo
+entities:
+  issue:
+    id: Bad-ID
+    fields:
+      title:
+        id: 123
+        type: string
+      body:
+        id: bad.id
+        type: string
+"#;
+        let diagnostics = diagnostics(source);
+        assert!(has(&diagnostics, "DADL_INVALID_ID", "entities.issue.id"));
+        assert!(has(
+            &diagnostics,
+            "DADL_INVALID_TYPE",
+            "entities.issue.fields.title.id"
+        ));
+        assert!(has(
+            &diagnostics,
+            "DADL_INVALID_ID",
+            "entities.issue.fields.body.id"
+        ));
+    }
+
+    #[test]
+    fn rejects_duplicate_stable_ids() {
+        let source = r#"
+version: 1
+application:
+  id: demo
+  name: Demo
+entities:
+  alpha:
+    id: shared
+    fields:
+      title:
+        id: shared_field
+        type: string
+  beta:
+    id: shared
+    fields:
+      title:
+        id: shared_field
+        type: string
+  shared:
+    fields:
+      title:
+        type: string
+"#;
+        let diagnostics = diagnostics(source);
+        assert!(has(&diagnostics, "DADL_DUPLICATE_ID", "entities.beta.id"));
+        assert!(has(&diagnostics, "DADL_DUPLICATE_ID", "entities.shared"));
+        assert!(has(
+            &diagnostics,
+            "DADL_DUPLICATE_ID",
+            "entities.beta.fields.title.id"
+        ));
+    }
+
+    #[test]
+    fn rename_preserves_explicit_identity() {
+        let before = r#"
+version: 1
+application:
+  id: demo
+  name: Demo
+entities:
+  issue:
+    id: issue-core
+    fields:
+      title:
+        id: issue_title
+        type: string
+"#;
+        let after = r#"
+version: 1
+application:
+  id: demo
+  name: Demo
+entities:
+  work_item:
+    id: issue-core
+    fields:
+      summary:
+        id: issue_title
+        type: string
+"#;
+        let before = check_document(before, DocumentFormat::Yaml);
+        let after = check_document(after, DocumentFormat::Yaml);
+        assert!(before.valid, "{:?}", before.diagnostics);
+        assert!(after.valid, "{:?}", after.diagnostics);
+        let before_model = before.model.unwrap();
+        let after_model = after.model.unwrap();
+        assert_eq!(
+            before_model.entities["issue"].id,
+            after_model.entities["work_item"].id
+        );
+        assert_eq!(
+            before_model.entities["issue"].fields["title"].id,
+            after_model.entities["work_item"].fields["summary"].id
+        );
     }
 }

@@ -21,7 +21,7 @@ entities:
 
 - `version` is required and MUST be the integer `1`.
 - `application` is required and has only `id` and `name`.
-- `entities` is required, non-empty, and each entity has only `fields`.
+- `entities` is required, non-empty, and each entity has `fields` and optional `id`.
 - Unknown keys at the root, in `application`, in an entity, or in a field are rejected.
 - Out-of-scope concepts such as computed fields, permissions, workflows, and storage
   settings are not part of the MVP language and are rejected as unknown properties.
@@ -34,9 +34,36 @@ entities:
   by the loader.
 - To avoid future system-name collisions, names beginning with `_` are reserved.
 
+## Stable identifiers
+
+Entities and fields MAY declare an optional explicit `id` string matching
+`^[a-z][a-z0-9_-]*$`. Explicit ids are logical, rename-stable identifiers:
+
+- an entity with explicit `id: issue-core` normalizes to `entity:issue-core`;
+- a field with explicit `id: issue_title` normalizes to `field:issue_title`;
+- when `id` is omitted, normalization keeps the deterministic derived ids
+  `entity:<entity_name>` and `field:<entity_name>.<field_name>`;
+- normalized entity ids MUST be unique across all entities (explicit and derived) and
+  normalized field ids MUST be unique across all fields;
+- changing an entity/field name while keeping the same explicit `id` preserves its
+  logical identity in the Application Model and `_dadl.schema_objects`;
+- explicit ids do not change physical table/column names or reference targets; those
+  still use entity and field names.
+
+```yaml
+entities:
+  work_item:
+    id: issue-core
+    fields:
+      summary:
+        id: issue_title
+        type: string
+        required: true
+```
+
 ## Field types
 
-Every field is a mapping with a required `type`:
+Every field is a mapping with a required `type` and optional `id`:
 
 | Type | Meaning | Type-specific rules |
 |---|---|---|
@@ -53,6 +80,7 @@ Every field is a mapping with a required `type`:
 
 ### Constraints
 
+- `id` (optional rename-stable identifier; see Stable identifiers)
 - `required` (optional boolean, default `false`)
 - `unique` (optional boolean, default `false`)
 - `values` (required on `enum`; non-empty list of unique non-empty strings; rejected on
@@ -94,8 +122,9 @@ The CLI normalizes a valid document into a typed model:
 - entities and fields are ordered lexicographically by name;
 - every field carries `required` and `unique`, materialized to `false` when omitted;
 - enum `values` preserve declaration order;
-- entities have deterministic ids `entity:<name>` and fields have ids
-  `field:<entity>.<field>`;
+- entities have ids `entity:<explicit-id>` when `id` is declared, otherwise
+  `entity:<name>`; fields have ids `field:<explicit-id>` when `id` is declared,
+  otherwise `field:<entity>.<field>`;
 - `type` names are lowercase strings;
 - defaults are serialized as their typed values (booleans, integers, strings).
 

@@ -1,0 +1,20 @@
+version: 1
+
+application:
+  id: stable-ids
+  name: Stable IDs
+
+entities:
+  work_item:
+    id: issue-core
+    fields:
+      summary:
+        id: issue_title
+        type: string
+        required: true
+      status:
+        id: issue_status
+        type: enum
+        values:
+          - open
+          - done

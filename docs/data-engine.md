@@ -245,15 +245,20 @@ Every schema-object state entry is keyed by a stable logical identifier from the
 Application Model. If a target model preserves the stable id while changing the
 physical name, the planner classifies the change as a rename and preserves data.
 
-Current MVP identifiers are name-derived:
+The language now supports optional explicit rename-stable identifiers on entities and
+fields (`id` property, normalized to `entity:<id>` and `field:<id>`; see
+`docs/language.md`). Renaming an entity/field while keeping its explicit id preserves
+its logical identity in the Application Model and `_dadl.schema_objects`.
+
+When no explicit `id` is declared, identifiers remain name-derived:
 
 - entity id: `entity:<name>`;
 - field id: `field:<entity>.<field>`.
 
-Because of this, a rename changes the id. Until explicit rename-stable identifiers are
-added to the language in a follow-up change, name-only changes MUST be treated as
-drop/add, i.e. destructive changes requiring explicit opt-in. This limitation is
-recorded in `clarify.md` and must not be hidden by a heuristic auto-rename.
+A name-only change to an element without an explicit id still changes its derived id
+and MUST be treated as drop/add, i.e. destructive requiring explicit opt-in; there is
+no heuristic auto-rename. Automatic planner diff/rename execution and migration of
+already-created name-derived schemas remain follow-up work.
 
 ## 7. Schema planning and migrations
 
@@ -340,8 +345,9 @@ The logical port and adapters implemented so far:
 
 Planned/remaining follow-ups:
 
-1. **`add-rename-stable-identifiers`** (language/Application Model) — explicit stable
-   ids independent of entity/field names so renames are lossless.
+1. **`add-rename-stable-identifiers`** — implemented in the DADL language/Application
+   Model (`id` property on entities/fields); schema-planner rename execution remains a
+   follow-up.
 2. **`implement-data-engine-port`** — implemented in `crates/dadl-data`.
 3. **`implement-postgres-data-adapter`** — implemented in `crates/dadl-data-postgres`;
    connection pooling/reconnect/TLS, automatic schema planner diff engine, and

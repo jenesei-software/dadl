@@ -29,8 +29,8 @@ the root or inside `application` MUST be rejected with a path-scoped diagnostic.
 
 `entities` MUST be a non-empty mapping of entity names to entity definitions. Entity
 names MUST match `^[a-z][a-z0-9_]*$` and MUST be unique. Each entity definition MUST be
-a mapping containing a non-empty `fields` mapping; unknown entity properties MUST be
-rejected.
+a mapping containing a non-empty `fields` mapping and MAY contain an optional `id`
+string. Unknown entity properties other than `id` and `fields` MUST be rejected.
 
 #### Scenario: Valid entity declaration
 
@@ -44,10 +44,11 @@ rejected.
 
 ### Requirement: Fields and MVP types
 
-Each entity `fields` entry MUST be a mapping with a required `type` string. The MVP
-supported field types MUST be exactly `string`, `email`, `text`, `integer`, `decimal`,
-`boolean`, `date`, `datetime`, `enum`, and `reference`. Unknown field types and unknown
-field properties MUST be rejected.
+Each entity `fields` entry MUST be a mapping with a required `type` string and MAY
+contain an optional `id` string. The MVP supported field types MUST be exactly
+`string`, `email`, `text`, `integer`, `decimal`, `boolean`, `date`, `datetime`, `enum`,
+and `reference`. Unknown field types and unknown field properties other than `id`,
+`type`, `required`, `unique`, `values`, `target`, and `default` MUST be rejected.
 
 #### Scenario: All MVP field types are accepted
 
@@ -94,3 +95,36 @@ MUST be accepted as an alternative representation of the same document model.
 
 - **WHEN** the equivalent document is supplied as JSON
 - **THEN** it is accepted by the same loader and semantic rules as the YAML form
+
+### Requirement: Explicit stable identifiers
+
+Entities and fields MAY declare explicit `id` matching `^[a-z][a-z0-9_-]*$`. Model
+id MUST be `entity:<id>` / `field:<id>` when explicit, otherwise `entity:<name>` /
+`field:<entity>.<field>`. Normalized entity ids and field ids MUST be unique within
+their kind; violations use path-scoped diagnostics (`DADL_INVALID_ID`,
+`DADL_INVALID_TYPE`, `DADL_DUPLICATE_ID`). Physical names and references use names.
+
+#### Scenario: Explicit entity and field ids
+
+- **WHEN** an entity declares `id: issue` and a field declares `id: issue_title`
+- **THEN** the normalized model contains entity id `entity:issue` and field id `field:issue_title`
+
+#### Scenario: Omitted ids keep derived identity
+
+- **WHEN** an entity and field omit `id`
+- **THEN** the normalized model contains entity id `entity:<entity_name>` and field id `field:<entity_name>.<field_name>` exactly as before
+
+#### Scenario: Invalid explicit id
+
+- **WHEN** an explicit `id` is not a string or does not match `^[a-z][a-z0-9_-]*$`
+- **THEN** validation fails with a diagnostic at `entities.<entity>.id` or `entities.<entity>.fields.<field>.id`
+
+#### Scenario: Duplicate stable id
+
+- **WHEN** two entities or two fields resolve to the same normalized entity/field id, including explicit-vs-derived collisions
+- **THEN** validation fails with `DADL_DUPLICATE_ID` at the offending entity or field path
+
+#### Scenario: Rename preserves explicit identity
+
+- **WHEN** two documents declare the same explicit entity/field ids with different entity/field names
+- **THEN** both normalized models carry the same `EntityModel.id` and `FieldModel.id` for those elements
