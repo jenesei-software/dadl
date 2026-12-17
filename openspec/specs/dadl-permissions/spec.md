@@ -28,12 +28,11 @@ lists. Violations MUST report path-scoped `DADL_INVALID_PERMISSIONS` diagnostics
 
 ### Requirement: Runtime actor authentication and authorization
 
-When the active model declares `permissions`, runtime entity endpoints SHALL
-authenticate the actor via a signed Bearer token subject when token auth is configured,
-otherwise via `X-DADL-Actor` with a user-entity record UUID, resolve the actor role via
-`role_field`/`role_name_field`, and allow an action only when the policy lists that
-role or `*`. Missing/invalid actors MUST fail 401 `UNAUTHENTICATED`; missing policy or
-role mismatch MUST fail 403 `FORBIDDEN`. `/health` and `/api/model` MUST remain open.
+When the active model declares `permissions`, entity endpoints SHALL authenticate
+the actor via signed Bearer token subject when token auth is configured, else via
+`X-DADL-Actor` user UUID, resolve role via `role_field`/`role_name_field`, and allow
+actions listed for that role or `*`. Invalid actors fail 401 `UNAUTHENTICATED`;
+missing policy/role mismatch fail 403 `FORBIDDEN`. `/health` and `/api/model` stay open.
 
 #### Scenario: Allowed role action succeeds
 
