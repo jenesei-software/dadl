@@ -24,14 +24,24 @@ pub(crate) fn data_value_to_json(value: &DataValue) -> Value {
     }
 }
 
-pub(crate) fn record_to_json(record: &Record, computed: &BTreeMap<String, ExprValue>) -> Value {
+pub(crate) fn record_to_json_filtered(
+    record: &Record,
+    computed: &BTreeMap<String, ExprValue>,
+    allowed_fields: Option<&[String]>,
+) -> Value {
+    let allowed = |name: &str| match allowed_fields {
+        None => true,
+        Some(fields) => fields.iter().any(|field| field == name),
+    };
     let fields: Map<String, Value> = record
         .fields
         .iter()
+        .filter(|(name, _)| allowed(name))
         .map(|(name, value)| (name.clone(), data_value_to_json(value)))
         .collect();
     let computed: Map<String, Value> = computed
         .iter()
+        .filter(|(name, _)| allowed(name))
         .map(|(name, value)| (name.clone(), expr_value_to_json(value)))
         .collect();
     json!({

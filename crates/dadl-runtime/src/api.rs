@@ -1,7 +1,9 @@
-use crate::access::{Actor, authorize};
+use crate::access::Authorization;
+use crate::access::authorize;
 use crate::computed::evaluate_record;
 use crate::error::ApiError;
-use crate::json::{parse_fields, parse_query_body, record_to_json};
+use crate::json::{parse_fields, parse_query_body, record_to_json_filtered};
+use crate::policy::evaluate_record_policy;
 use crate::runtime::Runtime;
 use crate::workflow::{apply_create_workflow, apply_update_workflow};
 use axum::Json;
@@ -12,7 +14,9 @@ use axum::http::{HeaderMap, StatusCode};
 use axum::middleware;
 use axum::response::{IntoResponse, Response};
 use axum::routing::{any, get, post};
-use dadl_data::{DataError, NewRecord, PageRequest, Query, Record, RecordPatch, StoragePort};
+use dadl_data::{
+    DataError, Filter, NewRecord, Page, PageRequest, Query, Record, RecordPatch, StoragePort,
+};
 use dadl_model::{ApplicationModel, EntityModel, PermissionAction};
 use serde_json::{Value, json};
 use std::collections::HashMap;
@@ -118,6 +122,81 @@ fn parse_page_params(params: &HashMap<String, String>) -> Result<PageRequest, Ap
     Ok(PageRequest::new(limit, offset))
 }
 
+fn check_write_fields(
+    authorization: Option<&Authorization>,
+    fields: &std::collections::BTreeMap<String, dadl_data::DataValue>,
+) -> Result<(), ApiError> {
+    if let Some(authorized) = authorization
+        && let Some(allowed) = authorized.allowed_fields()
+    {
+        for field in fields.keys() {
+            if !allowed.iter().any(|allowed_field| allowed_field == field) {
+                return Err(ApiError::forbidden(format!(
+                    "field `{field}` is not allowed for this action"
+                )));
+            }
+        }
+    }
+    Ok(())
+}
+
+fn read_allowed_fields(
+    runtime: &Runtime,
+    authorization: Option<&Authorization>,
+    entity: &str,
+) -> Option<Vec<String>> {
+    let actor = authorization?.actor.as_ref()?;
+    let permissions = runtime.model().permissions.as_ref()?;
+    let policy = permissions
+        .policies
+        .get(entity)?
+        .policy(PermissionAction::Read)?;
+    if !policy
+        .roles
+        .iter()
+        .any(|role| role == "*" || role == &actor.role)
+    {
+        return Some(Vec::new());
+    }
+    policy.fields.clone()
+}
+
+fn collect_filter_fields(filter: &Filter, fields: &mut Vec<String>) {
+    match filter {
+        Filter::Compare { field, .. } | Filter::In { field, .. } | Filter::IsNull { field, .. } => {
+            fields.push(field.clone())
+        }
+        Filter::And(items) | Filter::Or(items) => {
+            for item in items {
+                collect_filter_fields(item, fields);
+            }
+        }
+        Filter::Not(inner) => collect_filter_fields(inner, fields),
+    }
+}
+
+fn check_query_fields(
+    authorization: Option<&Authorization>,
+    query: &Query,
+) -> Result<(), ApiError> {
+    if let Some(authorized) = authorization
+        && let Some(allowed) = authorized.allowed_fields()
+    {
+        let mut fields: Vec<String> = query.sort.iter().map(|sort| sort.field.clone()).collect();
+        if let Some(filter) = &query.filter {
+            collect_filter_fields(filter, &mut fields);
+        }
+        for field in fields {
+            if !allowed.iter().any(|allowed_field| allowed_field == &field) {
+                return Err(ApiError::forbidden(format!(
+                    "field `{field}` is not allowed for read"
+                )));
+            }
+        }
+    }
+    Ok(())
+}
+
 async fn insert_transaction(
     storage: &mut dyn StoragePort,
     entity: &str,
@@ -145,7 +224,7 @@ async fn insert_transaction(
 async fn update_transaction(
     storage: &mut dyn StoragePort,
     model: &ApplicationModel,
-    actor: Option<&Actor>,
+    authorization: Option<&Authorization>,
     entity: &str,
     id: Uuid,
     version: i64,
@@ -171,6 +250,14 @@ async fn update_transaction(
                 actual_version: Some(current.version),
             }));
         }
+        if let Some(authorized) = authorization
+            && !evaluate_record_policy(model, authorized, storage, entity, &current).await?
+        {
+            return Err(ApiError::forbidden(format!(
+                "record `{entity}` `{id}` is not accessible by this policy"
+            )));
+        }
+        let actor = authorization.and_then(|authorized| authorized.actor.as_ref());
         apply_update_workflow(model, entity, &current, &mut patch, actor)?;
         storage
             .update(entity, id, version, patch)
@@ -195,6 +282,8 @@ async fn update_transaction(
 
 async fn delete_transaction(
     storage: &mut dyn StoragePort,
+    model: &ApplicationModel,
+    authorization: Option<&Authorization>,
     entity: &str,
     id: Uuid,
     version: i64,
@@ -203,7 +292,36 @@ async fn delete_transaction(
         .begin_transaction()
         .await
         .map_err(ApiError::from_data_error)?;
-    match storage.delete(entity, id, version).await {
+    let result = async {
+        let current = storage
+            .get(entity, id)
+            .await
+            .map_err(ApiError::from_data_error)?
+            .ok_or_else(|| {
+                ApiError::not_found(format!("record `{entity}` `{id}` was not found"))
+            })?;
+        if current.version != version {
+            return Err(ApiError::from_data_error(DataError::ConcurrencyConflict {
+                entity: entity.to_string(),
+                id,
+                expected_version: version,
+                actual_version: Some(current.version),
+            }));
+        }
+        if let Some(authorized) = authorization
+            && !evaluate_record_policy(model, authorized, storage, entity, &current).await?
+        {
+            return Err(ApiError::forbidden(format!(
+                "record `{entity}` `{id}` is not accessible by this policy"
+            )));
+        }
+        storage
+            .delete(entity, id, version)
+            .await
+            .map_err(ApiError::from_data_error)
+    }
+    .await;
+    match result {
         Ok(()) => {
             storage
                 .commit_transaction()
@@ -213,7 +331,7 @@ async fn delete_transaction(
         }
         Err(error) => {
             let _ = storage.rollback_transaction().await;
-            Err(ApiError::from_data_error(error))
+            Err(error)
         }
     }
 }
@@ -226,7 +344,7 @@ async fn create_entity(
 ) -> Result<Response, ApiError> {
     let entity_model = entity_model(&runtime, &entity)?;
     let mut guard = runtime.inner.storage.lock().await;
-    let _ = authorize(
+    let authorization = authorize(
         &runtime,
         &mut **guard,
         &headers,
@@ -239,6 +357,7 @@ async fn create_entity(
         .get("fields")
         .ok_or_else(|| ApiError::bad_request("INVALID_BODY", "`fields` is required"))?;
     let mut fields = parse_fields(&entity_model, fields_value)?;
+    check_write_fields(authorization.as_ref(), &fields)?;
     apply_create_workflow(runtime.model(), &entity, &mut fields)?;
     let extra = body.get("extra").cloned().unwrap_or_else(|| json!({}));
     let new_record = NewRecord::new(fields).with_extra(extra);
@@ -251,9 +370,14 @@ async fn create_entity(
         &record,
     )
     .await?;
+    let allowed = read_allowed_fields(&runtime, authorization.as_ref(), &entity);
     Ok((
         StatusCode::CREATED,
-        Json(record_to_json(&record, &evaluated.computed)),
+        Json(record_to_json_filtered(
+            &record,
+            &evaluated.computed,
+            allowed.as_deref(),
+        )),
     )
         .into_response())
 }
@@ -266,7 +390,7 @@ async fn read_entity(
     let _ = entity_model(&runtime, &entity)?;
     let id = parse_id(&id)?;
     let mut guard = runtime.inner.storage.lock().await;
-    let _ = authorize(
+    let authorization = authorize(
         &runtime,
         &mut **guard,
         &headers,
@@ -279,6 +403,14 @@ async fn read_entity(
         .await
         .map_err(ApiError::from_data_error)?
         .ok_or_else(|| ApiError::not_found(format!("record `{entity}` `{id}` was not found")))?;
+    if let Some(authorized) = authorization.as_ref()
+        && !evaluate_record_policy(runtime.model(), authorized, &mut **guard, &entity, &record)
+            .await?
+    {
+        return Err(ApiError::forbidden(format!(
+            "record `{entity}` `{id}` is not accessible by this policy"
+        )));
+    }
     let evaluated = evaluate_record(
         &mut **guard,
         runtime.model(),
@@ -287,7 +419,15 @@ async fn read_entity(
         &record,
     )
     .await?;
-    Ok(Json(record_to_json(&record, &evaluated.computed)).into_response())
+    let allowed = authorization
+        .as_ref()
+        .and_then(Authorization::allowed_fields);
+    Ok(Json(record_to_json_filtered(
+        &record,
+        &evaluated.computed,
+        allowed,
+    ))
+    .into_response())
 }
 
 async fn update_entity(
@@ -299,7 +439,7 @@ async fn update_entity(
     let entity_model = entity_model(&runtime, &entity)?;
     let id = parse_id(&id)?;
     let mut guard = runtime.inner.storage.lock().await;
-    let actor = authorize(
+    let authorization = authorize(
         &runtime,
         &mut **guard,
         &headers,
@@ -322,6 +462,7 @@ async fn update_entity(
         Some(fields_value) => parse_fields(&entity_model, fields_value)?,
         None => Default::default(),
     };
+    check_write_fields(authorization.as_ref(), &fields)?;
     let mut patch = RecordPatch::new(fields);
     if let Some(extra) = object.get("extra") {
         patch = patch.with_extra(extra.clone());
@@ -329,7 +470,7 @@ async fn update_entity(
     let record = update_transaction(
         &mut **guard,
         runtime.model(),
-        actor.as_ref(),
+        authorization.as_ref(),
         &entity,
         id,
         version,
@@ -344,7 +485,13 @@ async fn update_entity(
         &record,
     )
     .await?;
-    Ok(Json(record_to_json(&record, &evaluated.computed)).into_response())
+    let allowed = read_allowed_fields(&runtime, authorization.as_ref(), &entity);
+    Ok(Json(record_to_json_filtered(
+        &record,
+        &evaluated.computed,
+        allowed.as_deref(),
+    ))
+    .into_response())
 }
 
 async fn delete_entity(
@@ -357,7 +504,7 @@ async fn delete_entity(
     let id = parse_id(&id)?;
     let version = parse_version_param(&params)?;
     let mut guard = runtime.inner.storage.lock().await;
-    let _ = authorize(
+    let authorization = authorize(
         &runtime,
         &mut **guard,
         &headers,
@@ -365,7 +512,15 @@ async fn delete_entity(
         PermissionAction::Delete,
     )
     .await?;
-    delete_transaction(&mut **guard, &entity, id, version).await?;
+    delete_transaction(
+        &mut **guard,
+        runtime.model(),
+        authorization.as_ref(),
+        &entity,
+        id,
+        version,
+    )
+    .await?;
     Ok(StatusCode::NO_CONTENT.into_response())
 }
 
@@ -401,7 +556,7 @@ async fn execute_query(
     headers: &HeaderMap,
 ) -> Result<Response, ApiError> {
     let mut guard = runtime.inner.storage.lock().await;
-    let _ = authorize(
+    let authorization = authorize(
         runtime,
         &mut **guard,
         headers,
@@ -409,10 +564,64 @@ async fn execute_query(
         PermissionAction::Read,
     )
     .await?;
-    let page = guard
-        .query(entity, query)
-        .await
-        .map_err(ApiError::from_data_error)?;
+    check_query_fields(authorization.as_ref(), query)?;
+    let allowed_fields = authorization
+        .as_ref()
+        .and_then(Authorization::allowed_fields)
+        .map(<[String]>::to_vec);
+    let page = if authorization
+        .as_ref()
+        .is_some_and(|authorized| authorized.condition.is_some())
+    {
+        let authorized = authorization
+            .as_ref()
+            .expect("condition present when authorized");
+        let mut all_records = Vec::new();
+        let mut fetch_offset = 0u32;
+        loop {
+            let fetch_query = Query {
+                filter: query.filter.clone(),
+                sort: query.sort.clone(),
+                page: PageRequest::new(PageRequest::MAX_LIMIT, fetch_offset),
+            };
+            let fetched = guard
+                .query(entity, &fetch_query)
+                .await
+                .map_err(ApiError::from_data_error)?;
+            let page_len = fetched.items.len();
+            let page_total = fetched.total;
+            all_records.extend(fetched.items);
+            if all_records.len() >= page_total || page_len == 0 {
+                break;
+            }
+            fetch_offset = fetch_offset.saturating_add(page_len as u32);
+        }
+        let mut filtered = Vec::new();
+        for record in all_records {
+            if evaluate_record_policy(runtime.model(), authorized, &mut **guard, entity, &record)
+                .await?
+            {
+                filtered.push(record);
+            }
+        }
+        let total = filtered.len();
+        let items = filtered
+            .into_iter()
+            .skip(query.page.offset as usize)
+            .take(query.page.limit as usize)
+            .collect();
+        Page {
+            items,
+            total,
+            limit: query.page.limit,
+            offset: query.page.offset,
+        }
+    } else {
+        guard
+            .query(entity, query)
+            .await
+            .map_err(ApiError::from_data_error)?
+    };
     let mut items = Vec::with_capacity(page.items.len());
     for record in &page.items {
         let evaluated = evaluate_record(
@@ -423,7 +632,11 @@ async fn execute_query(
             record,
         )
         .await?;
-        items.push(record_to_json(record, &evaluated.computed));
+        items.push(record_to_json_filtered(
+            record,
+            &evaluated.computed,
+            allowed_fields.as_deref(),
+        ));
     }
     Ok(Json(json!({
         "items": items,

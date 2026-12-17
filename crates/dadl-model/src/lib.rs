@@ -44,13 +44,65 @@ pub struct PermissionsModel {
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 pub struct EntityPolicyModel {
     #[serde(default)]
-    pub actions: BTreeMap<PermissionAction, Vec<String>>,
+    pub actions: BTreeMap<PermissionAction, ActionPolicyModel>,
 }
 
 impl EntityPolicyModel {
     /// Return the roles allowed to perform an action, if a policy exists.
     pub fn allowed_roles(&self, action: PermissionAction) -> Option<&[String]> {
-        self.actions.get(&action).map(Vec::as_slice)
+        self.policy(action).map(|policy| policy.roles.as_slice())
+    }
+
+    /// Return the full action policy including optional record/field rules.
+    pub fn policy(&self, action: PermissionAction) -> Option<&ActionPolicyModel> {
+        self.actions.get(&action)
+    }
+}
+
+/// One action policy: allowed roles, optional record condition, optional field list.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize)]
+pub struct ActionPolicyModel {
+    pub roles: Vec<String>,
+    #[serde(rename = "where", skip_serializing_if = "Option::is_none")]
+    pub condition: Option<String>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub fields: Option<Vec<String>>,
+}
+
+#[derive(Deserialize)]
+#[serde(untagged)]
+enum ActionPolicyRepr {
+    Roles(Vec<String>),
+    Detailed {
+        roles: Vec<String>,
+        #[serde(rename = "where", default)]
+        condition: Option<String>,
+        #[serde(default)]
+        fields: Option<Vec<String>>,
+    },
+}
+
+impl<'de> Deserialize<'de> for ActionPolicyModel {
+    fn deserialize<D>(deserializer: D) -> Result<Self, D::Error>
+    where
+        D: serde::Deserializer<'de>,
+    {
+        Ok(match ActionPolicyRepr::deserialize(deserializer)? {
+            ActionPolicyRepr::Roles(roles) => Self {
+                roles,
+                condition: None,
+                fields: None,
+            },
+            ActionPolicyRepr::Detailed {
+                roles,
+                condition,
+                fields,
+            } => Self {
+                roles,
+                condition,
+                fields,
+            },
+        })
     }
 }
 
@@ -547,5 +599,36 @@ mod tests {
         assert_eq!(field_names, vec!["a", "z"]);
         assert_eq!(json["entities"]["issue"]["fields"]["a"]["required"], false);
         assert_eq!(json["entities"]["issue"]["fields"]["a"]["unique"], false);
+    }
+
+    #[test]
+    fn permission_action_policies_accept_legacy_and_detailed_forms() {
+        let policy: EntityPolicyModel = serde_json::from_str(
+            r#"{
+              "actions": {
+                "read": ["admin", "member"],
+                "update": {
+                  "roles": ["admin"],
+                  "where": "actor.role == \"admin\"",
+                  "fields": ["title"]
+                }
+              }
+            }"#,
+        )
+        .unwrap();
+        let read = policy.policy(PermissionAction::Read).unwrap();
+        assert_eq!(read.roles, vec!["admin", "member"]);
+        assert_eq!(read.condition, None);
+        assert_eq!(read.fields, None);
+        let update = policy.policy(PermissionAction::Update).unwrap();
+        assert_eq!(update.roles, vec!["admin"]);
+        assert_eq!(update.condition.as_deref(), Some("actor.role == \"admin\""));
+        assert_eq!(update.fields, Some(vec!["title".to_string()]));
+        let serialized = serde_json::to_value(&policy).unwrap();
+        assert_eq!(serialized["actions"]["read"]["roles"][0], "admin");
+        assert_eq!(
+            serialized["actions"]["update"]["where"],
+            "actor.role == \"admin\""
+        );
     }
 }

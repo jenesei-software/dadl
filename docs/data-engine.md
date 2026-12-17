@@ -400,7 +400,7 @@ Planned/remaining follow-ups:
    pushdown and storage materialization remain follow-ups.
 5. **`add-permissions`** — role-based entity/action policies implemented in the model,
    analyzer, and runtime HTTP endpoints (`docs/language.md`, `docs/runtime.md`);
-   record/field-level filtering and token/session authentication remain follow-ups.
+   record/field-level filtering is implemented via policy where/ields rules (runtime enforcement; SQL pushdown remains a follow-up); token/session authentication OIDC/revocation remains follow-up.
 6. **Runtime API / Issue Tracker vertical slice / Stage 7** — implemented in
    `crates/dadl-runtime`: bootstrap, computed evaluation, CRUD/query, role-based
    permissions, and state-machine workflows with transition roles/actions

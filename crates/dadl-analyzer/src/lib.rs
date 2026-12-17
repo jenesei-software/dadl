@@ -3,11 +3,12 @@
 use dadl_dependencies::{DependencyError, DependencyGraph};
 use dadl_expressions::{ExpressionEngine, TypeEnvironment, ValueType};
 use dadl_model::{
-    ApplicationMeta, ApplicationModel, CardViewModel, DefaultValue, Diagnostic, EntityModel,
-    EntityPolicyModel, FieldModel, FieldType, FormViewModel, NavigationItemModel, PermissionAction,
-    PermissionsModel, TableViewModel, ViewActionKind, ViewActionModel, ViewConditionModel,
-    ViewConditionOp, ViewConditionValue, ViewFieldModel, ViewFilterModel, ViewFilterOperator,
-    ViewPageModel, ViewsModel, WorkflowModel, WorkflowTransitionModel, sort_diagnostics,
+    ActionPolicyModel, ApplicationMeta, ApplicationModel, CardViewModel, DefaultValue, Diagnostic,
+    EntityModel, EntityPolicyModel, FieldModel, FieldType, FormViewModel, NavigationItemModel,
+    PermissionAction, PermissionsModel, TableViewModel, ViewActionKind, ViewActionModel,
+    ViewConditionModel, ViewConditionOp, ViewConditionValue, ViewFieldModel, ViewFilterModel,
+    ViewFilterOperator, ViewPageModel, ViewsModel, WorkflowModel, WorkflowTransitionModel,
+    sort_diagnostics,
 };
 use dadl_parser::{DocumentFormat, RawValue, StringStyle, parse_document};
 use std::collections::{BTreeMap, BTreeSet};
@@ -912,12 +913,12 @@ impl Analyzer {
                             self.error(
                                 "DADL_INVALID_PERMISSIONS",
                                 &policy_path,
-                                "entity policy must be a mapping of actions to role lists",
+                                "entity policy must be a mapping of actions to role lists or rule mappings",
                             );
                             continue;
                         };
                         let mut actions = BTreeMap::new();
-                        for (action_name, roles_value) in action_entries {
+                        for (action_name, action_value) in action_entries {
                             let action_path = child_path(&policy_path, action_name);
                             let action = PermissionAction::from_name(action_name);
                             if action.is_none() {
@@ -927,18 +928,79 @@ impl Analyzer {
                                     format!("unknown permission action `{action_name}`"),
                                 );
                             }
-                            let Some(role_items) = roles_value.as_sequence() else {
-                                self.error(
-                                    "DADL_INVALID_PERMISSIONS",
-                                    &action_path,
-                                    "permission action must be a role-name list",
-                                );
+                            let (
+                                roles_value,
+                                roles_path,
+                                condition_value,
+                                condition_path,
+                                fields_value,
+                                fields_path,
+                            ) = match action_value.as_mapping() {
+                                Some(rule_entries) => {
+                                    for (key, _) in rule_entries {
+                                        if !matches!(key.as_str(), "roles" | "where" | "fields") {
+                                            self.error(
+                                                    "DADL_INVALID_PERMISSIONS",
+                                                    child_path(&action_path, key),
+                                                    format!("unknown permission action rule property `{key}`"),
+                                                );
+                                        }
+                                    }
+                                    let roles_entry = rule_entries
+                                        .iter()
+                                        .find(|(key, _)| key == "roles")
+                                        .map(|(_, value)| value);
+                                    if roles_entry.is_none() {
+                                        self.error(
+                                            "DADL_INVALID_PERMISSIONS",
+                                            child_path(&action_path, "roles"),
+                                            "missing required property `roles`",
+                                        );
+                                    }
+                                    let where_entry = rule_entries
+                                        .iter()
+                                        .find(|(key, _)| key == "where")
+                                        .map(|(_, value)| value);
+                                    let fields_entry = rule_entries
+                                        .iter()
+                                        .find(|(key, _)| key == "fields")
+                                        .map(|(_, value)| value);
+                                    (
+                                        roles_entry,
+                                        child_path(&action_path, "roles"),
+                                        where_entry,
+                                        child_path(&action_path, "where"),
+                                        fields_entry,
+                                        child_path(&action_path, "fields"),
+                                    )
+                                }
+                                None => (
+                                    Some(action_value),
+                                    action_path.clone(),
+                                    None,
+                                    child_path(&action_path, "where"),
+                                    None,
+                                    child_path(&action_path, "fields"),
+                                ),
+                            };
+                            let Some(roles_value) = roles_value else {
                                 continue;
+                            };
+                            let role_items = match roles_value.as_sequence() {
+                                Some(items) => items,
+                                None => {
+                                    self.error(
+                                        "DADL_INVALID_PERMISSIONS",
+                                        &roles_path,
+                                        "permission action roles must be a role-name list",
+                                    );
+                                    continue;
+                                }
                             };
                             if role_items.is_empty() {
                                 self.error(
                                     "DADL_INVALID_PERMISSIONS",
-                                    &action_path,
+                                    &roles_path,
                                     "permission role list must not be empty",
                                 );
                             }
@@ -946,7 +1008,7 @@ impl Analyzer {
                             let mut seen = BTreeSet::new();
                             let mut duplicate = false;
                             for (index, item) in role_items.iter().enumerate() {
-                                let item_path = index_path(&action_path, index);
+                                let item_path = index_path(&roles_path, index);
                                 match item {
                                     RawValue::String { value, .. } if !value.trim().is_empty() => {
                                         if !seen.insert(value.clone()) {
@@ -969,12 +1031,156 @@ impl Analyzer {
                             if duplicate {
                                 self.error(
                                     "DADL_INVALID_PERMISSIONS",
-                                    &action_path,
+                                    &roles_path,
                                     "permission role names must be unique",
                                 );
                             }
+
+                            let condition = match condition_value {
+                                None => None,
+                                Some(RawValue::String { value, .. })
+                                    if !value.trim().is_empty() =>
+                                {
+                                    if action == Some(PermissionAction::Create) {
+                                        self.error(
+                                            "DADL_INVALID_PERMISSIONS",
+                                            &condition_path,
+                                            "`where` is not supported on create actions",
+                                        );
+                                    }
+                                    if let Some(environment) =
+                                        policy_environment_from_entities(entities, entity_name)
+                                    {
+                                        match ExpressionEngine::compile(value, &environment) {
+                                            Ok(compiled) => {
+                                                if *compiled.result_type() != ValueType::Boolean {
+                                                    self.error(
+                                                        "DADL_INVALID_PERMISSIONS",
+                                                        &condition_path,
+                                                        format!(
+                                                            "permission condition must evaluate to boolean, got {}",
+                                                            value_type_name(compiled.result_type())
+                                                        ),
+                                                    );
+                                                }
+                                            }
+                                            Err(error) => self.error(
+                                                "DADL_INVALID_PERMISSIONS",
+                                                &condition_path,
+                                                format!("invalid permission condition: {error}"),
+                                            ),
+                                        }
+                                    }
+                                    Some(value.clone())
+                                }
+                                Some(RawValue::String { .. }) => {
+                                    self.error(
+                                        "DADL_INVALID_PERMISSIONS",
+                                        &condition_path,
+                                        "`where` must be a non-empty expression string",
+                                    );
+                                    None
+                                }
+                                Some(_) => {
+                                    self.error(
+                                        "DADL_INVALID_PERMISSIONS",
+                                        &condition_path,
+                                        "`where` must be an expression string",
+                                    );
+                                    None
+                                }
+                            };
+
+                            let fields = match fields_value {
+                                None => None,
+                                Some(raw_fields) => match raw_fields.as_sequence() {
+                                    None => {
+                                        self.error(
+                                            "DADL_INVALID_PERMISSIONS",
+                                            &fields_path,
+                                            "`fields` must be a sequence of field names",
+                                        );
+                                        None
+                                    }
+                                    Some(items) => {
+                                        if items.is_empty() {
+                                            self.error(
+                                                "DADL_INVALID_PERMISSIONS",
+                                                &fields_path,
+                                                "`fields` must not be empty",
+                                            );
+                                        }
+                                        let mut parsed = Vec::new();
+                                        let mut seen_fields = BTreeSet::new();
+                                        let mut duplicate_field = false;
+                                        for (index, item) in items.iter().enumerate() {
+                                            let item_path = index_path(&fields_path, index);
+                                            match item {
+                                                RawValue::String { value, .. }
+                                                    if !value.is_empty() =>
+                                                {
+                                                    if !seen_fields.insert(value.clone()) {
+                                                        duplicate_field = true;
+                                                    }
+                                                    if let Some(entity) = entities.get(entity_name)
+                                                    {
+                                                        match entity.fields.get(value) {
+                                                            None => self.error(
+                                                                "DADL_INVALID_PERMISSIONS",
+                                                                &item_path,
+                                                                format!("permission field `{value}` is not declared on `{entity_name}`"),
+                                                            ),
+                                                            Some(field_model)
+                                                                if field_model.is_computed()
+                                                                    && matches!(
+                                                                        action,
+                                                                        Some(PermissionAction::Create | PermissionAction::Update)
+                                                                    ) =>
+                                                            {
+                                                                self.error(
+                                                                    "DADL_INVALID_PERMISSIONS",
+                                                                    &item_path,
+                                                                    format!("computed field `{value}` cannot be written"),
+                                                                );
+                                                            }
+                                                            Some(_) => {}
+                                                        }
+                                                    }
+                                                    parsed.push(value.clone());
+                                                }
+                                                RawValue::String { .. } => self.error(
+                                                    "DADL_INVALID_PERMISSIONS",
+                                                    &item_path,
+                                                    "permission field name must not be empty",
+                                                ),
+                                                _ => self.error(
+                                                    "DADL_INVALID_PERMISSIONS",
+                                                    &item_path,
+                                                    "permission field name must be a string",
+                                                ),
+                                            }
+                                        }
+                                        if duplicate_field {
+                                            self.error(
+                                                "DADL_INVALID_PERMISSIONS",
+                                                &fields_path,
+                                                "permission field names must be unique",
+                                            );
+                                        }
+                                        Some(parsed)
+                                    }
+                                },
+                            };
+
                             if let Some(action) = action {
-                                actions.insert(action, roles);
+                                actions.insert(
+                                    action,
+                                    ActionPolicyModel {
+                                        roles,
+                                        condition,
+                                        fields,
+                                    },
+                                );
                             }
                         }
                         policies.insert(entity_name.clone(), EntityPolicyModel { actions });
@@ -2783,6 +2989,82 @@ pub fn entity_type_environment(
         );
     }
     Some(environment)
+}
+
+/// Build the type environment for permission `where` expressions: stored entity
+/// fields (references expose `id` plus target stored fields), `actor {id, role}`, and
+/// `record_id`.
+pub fn policy_type_environment(
+    model: &ApplicationModel,
+    entity_name: &str,
+) -> Option<TypeEnvironment> {
+    policy_environment_from_entities(&model.entities, entity_name)
+}
+
+fn policy_environment_from_entities(
+    entities: &BTreeMap<String, EntityModel>,
+    entity_name: &str,
+) -> Option<TypeEnvironment> {
+    let entity = entities.get(entity_name)?;
+    let mut environment = TypeEnvironment::new();
+    let mut visiting = BTreeSet::new();
+    visiting.insert(entity_name.to_string());
+    for (field_name, field_model) in &entity.fields {
+        if field_model.is_computed() {
+            continue;
+        }
+        environment.insert(
+            field_name.clone(),
+            policy_field_env_type(entities, field_model, &mut visiting),
+        );
+    }
+    let mut actor = BTreeMap::new();
+    actor.insert("id".to_string(), ValueType::String);
+    actor.insert("role".to_string(), ValueType::String);
+    environment.insert("actor", ValueType::Object(actor));
+    environment.insert("record_id", ValueType::String);
+    Some(environment)
+}
+
+fn policy_field_env_type(
+    entities: &BTreeMap<String, EntityModel>,
+    field: &FieldModel,
+    visiting: &mut BTreeSet<String>,
+) -> ValueType {
+    match field.field_type {
+        FieldType::String | FieldType::Email | FieldType::Text | FieldType::Enum => {
+            ValueType::String
+        }
+        FieldType::Integer => ValueType::Integer,
+        FieldType::Decimal => ValueType::Decimal,
+        FieldType::Boolean => ValueType::Boolean,
+        FieldType::Date => ValueType::Date,
+        FieldType::Datetime => ValueType::DateTime,
+        FieldType::Reference => {
+            let mut fields = BTreeMap::new();
+            fields.insert("id".to_string(), ValueType::String);
+            let Some(target) = field.target.as_deref() else {
+                return ValueType::Object(fields);
+            };
+            let Some(target_entity) = entities.get(target) else {
+                return ValueType::Object(fields);
+            };
+            if !visiting.insert(target.to_string()) {
+                return ValueType::Object(fields);
+            }
+            for (name, field_model) in &target_entity.fields {
+                if field_model.is_computed() {
+                    continue;
+                }
+                fields.insert(
+                    name.clone(),
+                    policy_field_env_type(entities, field_model, visiting),
+                );
+            }
+            visiting.remove(target);
+            ValueType::Object(fields)
+        }
+    }
 }
 
 fn field_env_type(
@@ -4623,6 +4905,179 @@ views:
         ] {
             assert!(
                 has(&diagnostics, "DADL_INVALID_VIEW", path),
+                "missing diagnostic at {path}: {diagnostics:?}"
+            );
+        }
+    }
+
+    #[test]
+    fn validates_record_and_field_permission_rules() {
+        let source = r#"
+version: 1
+application:
+  id: scoped-permissions
+  name: Scoped Permissions
+entities:
+  role:
+    fields:
+      name:
+        type: string
+        required: true
+  user:
+    fields:
+      name:
+        type: string
+        required: true
+      email:
+        type: email
+        required: true
+      role:
+        type: reference
+        target: role
+  note:
+    fields:
+      title:
+        type: string
+        required: true
+      owner:
+        type: reference
+        target: user
+      secret:
+        type: string
+      status:
+        type: enum
+        values: [draft, published]
+      owner_label:
+        type: string
+        computed: 'coalesce(owner.name, "Unassigned")'
+permissions:
+  user_entity: user
+  role_field: role
+  role_name_field: name
+  policies:
+    note:
+      read:
+        roles: [admin, member]
+        where: 'actor.role == "admin" || owner.id == actor.id'
+        fields: [title, owner, owner_label]
+      create:
+        roles: [admin, member]
+        fields: [title, owner, status]
+      update:
+        roles: [admin, member]
+        where: 'actor.role == "admin" || owner.id == actor.id'
+        fields: [title, status]
+      delete: [admin]
+"#;
+        let result = check_document(source, DocumentFormat::Yaml);
+        assert!(result.valid, "{:?}", result.diagnostics);
+        let model = result.model.unwrap();
+        let policy = &model.permissions.as_ref().unwrap().policies["note"];
+        let read = policy.policy(PermissionAction::Read).unwrap();
+        assert_eq!(read.roles, vec!["admin".to_string(), "member".to_string()]);
+        assert_eq!(
+            read.condition.as_deref(),
+            Some(r#"actor.role == "admin" || owner.id == actor.id"#)
+        );
+        assert_eq!(
+            read.fields,
+            Some(vec![
+                "title".to_string(),
+                "owner".to_string(),
+                "owner_label".to_string()
+            ])
+        );
+        let create = policy.policy(PermissionAction::Create).unwrap();
+        assert_eq!(create.condition, None);
+        assert_eq!(
+            create.fields,
+            Some(vec![
+                "title".to_string(),
+                "owner".to_string(),
+                "status".to_string()
+            ])
+        );
+        assert_eq!(
+            policy.allowed_roles(PermissionAction::Delete),
+            Some(["admin".to_string()].as_slice())
+        );
+        let json: serde_json::Value = serde_json::from_str(&model.to_canonical_json()).unwrap();
+        assert_eq!(
+            json["permissions"]["policies"]["note"]["actions"]["read"]["where"],
+            "actor.role == \"admin\" || owner.id == actor.id"
+        );
+        assert_eq!(
+            json["permissions"]["policies"]["note"]["actions"]["delete"]["roles"][0],
+            "admin"
+        );
+    }
+
+    #[test]
+    fn rejects_invalid_record_field_permission_rules() {
+        let source = r#"
+version: 1
+application:
+  id: scoped-invalid
+  name: Scoped Invalid
+entities:
+  role:
+    fields:
+      name:
+        type: string
+  user:
+    fields:
+      name:
+        type: string
+      role:
+        type: reference
+        target: role
+  note:
+    fields:
+      title:
+        type: string
+      owner:
+        type: reference
+        target: user
+      owner_label:
+        type: string
+        computed: 'coalesce(owner.name, "Unassigned")'
+permissions:
+  user_entity: user
+  role_field: role
+  role_name_field: name
+  policies:
+    note:
+      read:
+        roles: [admin]
+        where: 'owner.name + 1'
+        fields: [title, title, missing]
+        extra: true
+      create:
+        roles: [admin]
+        where: 'actor.role == "admin"'
+        fields: [owner_label]
+      update:
+        roles: []
+        where: 123
+        fields: []
+      delete:
+        roles: []
+"#;
+        let diagnostics = diagnostics(source);
+        for path in [
+            "permissions.policies.note.read.where",
+            "permissions.policies.note.read.fields",
+            "permissions.policies.note.read.fields.2",
+            "permissions.policies.note.read.extra",
+            "permissions.policies.note.create.where",
+            "permissions.policies.note.create.fields.0",
+            "permissions.policies.note.update.roles",
+            "permissions.policies.note.update.where",
+            "permissions.policies.note.update.fields",
+            "permissions.policies.note.delete.roles",
+        ] {
+            assert!(
+                has(&diagnostics, "DADL_INVALID_PERMISSIONS", path),
                 "missing diagnostic at {path}: {diagnostics:?}"
             );
         }

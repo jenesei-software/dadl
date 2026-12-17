@@ -181,13 +181,52 @@ Rules:
 - `role_name_field` MUST name a non-computed string-like field (`string`, `email`,
   `text`, or `enum`) on the role entity.
 - `policies` maps existing entity names to a mapping of actions (`read`, `create`,
-  `update`, `delete`) to non-empty unique role-name lists; `*` is allowed as a wildcard
-  matching any authenticated actor with a resolvable role.
+  `update`, `delete`). Each action value is either a non-empty unique role-name list
+  (shorthand) or a rule mapping `{roles, where?, fields?}`; `*` is allowed as a
+  wildcard matching any authenticated actor with a resolvable role.
 - Policy violations produce path-scoped `DADL_INVALID_PERMISSIONS` diagnostics.
 - When `permissions` is present runtime entity endpoints require an actor identified by
-  `X-DADL-Actor` and default to denying unmapped actions. Models without `permissions`
-  keep the open behavior.
+  `X-DADL-Actor` (or signed Bearer token when token auth is configured) and default to
+  denying unmapped actions. Models without `permissions` keep the open behavior.
 - Normalized canonical JSON includes `permissions` only when declared.
+
+### Record and field rule mappings
+
+```yaml
+permissions:
+  user_entity: user
+  role_field: role
+  role_name_field: name
+  policies:
+    note:
+      read:
+        roles: [admin, member]
+        where: 'actor.role == "admin" || owner.id == actor.id'
+        fields: [title, owner, owner_label]
+      create:
+        roles: [admin, member]
+        fields: [title, owner, status]
+      update:
+        roles: [admin, member]
+        where: 'actor.role == "admin" || owner.id == actor.id'
+        fields: [title, status]
+      delete: [admin]
+```
+
+Rule mapping rules:
+
+- `roles` is required and follows the same non-empty unique role-name list rules.
+- `where` is an optional non-empty Boolean expression compiled against the policy
+  environment: stored (non-computed) entity fields at root, reference fields as
+  objects with `id` plus recursive stored target fields, `actor { id, role }` strings,
+  and `record_id` string. Non-Boolean expressions fail validation; `where` is rejected
+  on `create` actions.
+- `fields` is an optional non-empty unique list of declared field names. Computed
+  fields are allowed for read/list `fields` but rejected for `create`/`update`.
+- Legacy bare role-name lists normalize to `{ roles: [...] }` without `where`/`fields`
+  and keep full record/field access; stored legacy models deserialize cleanly.
+- Unknown rule properties produce path-scoped `DADL_INVALID_PERMISSIONS` diagnostics at
+  `permissions.policies.<entity>.<action>...`.
 
 ## Workflows
 

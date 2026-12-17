@@ -89,6 +89,30 @@ enforces role-based policies:
 - Changing permissions changes model content: runtime startup bumps the active model
   revision and applies a schema plan with no entity/field changes.
 
+### Record-level `where` conditions
+
+- When an action policy declares `where`, runtime evaluates it against each record with
+  stored fields, reference objects (`id` plus resolved target fields), `actor {id,
+  role}`, and `record_id`. Evaluation failures deny access (fail closed).
+- Single read/update/delete return `403 FORBIDDEN` when the condition is false; update
+  and delete evaluate the condition inside the transaction against the current record
+  after version verification.
+- List and query apply the condition before pagination: runtime fetches storage-matching
+  rows in chunks, filters by policy, then slices the requested `limit`/`offset` and
+  reports `total` of visible rows (no SQL predicate pushdown).
+- Role checks run before record conditions; actions without `where` allow all records.
+
+### Field-level `fields` allowlists
+
+- On `read` (including list/query responses), `fields` masks both stored `fields` and
+  `computed` maps to the listed names; `id`, `version`, and `extra` remain. Filters and
+  sorts on non-listed fields return `403 FORBIDDEN`.
+- On `create`/`update`, client-supplied fields outside `fields` return `403 FORBIDDEN`
+  before mutation; workflow `set` assignments still apply afterwards. Create/update
+  responses are masked by the entity's read `fields` list for the actor role when one is
+  defined.
+- Legacy role-list policies without `fields` keep full field access.
+
 ## Workflow enforcement
 
 When the active model declares a `workflows.<entity>` state machine:
