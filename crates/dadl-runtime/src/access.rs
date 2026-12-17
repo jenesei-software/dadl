@@ -1,6 +1,7 @@
 use crate::error::ApiError;
 use crate::runtime::Runtime;
 use axum::http::HeaderMap;
+use axum::http::header::AUTHORIZATION;
 use dadl_data::{DataValue, StoragePort};
 use dadl_model::{ApplicationModel, PermissionAction, PermissionsModel};
 use uuid::Uuid;
@@ -22,10 +23,14 @@ pub(crate) async fn authorize(
     entity: &str,
     action: PermissionAction,
 ) -> Result<Option<Actor>, ApiError> {
+    let actor_id = resolve_actor_id(runtime, headers)?;
     let Some(permissions) = runtime.model().permissions.as_ref() else {
         return Ok(None);
     };
-    let actor = resolve_actor(storage, runtime.model(), permissions, headers).await?;
+    let actor_id = actor_id.ok_or_else(|| {
+        ApiError::unauthenticated("missing actor credential for permissions-enabled model")
+    })?;
+    let actor = resolve_actor(storage, runtime.model(), permissions, actor_id).await?;
     let allowed = permissions
         .policies
         .get(entity)
@@ -41,12 +46,28 @@ pub(crate) async fn authorize(
     Ok(Some(actor))
 }
 
-async fn resolve_actor(
-    storage: &mut dyn StoragePort,
-    model: &ApplicationModel,
-    permissions: &PermissionsModel,
-    headers: &HeaderMap,
-) -> Result<Actor, ApiError> {
+fn resolve_actor_id(runtime: &Runtime, headers: &HeaderMap) -> Result<Option<Uuid>, ApiError> {
+    if let Some(secret) = runtime.inner.security.token_secret.as_deref() {
+        let value = headers
+            .get(AUTHORIZATION)
+            .ok_or_else(|| ApiError::unauthenticated("missing `Authorization: Bearer` token"))?;
+        let text = value
+            .to_str()
+            .map_err(|_| ApiError::unauthenticated("`Authorization` header is not valid UTF-8"))?;
+        let token = text
+            .strip_prefix("Bearer ")
+            .map(str::trim)
+            .filter(|token| !token.is_empty())
+            .ok_or_else(|| {
+                ApiError::unauthenticated("`Authorization` header must use `Bearer <token>`")
+            })?;
+        let actor_id =
+            crate::token::verify_actor_token(secret, token).map_err(ApiError::unauthenticated)?;
+        return Ok(Some(actor_id));
+    }
+    if runtime.model().permissions.is_none() {
+        return Ok(None);
+    }
     let Some(raw) = headers.get(ACTOR_HEADER) else {
         return Err(ApiError::unauthenticated("missing `X-DADL-Actor` header"));
     };
@@ -55,7 +76,15 @@ async fn resolve_actor(
         .map_err(|_| ApiError::unauthenticated("`X-DADL-Actor` header is not valid UTF-8"))?;
     let actor_id = Uuid::parse_str(text.trim())
         .map_err(|_| ApiError::unauthenticated("`X-DADL-Actor` must be a UUID"))?;
+    Ok(Some(actor_id))
+}
 
+async fn resolve_actor(
+    storage: &mut dyn StoragePort,
+    model: &ApplicationModel,
+    permissions: &PermissionsModel,
+    actor_id: Uuid,
+) -> Result<Actor, ApiError> {
     let user = storage
         .get(&permissions.user_entity, actor_id)
         .await

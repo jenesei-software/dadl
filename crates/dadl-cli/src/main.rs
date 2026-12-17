@@ -8,7 +8,7 @@ use dadl_devtools::{
 };
 use dadl_model::{ApplicationModel, Diagnostic, FieldModel, FieldType};
 use dadl_parser::DocumentFormat;
-use dadl_runtime::{Runtime, RuntimeOptions};
+use dadl_runtime::{Runtime, RuntimeOptions, SecurityOptions, issue_actor_token};
 use serde::Serialize;
 use serde_json::json;
 use std::collections::BTreeMap;
@@ -76,6 +76,18 @@ enum Commands {
         /// Project template
         #[arg(long, value_enum, default_value_t = TemplateName::Blank)]
         template: TemplateName,
+    },
+    /// Issue a signed bearer token for an actor UUID
+    Token {
+        /// Actor user record UUID (`sub` claim)
+        #[arg(long)]
+        actor: String,
+        /// Shared HMAC secret (default: env DADL_AUTH_SECRET)
+        #[arg(long)]
+        secret: Option<String>,
+        /// Token lifetime in seconds (0 issues an immediately expired token)
+        #[arg(long, default_value_t = 3600)]
+        ttl_seconds: u64,
     },
     /// Start a development demo: model, PostgreSQL, UI, and seeded actor
     Dev {
@@ -875,9 +887,19 @@ async fn run_dev_server(
 ) -> Result<(), String> {
     let app_id = model.application.id.clone();
     let storage = connect_with_compose_retry(&database_url, &app_id, no_docker).await?;
-    let runtime = Runtime::new(Box::new(storage), model.clone(), RuntimeOptions::default())
-        .await
-        .map_err(|error| format!("failed to start runtime: {error}"))?;
+    let runtime = Runtime::new(
+        Box::new(storage),
+        model.clone(),
+        RuntimeOptions {
+            security: SecurityOptions {
+                dev_endpoints: true,
+                ..Default::default()
+            },
+            ..Default::default()
+        },
+    )
+    .await
+    .map_err(|error| format!("failed to start runtime: {error}"))?;
     let seeded = seed_demo_actor(&database_url, &app_id, &model, &seed_options).await?;
     let url = normalize_ui_url(&bind);
     println!("DADL dev server ready");
@@ -960,6 +982,35 @@ fn run_dev(
     }
 }
 
+fn run_token(actor: &str, secret: Option<String>, ttl_seconds: u64) -> ExitCode {
+    let actor_id = match Uuid::parse_str(actor.trim()) {
+        Ok(uuid) => uuid,
+        Err(error) => {
+            eprintln!("error: invalid actor UUID `{actor}`: {error}");
+            return ExitCode::from(1);
+        }
+    };
+    let secret = secret.filter(|value| !value.trim().is_empty()).or_else(|| {
+        std::env::var("DADL_AUTH_SECRET")
+            .ok()
+            .filter(|value| !value.trim().is_empty())
+    });
+    let Some(secret) = secret else {
+        eprintln!("error: missing token secret; pass --secret or set DADL_AUTH_SECRET");
+        return ExitCode::from(1);
+    };
+    match issue_actor_token(&secret, actor_id, Some(ttl_seconds)) {
+        Ok(token) => {
+            println!("{token}");
+            ExitCode::SUCCESS
+        }
+        Err(error) => {
+            eprintln!("error: {error}");
+            ExitCode::from(1)
+        }
+    }
+}
+
 fn main() -> ExitCode {
     let cli = Cli::parse();
     match cli.command {
@@ -994,6 +1045,11 @@ fn main() -> ExitCode {
             directory,
             template,
         } => run_init(&directory, template),
+        Commands::Token {
+            actor,
+            secret,
+            ttl_seconds,
+        } => run_token(&actor, secret, ttl_seconds),
         Commands::Dev {
             model,
             database_url,

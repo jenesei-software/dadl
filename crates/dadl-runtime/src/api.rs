@@ -9,8 +9,9 @@ use axum::Router;
 use axum::body::Bytes;
 use axum::extract::{Path, Query as AxumQuery, State};
 use axum::http::{HeaderMap, StatusCode};
+use axum::middleware;
 use axum::response::{IntoResponse, Response};
-use axum::routing::{get, post};
+use axum::routing::{any, get, post};
 use dadl_data::{DataError, NewRecord, PageRequest, Query, Record, RecordPatch, StoragePort};
 use dadl_model::{ApplicationModel, EntityModel, PermissionAction};
 use serde_json::{Value, json};
@@ -18,7 +19,7 @@ use std::collections::HashMap;
 use uuid::Uuid;
 
 pub fn router(runtime: Runtime) -> Router {
-    Router::new()
+    let mut router = Router::new()
         .route("/health", get(health))
         .route("/api/model", get(model))
         .route(
@@ -26,15 +27,31 @@ pub fn router(runtime: Runtime) -> Router {
             get(list_entity).post(create_entity),
         )
         .route("/api/entities/{entity}/query", post(query_entity))
-        .route("/api/dev/templates", get(crate::dev::templates))
-        .route("/api/dev/check", post(crate::dev::check))
-        .route("/api/dev/graph", post(crate::dev::graph))
-        .route("/api/dev/eval", post(crate::dev::eval))
         .route(
             "/api/entities/{entity}/{id}",
             get(read_entity).patch(update_entity).delete(delete_entity),
-        )
-        .with_state(runtime)
+        );
+    if runtime.inner.security.dev_endpoints {
+        router = router
+            .route("/api/dev/templates", get(crate::dev::templates))
+            .route("/api/dev/check", post(crate::dev::check))
+            .route("/api/dev/graph", post(crate::dev::graph))
+            .route("/api/dev/eval", post(crate::dev::eval));
+    } else {
+        router = router
+            .route("/api/dev", any(crate::dev::disabled))
+            .route("/api/dev/{*path}", any(crate::dev::disabled));
+    }
+    let router = router.with_state(runtime.clone());
+    let router = router.layer(middleware::from_fn_with_state(
+        runtime.clone(),
+        crate::security::rate_limit_middleware,
+    ));
+    if let Some(cors) = crate::security::cors_layer(&runtime.inner.security.cors_origins) {
+        router.layer(cors)
+    } else {
+        router
+    }
 }
 
 async fn health() -> Json<Value> {

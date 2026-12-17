@@ -13,6 +13,7 @@ pub enum RuntimeError {
     InvalidModel(Vec<Diagnostic>),
     Storage(DataError),
     Computed(String),
+    Config(String),
     Bind(String),
 }
 
@@ -29,6 +30,7 @@ impl fmt::Display for RuntimeError {
             }
             Self::Storage(error) => write!(formatter, "storage error: {error}"),
             Self::Computed(message) => write!(formatter, "computed field error: {message}"),
+            Self::Config(message) => write!(formatter, "configuration error: {message}"),
             Self::Bind(message) => write!(formatter, "bind error: {message}"),
         }
     }
@@ -83,6 +85,10 @@ impl ApiError {
             "WORKFLOW_VIOLATION",
             message,
         )
+    }
+
+    pub fn rate_limited(message: impl Into<String>) -> Self {
+        Self::new(StatusCode::TOO_MANY_REQUESTS, "RATE_LIMITED", message)
     }
 
     pub fn computed(message: impl Into<String>) -> Self {

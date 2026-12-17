@@ -1,6 +1,6 @@
 use clap::Parser;
 use dadl_data_postgres::PostgresStorage;
-use dadl_runtime::{Runtime, RuntimeError, RuntimeOptions, load_model};
+use dadl_runtime::{Runtime, RuntimeError, RuntimeOptions, SecurityOptions, load_model};
 use std::collections::BTreeMap;
 use std::path::PathBuf;
 use tokio::net::TcpListener;
@@ -26,6 +26,45 @@ struct Args {
     /// Directory containing built web runtime assets (served with SPA fallback)
     #[arg(long)]
     web_dir: Option<PathBuf>,
+    /// HMAC secret enabling signed bearer-token authentication (env DADL_AUTH_SECRET)
+    #[arg(long)]
+    token_secret: Option<String>,
+    /// Enable local `/api/dev/*` endpoints (disabled by default)
+    #[arg(long)]
+    dev_endpoints: bool,
+    /// Allowed CORS origin (repeatable, or env DADL_CORS_ORIGINS comma list)
+    #[arg(long = "cors-origin")]
+    cors_origins: Vec<String>,
+    /// Global rate limit in requests per second (0 or unset disables)
+    #[arg(long)]
+    rate_limit_rps: Option<u32>,
+}
+
+fn resolve_token_secret(argument: Option<String>) -> Option<String> {
+    argument
+        .filter(|value| !value.trim().is_empty())
+        .or_else(|| {
+            std::env::var("DADL_AUTH_SECRET")
+                .ok()
+                .filter(|value| !value.trim().is_empty())
+        })
+}
+
+fn resolve_cors_origins(arguments: Vec<String>) -> Vec<String> {
+    if !arguments.is_empty() {
+        return arguments;
+    }
+    std::env::var("DADL_CORS_ORIGINS")
+        .ok()
+        .map(|value| {
+            value
+                .split(',')
+                .map(str::trim)
+                .filter(|origin| !origin.is_empty())
+                .map(str::to_string)
+                .collect()
+        })
+        .unwrap_or_default()
 }
 
 #[tokio::main]
@@ -49,6 +88,12 @@ async fn run() -> Result<(), RuntimeError> {
         RuntimeOptions {
             allow_destructive: args.allow_destructive,
             backfills: BTreeMap::new(),
+            security: SecurityOptions {
+                token_secret: resolve_token_secret(args.token_secret),
+                dev_endpoints: args.dev_endpoints,
+                cors_origins: resolve_cors_origins(args.cors_origins),
+                rate_limit_rps: args.rate_limit_rps,
+            },
         },
     )
     .await?;

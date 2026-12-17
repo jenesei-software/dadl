@@ -407,14 +407,18 @@ Planned/remaining follow-ups:
    (`docs/runtime.md`), covered by PostgreSQL and in-memory tests. Declarative UI
    `views` definitions (`docs/language.md`) are rendered by the React web runtime in
    `apps/web-runtime` (`docs/web-runtime.md`) and can be served same-origin from
-   `dadl-runtime --web-dir`. Token auth, record-level filtering, transition guard
-   expressions, workflow audit, CORS/TLS, and pooling/reconnect remain follow-ups.
+   `dadl-runtime --web-dir`. Record-level filtering, transition guard expressions, workflow audit, TLS, and
+   pooling/reconnect remain follow-ups (bearer auth/CORS/rate limiting added in item 8).
 7. **Stage 9 Developer Experience / Studio** — implemented: `dadl-devtools` crate,
    `dadl inspect`/`graph`/`eval`/`init` CLI commands and templates
    (`docs/devtools.md`), local `/api/dev/*` runtime endpoints, and DADL Studio React
    editor with live validation, inspector, dependency graph viewer, and expression
    debugger (`docs/studio.md`). Browser save/multi-file workspace, HTTP LSP, and
    authenticated dev endpoints remain follow-ups.
+8. **Production runtime hardening** — signed HMAC bearer-token authentication
+   (dadl token), /api/dev/* disabled by default (--dev-endpoints), CORS allowlist
+   and global rate limiting (docs/runtime.md); OIDC/JWKS, distributed rate limiting,
+   and PostgreSQL pooling/TLS remain follow-ups.
 
 ## 10. Adapter conformance checklist
 

@@ -139,6 +139,27 @@ cargo run -p dadl-cli -- dev --seed-role member --seed-name Bob \
 If port `3000` (the default bind) is busy, pass another `--bind` port such as
 `127.0.0.1:3100`.
 
+### Production runtime flags
+
+`dadl-runtime` exposes production hardening options:
+
+```bash
+# signed bearer-token auth instead of X-DADL-Actor
+cargo run -p dadl-cli -- token --actor <user-uuid> --secret "$env:DADL_AUTH_SECRET"
+cargo run -p dadl-runtime -- --model examples/issue-tracker/dadl.yaml \
+  --database-url postgres://postgres:postgres@localhost:55432/dadl_test \
+  --bind 127.0.0.1:3000 --token-secret "$env:DADL_AUTH_SECRET" \
+  --cors-origin http://localhost:5174 --rate-limit-rps 20
+
+# Studio manual runtime needs --dev-endpoints (dadl dev enables it automatically)
+cargo run -p dadl-runtime -- --model examples/issue-tracker/dadl.yaml \
+  --database-url postgres://postgres:postgres@localhost:55432/dadl_test \
+  --bind 127.0.0.1:3001 --dev-endpoints --web-dir apps/studio/dist
+```
+
+`/api/dev/*` endpoints are disabled by default; CORS allowlist and global rate limit
+(`429 RATE_LIMITED`) are opt-in (`docs/runtime.md`).
+
 ## Usage
 
 ```bash

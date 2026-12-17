@@ -37,6 +37,6 @@ serde_json = { version = "1", features = ["arbitrary_precision"] }
 sha2 = "0.11"
 tokio = { version = "1", features = ["rt"] }
 tokio-postgres = "0.7"
-tower-http = { version = "0.7", features = ["fs"] }
+tower-http = { version = "0.7", features = ["fs", "cors"] }
 uuid = { version = "1", features = ["v4"] }
 yaml-rust2 = "0.13"

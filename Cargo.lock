@@ -433,6 +433,7 @@ dependencies = [
  "dadl-parser",
  "serde",
  "serde_json",
+ "sha2",
  "tokio",
  "tower",
  "tower-http",

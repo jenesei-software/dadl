@@ -1499,6 +1499,7 @@ async fn startup_migration_failure_aborts_and_backfills_can_be_configured() {
         RuntimeOptions {
             allow_destructive: false,
             backfills,
+            ..Default::default()
         },
     )
     .await

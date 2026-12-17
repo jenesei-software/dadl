@@ -2,7 +2,7 @@ use axum::Router;
 use axum::body::Body;
 use axum::http::{Method, Request, StatusCode};
 use dadl_data::InMemoryStorage;
-use dadl_runtime::{Runtime, RuntimeOptions, load_model};
+use dadl_runtime::{Runtime, RuntimeOptions, SecurityOptions, load_model};
 use serde_json::{Value, json};
 use std::path::Path;
 use tower::ServiceExt;
@@ -38,7 +38,13 @@ async fn runtime_router() -> Router {
     let runtime = Runtime::new(
         Box::new(InMemoryStorage::new()),
         model,
-        RuntimeOptions::default(),
+        RuntimeOptions {
+            security: SecurityOptions {
+                dev_endpoints: true,
+                ..Default::default()
+            },
+            ..Default::default()
+        },
     )
     .await
     .expect("start runtime");

@@ -44,6 +44,22 @@ Flow:
   `127.0.0.1`.
 - `--no-docker` and `--no-seed` disable automatic compose/seeding.
 
+## `dadl token` — bearer token issuing
+
+Issue a signed runtime bearer token for an actor UUID:
+
+```bash
+cargo run -p dadl-cli -- token --actor 33333333-3333-3333-3333-333333333333 \
+  --secret my-secret --ttl-seconds 3600
+# or with DADL_AUTH_SECRET set:
+cargo run -p dadl-cli -- token --actor <uuid>
+```
+
+Prints `dadl1.<base64url(payload)>.<base64url(hmac-sha256)>`. Default TTL is 3600
+seconds; `--ttl-seconds 0` issues an immediately expired token. Errors (invalid actor
+UUID, missing secret) exit `1`. Use with `dadl-runtime --token-secret <secret>` and
+`Authorization: Bearer <token>` (see `docs/runtime.md`).
+
 ## `dadl inspect` — model inspector
 
 Print a structural summary of a valid model:

@@ -47,7 +47,8 @@ Development loop (runtime API on port 3000, Studio on 5174 with HMR):
 cargo run -p dadl-runtime -- \
   --model examples/issue-tracker/dadl.yaml \
   --database-url postgres://postgres:postgres@localhost:55432/dadl_test \
-  --bind 127.0.0.1:3000
+  --bind 127.0.0.1:3000 \
+  --dev-endpoints
 
 pnpm --dir apps/studio dev
 ```
@@ -67,9 +68,11 @@ Open `http://127.0.0.1:3000/` (static build) or `http://127.0.0.1:5174/` (Vite d
 
 ## Runtime dev API
 
-Studio calls unauthenticated local developer endpoints. These are intended for local
-development/Studio only and are independent of the active model permissions/actor
-header. Do not expose `/api/dev/*` publicly without adding an access boundary.
+Studio calls unauthenticated local developer endpoints. They are disabled by default
+in `dadl-runtime` and enabled with `--dev-endpoints` (`dadl dev --ui studio` enables
+them automatically). They are intended for local development/Studio only and are
+independent of the active model permissions/actor header. Do not expose `/api/dev/*`
+publicly without adding an access boundary.
 
 | Method | Path | Purpose |
 |---|---|---|

@@ -320,3 +320,37 @@ fn init_creates_templates_and_refuses_overwrite() {
     let _ = std::fs::remove_dir_all(&blank_dir);
     let _ = std::fs::remove_dir_all(&issue_dir);
 }
+
+#[test]
+fn token_command_issues_signed_token_and_reports_errors() {
+    let actor = "33333333-3333-3333-3333-333333333333";
+    let output = run(&[
+        "token",
+        "--actor",
+        actor,
+        "--secret",
+        "test-secret",
+        "--ttl-seconds",
+        "60",
+    ]);
+    assert_eq!(output.status.code(), Some(0), "{}", stderr(&output));
+    let token = stdout(&output).trim().to_string();
+    let parts: Vec<&str> = token.split('.').collect();
+    assert_eq!(parts.len(), 3, "token: {token}");
+    assert_eq!(parts[0], "dadl1");
+    assert!(!parts[1].is_empty());
+    assert!(!parts[2].is_empty());
+
+    let missing_secret = Command::new(bin())
+        .current_dir(workspace_root())
+        .env_remove("DADL_AUTH_SECRET")
+        .args(["token", "--actor", actor])
+        .output()
+        .expect("dadl binary runs");
+    assert_eq!(missing_secret.status.code(), Some(1));
+    assert!(stderr(&missing_secret).contains("missing token secret"));
+
+    let invalid_actor = run(&["token", "--actor", "not-a-uuid", "--secret", "test-secret"]);
+    assert_eq!(invalid_actor.status.code(), Some(1));
+    assert!(stderr(&invalid_actor).contains("invalid actor UUID"));
+}

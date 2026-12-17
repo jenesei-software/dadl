@@ -1,5 +1,6 @@
 use crate::computed::{EntityComputed, build_computed_runtimes};
 use crate::error::RuntimeError;
+use crate::security::{RateLimiter, SecurityOptions, validate_cors_origins};
 use dadl_analyzer::check_document;
 use dadl_data::{ApplyOptions, DataValue, SchemaPlanner, SchemaState, StoragePort};
 use dadl_model::ApplicationModel;
@@ -9,11 +10,12 @@ use std::path::Path;
 use std::sync::Arc;
 use tokio::sync::Mutex;
 
-/// Options controlling runtime schema synchronization.
+/// Options controlling runtime schema synchronization and HTTP security.
 #[derive(Debug, Clone, Default)]
 pub struct RuntimeOptions {
     pub allow_destructive: bool,
     pub backfills: BTreeMap<String, DataValue>,
+    pub security: SecurityOptions,
 }
 
 /// HTTP Runtime state shared by API handlers.
@@ -26,6 +28,8 @@ pub(crate) struct RuntimeInner {
     pub(crate) storage: Mutex<Box<dyn StoragePort>>,
     pub(crate) model: ApplicationModel,
     pub(crate) computed: BTreeMap<String, EntityComputed>,
+    pub(crate) security: SecurityOptions,
+    pub(crate) rate_limiter: Option<RateLimiter>,
 }
 
 impl Runtime {
@@ -35,6 +39,22 @@ impl Runtime {
         model: ApplicationModel,
         options: RuntimeOptions,
     ) -> Result<Self, RuntimeError> {
+        if options
+            .security
+            .token_secret
+            .as_deref()
+            .is_some_and(|secret| secret.is_empty())
+        {
+            return Err(RuntimeError::Config(
+                "token secret must not be empty".to_string(),
+            ));
+        }
+        validate_cors_origins(&options.security.cors_origins)?;
+        let rate_limiter = options
+            .security
+            .rate_limit_rps
+            .filter(|rps| *rps > 0)
+            .map(RateLimiter::new);
         let state = storage
             .schema_state()
             .await
@@ -76,6 +96,8 @@ impl Runtime {
                 storage: Mutex::new(storage),
                 model: effective_model,
                 computed,
+                security: options.security,
+                rate_limiter,
             }),
         })
     }

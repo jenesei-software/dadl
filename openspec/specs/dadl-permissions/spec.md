@@ -28,21 +28,21 @@ lists. Violations MUST report path-scoped `DADL_INVALID_PERMISSIONS` diagnostics
 
 ### Requirement: Runtime actor authentication and authorization
 
-When the active model declares `permissions`, runtime entity endpoints SHALL require
-`X-DADL-Actor` with an existing user-entity record UUID, resolve the actor role via
-`role_field` and `role_name_field`, and allow an action only when the entity action
-policy lists that role or `*`. Missing, malformed, or unknown actors MUST fail with 401
-`UNAUTHENTICATED`; missing entity/action policy or role mismatch MUST fail with 403
-`FORBIDDEN`. `/health` and `/api/model` MUST remain open.
+When the active model declares `permissions`, runtime entity endpoints SHALL
+authenticate the actor via a signed Bearer token subject when token auth is configured,
+otherwise via `X-DADL-Actor` with a user-entity record UUID, resolve the actor role via
+`role_field`/`role_name_field`, and allow an action only when the policy lists that
+role or `*`. Missing/invalid actors MUST fail 401 `UNAUTHENTICATED`; missing policy or
+role mismatch MUST fail 403 `FORBIDDEN`. `/health` and `/api/model` MUST remain open.
 
 #### Scenario: Allowed role action succeeds
 
-- **WHEN** the actor record resolves to a role listed in the entity/action policy or policy contains `*`
+- **WHEN** the actor resolves to a role listed in the entity/action policy or policy contains `*`
 - **THEN** the endpoint proceeds with normal status and body semantics
 
 #### Scenario: Missing or unknown actor rejected
 
-- **WHEN** `X-DADL-Actor` is absent, is not a UUID, or references no user record
+- **WHEN** the actor credential (Bearer token or `X-DADL-Actor` when token auth is off) is absent, invalid, or references no user record
 - **THEN** the endpoint returns 401 `UNAUTHENTICATED` without mutating data
 
 #### Scenario: Forbidden role action rejected

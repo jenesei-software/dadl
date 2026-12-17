@@ -35,6 +35,10 @@ Flags:
 | `--bind <addr>` | HTTP bind address, default `127.0.0.1:3000` |
 | `--allow-destructive` | Opt in to destructive schema changes at startup |
 | `--web-dir <dir>` | Serve built web runtime assets with SPA fallback (optional) |
+| `--token-secret <secret>` | Enable signed bearer-token auth (env `DADL_AUTH_SECRET`) |
+| `--dev-endpoints` | Enable local `/api/dev/*` endpoints (disabled by default) |
+| `--cors-origin <origin>` | Allowed CORS origin (repeatable; env `DADL_CORS_ORIGINS` comma list) |
+| `--rate-limit-rps <n>` | Global rate limit in requests/second (`0`/unset disables) |
 
 The binary has no backfill-value CLI flag; library users can supply
 `RuntimeOptions.backfills` (`BTreeMap<String, DataValue>`, keyed by
@@ -117,9 +121,56 @@ directory with SPA fallback to `index.html` while API routes keep precedence. St
 fails if the directory does not exist. Library callers can use
 `Runtime::router_with_web_dir`.
 
+## Production security
+
+### Bearer token authentication
+
+When `--token-secret` (or env `DADL_AUTH_SECRET`) is configured, entity endpoints
+require `Authorization: Bearer <token>` instead of `X-DADL-Actor` (the actor header
+cannot bypass token auth). Tokens are compact HMAC-SHA256 tokens
+`dadl1.<base64url(payload)>.<base64url(signature)>` with payload `sub` (actor user
+UUID) and optional `exp` Unix seconds; invalid, tampered, unknown-actor, or expired
+tokens return `401 UNAUTHENTICATED`. `/health` and `/api/model` stay open. When no
+secret is configured, existing `X-DADL-Actor`/open-model behavior is unchanged.
+
+Issue a token with the CLI:
+
+```bash
+cargo run -p dadl-cli -- token --actor 33333333-3333-3333-3333-333333333333 \
+  --secret "$DADL_AUTH_SECRET" --ttl-seconds 3600
+# or: DADL_AUTH_SECRET=... dadl token --actor <uuid>
+```
+
+Use it on entity requests: `Authorization: Bearer <token>`. TTL `0` issues an
+immediately expired token (useful in tests); library callers can use
+`dadl_runtime::issue_actor_token(secret, actor_uuid, ttl_seconds)`.
+
+### Dev endpoints disabled by default
+
+`/api/dev/*` endpoints are registered only when `--dev-endpoints` is passed (or
+`SecurityOptions.dev_endpoints = true` in library code / `dadl dev`, which enables
+them for Studio). Otherwise all `/api/dev/*` requests return `404 NOT_FOUND`.
+
+### CORS allowlist
+
+Pass repeatable `--cors-origin http://localhost:5174` flags (or
+`DADL_CORS_ORIGINS=http://localhost:5174,https://app.example`). Listed origins receive
+`Access-Control-Allow-Origin` and preflight `OPTIONS` succeeds for API methods
+(GET/POST/PATCH/DELETE/OPTIONS) and headers; unlisted origins receive no CORS header.
+`*` allows any origin (credentials are not enabled). Invalid origins fail runtime
+startup with a configuration error.
+
+### Rate limiting
+
+Set `--rate-limit-rps <n>` to enable a global in-memory token-bucket limiter
+(capacity = `n`, refill `n`/second). Excess requests return HTTP `429` JSON
+`{"error":{"code":"RATE_LIMITED","message":"rate limit exceeded"}}`. Unset or `0`
+disables limiting. The limiter is per runtime process (not per-IP/distributed).
+
 ## Developer endpoints (local Studio)
 
-The runtime exposes local unauthenticated dev endpoints consumed by DADL Studio
+When enabled with `--dev-endpoints` (or automatically by `dadl dev`), the runtime
+exposes local unauthenticated dev endpoints consumed by DADL Studio
 (`docs/studio.md`). They are independent of the active model permissions and
 `X-DADL-Actor`; do not expose them publicly without an access boundary.
 
@@ -239,6 +290,7 @@ All errors use:
 | `404` | `NOT_FOUND` |
 | `409` | `UNIQUE_VIOLATION`, `FOREIGN_KEY_VIOLATION`, `CONCURRENCY_CONFLICT`, `MIGRATION_REQUIRED`, `INVALID_TRANSITION` |
 | `422` | `NOT_NULL_VIOLATION`, `CHECK_VIOLATION`, `WORKFLOW_VIOLATION` |
+| `429` | `RATE_LIMITED` |
 | `501` | `UNSUPPORTED_CAPABILITY` |
 | `500` | `ADAPTER_FAILURE`, `COMPUTED_EVALUATION_ERROR`, `RUNTIME_ERROR` |
 
@@ -280,10 +332,11 @@ and PostgreSQL startup failure rollback.
 
 ## Known limitations and follow-ups
 
-- No token/JWT/OIDC authentication, record/field-level filtering, CORS, TLS, rate
-  limiting, or Studio visual editor. Permissions use the trusted `X-DADL-Actor` header
-  in this slice. The React web runtime lives in `apps/web-runtime`
-  (`docs/web-runtime.md`).
+- No OIDC/JWKS/refresh/revocation or login UI; bearer tokens use a shared HMAC secret.
+  No record/field-level filtering, runtime TLS termination, per-IP/distributed rate
+  limiting, or Studio visual editor. Permissions use `Authorization: Bearer` when a
+  token secret is configured, otherwise `X-DADL-Actor`. The React web runtime lives in
+  `apps/web-runtime` (`docs/web-runtime.md`).
 - Workflows support static transitions, role restrictions, and literal `set` actions;
   guard expressions, non-literal actions, and audit/history tables are deferred.
 - Computed filter/sort/materialization/pushdown is not implemented; the API rejects

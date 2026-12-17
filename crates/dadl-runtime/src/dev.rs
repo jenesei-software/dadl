@@ -6,6 +6,10 @@ use dadl_devtools::{TEMPLATES, dependency_graph, evaluate_expression, inspect_mo
 use dadl_parser::DocumentFormat;
 use serde_json::{Map, Value, json};
 
+pub(crate) async fn disabled() -> Result<Json<Value>, ApiError> {
+    Err(ApiError::not_found("developer endpoints are disabled"))
+}
+
 fn parse_json_body(bytes: &Bytes) -> Result<Value, ApiError> {
     if bytes.is_empty() {
         return Err(ApiError::bad_request(
