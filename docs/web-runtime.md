@@ -106,25 +106,31 @@ Then enter `33333333-3333-3333-3333-333333333333` in the Actor box (or open
 ## Issue Tracker walkthrough
 
 1. Start PostgreSQL and `dadl-runtime` as shown above, then seed the admin actor/role.
-2. Open the UI and apply the admin actor UUID. Navigation shows **Issues**, **Users**,
-   and **Roles**.
+2. Open the UI and apply the admin actor UUID. Navigation shows **Issues**,
+   **Projects**, **Comments**, **Users**, and **Roles**.
 3. **Issues** table:
-   - shows `title`, `status`, computed `assignee_label`/`display`, and the conditional
-     `resolution` column (visible when a done issue is present);
+   - shows `title`, `status`, `priority`, computed `project_label`/`assignee_label`/
+     `display`, and the conditional `resolution` column (visible when a done issue is
+     present);
    - filters: `Status` (`eq`/`ne`/`in`/`isnull`), `Title` (`eq`/`ne`), `Assignee`
      (`isnull`), applied through `POST /api/entities/issue/query` with pagination;
    - actions: **New Issue** (top), and per-row **Open**, **Edit**, **Delete** (Delete
      is hidden for `done` issues by `visible_when`).
-4. **New Issue** opens the form. Initially `resolution` is hidden; selecting
-   `status = done` reveals it. Submitting sends only visible fields via `POST
-   /api/entities/issue`; omitted/null status starts in workflow state `open`.
+4. **New Issue** opens the form with title, assignee, project, priority, status, and
+   conditional resolution. Initially `resolution` is hidden; selecting `status = done`
+   reveals it. Submitting sends only visible fields via `POST /api/entities/issue`;
+   omitted/null status starts in workflow state `open`.
 5. **Edit** opens the form with the record values and version. A rejected state
    transition shows the backend error (for example `INVALID_TRANSITION` or
    `WORKFLOW_VIOLATION`); a valid transition updates the record and navigates to the
    card view. `in_progress -> done` applies the workflow `set: resolution = done`.
 6. **Open** renders the card with stored + computed fields, conditional `resolution`,
    and actions **Edit**, **Delete** (hidden for done), **Back**.
-7. **Users** / **Roles** pages list records and open create/edit forms; reference
+7. **Projects** table/form/card manage project `name`, `description`, `owner`,
+   `status`, and computed `owner_label` with status/name filters.
+8. **Comments** table/form/card manage `body`, `issue`, `author`, computed
+   `author_label`/`summary`, with issue/author `isnull` filters.
+9. **Users** / **Roles** pages list records and open create/edit forms; reference
    fields load target records in a select (falling back to UUID input if unavailable).
 
 ## Behavior details

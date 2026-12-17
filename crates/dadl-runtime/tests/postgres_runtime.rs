@@ -265,7 +265,7 @@ async fn postgres_issue_tracker_vertical_slice_and_restarts() {
         )
         .replace(
             "      display:\n",
-            "      priority:\n        type: integer\n      display:\n",
+            "      estimate:\n        type: integer\n      display:\n",
         );
     let mut modified_model =
         load_model_str(&modified_source, DocumentFormat::Yaml).expect("valid modified model");
@@ -289,12 +289,12 @@ async fn postgres_issue_tracker_vertical_slice_and_restarts() {
     assert_eq!(status, StatusCode::OK);
     assert_eq!(upgraded["computed"]["assignee_label"], "Alice!");
     assert_eq!(upgraded["computed"]["display"], "Fix bug [done]");
-    assert_eq!(upgraded["fields"]["priority"], Value::Null);
+    assert_eq!(upgraded["fields"]["estimate"], Value::Null);
 
     // Startup migration failure aborts and keeps the previous active version.
     let failing_source = modified_source.replace(
-        "      priority:\n",
-        "      mandatory:\n        type: string\n        required: true\n      priority:\n",
+        "      estimate:\n",
+        "      mandatory:\n        type: string\n        required: true\n      estimate:\n",
     );
     let mut failing_model =
         load_model_str(&failing_source, DocumentFormat::Yaml).expect("valid failing model");

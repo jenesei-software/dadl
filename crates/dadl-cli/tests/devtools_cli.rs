@@ -55,10 +55,10 @@ fn inspect_human_and_json_outputs() {
     assert_eq!(human.status.code(), Some(0), "{}", stderr(&human));
     let text = stdout(&human);
     assert!(text.contains("issue-tracker (Issue Tracker)"));
-    assert!(text.contains("Entities: 3 | Fields: 10 | Computed fields: 2"));
+    assert!(text.contains("Entities: 5 | Fields: 23 | Computed fields: 6"));
     assert!(text.contains("Permissions: user_entity=user"));
     assert!(text.contains("Workflows:"));
-    assert!(text.contains("Views: default=issue_list pages=7"));
+    assert!(text.contains("Views: default=issue_list pages=13"));
     assert!(text.contains("display: string computed="));
 
     let json_output = run(&["inspect", &path, "--format", "json"]);
@@ -70,13 +70,21 @@ fn inspect_human_and_json_outputs() {
     );
     let report: Value = serde_json::from_str(&stdout(&json_output)).unwrap();
     assert_eq!(report["application_id"], "issue-tracker");
-    assert_eq!(report["entity_count"], 3);
-    assert_eq!(report["computed_field_count"], 2);
-    assert_eq!(report["entities"].as_array().unwrap().len(), 3);
+    assert_eq!(report["entity_count"], 5);
+    assert_eq!(report["computed_field_count"], 6);
+    assert_eq!(report["entities"].as_array().unwrap().len(), 5);
     assert_eq!(report["permissions"]["user_entity"], "user");
     assert_eq!(
         report["permissions"]["policies"]["issue"]["delete"][0],
         "admin"
+    );
+    assert_eq!(
+        report["permissions"]["policies"]["project"]["read"][0],
+        "admin"
+    );
+    assert_eq!(
+        report["permissions"]["policies"]["comment"]["read"][1],
+        "member"
     );
     assert_eq!(report["workflows"][0]["field"], "status");
     assert_eq!(report["workflows"][0]["initial"], "open");
@@ -88,7 +96,7 @@ fn inspect_human_and_json_outputs() {
         3
     );
     assert_eq!(report["views"]["default"], "issue_list");
-    assert_eq!(report["views"]["pages"].as_array().unwrap().len(), 7);
+    assert_eq!(report["views"]["pages"].as_array().unwrap().len(), 13);
 
     let invalid = run(&["inspect", &example("invalid/invalid-root.yaml")]);
     assert_eq!(invalid.status.code(), Some(1));
@@ -299,7 +307,7 @@ fn init_creates_templates_and_refuses_overwrite() {
     );
     assert_eq!(
         stdout(&check_issue).trim(),
-        "OK: issue-tracker (3 entities)"
+        "OK: issue-tracker (5 entities)"
     );
 
     std::fs::write(&blank_file, "sentinel\n").unwrap();

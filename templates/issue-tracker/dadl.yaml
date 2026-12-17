@@ -23,6 +23,26 @@ entities:
         type: string
         required: true
 
+  project:
+    fields:
+      name:
+        type: string
+        required: true
+      description:
+        type: text
+      owner:
+        type: reference
+        target: user
+      status:
+        type: enum
+        values:
+          - planning
+          - active
+          - completed
+      owner_label:
+        type: string
+        computed: 'coalesce(owner.name, "Unassigned")'
+
   issue:
     fields:
       title:
@@ -31,6 +51,16 @@ entities:
       assignee:
         type: reference
         target: user
+      project:
+        type: reference
+        target: project
+      priority:
+        type: enum
+        values:
+          - low
+          - medium
+          - high
+        default: medium
       status:
         type: enum
         values:
@@ -45,6 +75,27 @@ entities:
       assignee_label:
         type: string
         computed: 'coalesce(assignee.name, "Unassigned")'
+      project_label:
+        type: string
+        computed: 'coalesce(project.name, "No project")'
+
+  comment:
+    fields:
+      body:
+        type: text
+        required: true
+      issue:
+        type: reference
+        target: issue
+      author:
+        type: reference
+        target: user
+      author_label:
+        type: string
+        computed: 'coalesce(author.name, "Anonymous")'
+      summary:
+        type: string
+        computed: 'concat(coalesce(author.name, "Anonymous"), ": ", body)'
 
 permissions:
   user_entity: user
@@ -73,6 +124,30 @@ permissions:
       delete:
         - admin
     issue:
+      read:
+        - admin
+        - member
+      create:
+        - admin
+        - member
+      update:
+        - admin
+        - member
+      delete:
+        - admin
+    project:
+      read:
+        - admin
+        - member
+      create:
+        - admin
+        - member
+      update:
+        - admin
+        - member
+      delete:
+        - admin
+    comment:
       read:
         - admin
         - member
@@ -114,6 +189,10 @@ views:
   navigation:
     - label: Issues
       view: issue_list
+    - label: Projects
+      view: project_list
+    - label: Comments
+      view: comment_list
     - label: Users
       view: user_list
     - label: Roles
@@ -126,6 +205,8 @@ views:
       columns:
         - field: title
         - field: status
+        - field: priority
+        - field: project_label
         - field: assignee_label
         - field: display
         - field: resolution
@@ -174,6 +255,9 @@ views:
         - field: title
         - field: assignee
           label: Assignee
+        - field: project
+          label: Project
+        - field: priority
         - field: status
         - field: resolution
           visible_when:
@@ -189,6 +273,8 @@ views:
       fields:
         - field: title
         - field: status
+        - field: priority
+        - field: project_label
         - field: assignee_label
         - field: resolution
           visible_when:
@@ -209,6 +295,126 @@ views:
         - kind: back
           label: Back
           view: issue_list
+    project_list:
+      type: table
+      entity: project
+      title: Projects
+      columns:
+        - field: name
+        - field: description
+        - field: owner_label
+        - field: status
+      filters:
+        - field: status
+          label: Status
+          operators:
+            - eq
+            - ne
+            - isnull
+        - field: name
+          label: Name
+          operators:
+            - eq
+            - ne
+      actions:
+        - kind: create
+          label: New Project
+          view: project_form
+        - kind: view
+          label: Open
+          view: project_detail
+        - kind: edit
+          label: Edit
+          view: project_form
+        - kind: delete
+          label: Delete
+    project_form:
+      type: form
+      entity: project
+      title: Project Form
+      fields:
+        - field: name
+        - field: description
+        - field: owner
+        - field: status
+      submit_label: Save Project
+      cancel_view: project_list
+    project_detail:
+      type: card
+      entity: project
+      title: Project Detail
+      fields:
+        - field: name
+        - field: description
+        - field: owner_label
+        - field: status
+      actions:
+        - kind: edit
+          label: Edit
+          view: project_form
+        - kind: delete
+          label: Delete
+        - kind: back
+          label: Back
+          view: project_list
+    comment_list:
+      type: table
+      entity: comment
+      title: Comments
+      columns:
+        - field: summary
+        - field: body
+        - field: author_label
+        - field: issue
+      filters:
+        - field: issue
+          label: Issue
+          operators:
+            - isnull
+        - field: author
+          label: Author
+          operators:
+            - isnull
+      actions:
+        - kind: create
+          label: New Comment
+          view: comment_form
+        - kind: view
+          label: Open
+          view: comment_detail
+        - kind: edit
+          label: Edit
+          view: comment_form
+        - kind: delete
+          label: Delete
+    comment_form:
+      type: form
+      entity: comment
+      title: Comment Form
+      fields:
+        - field: body
+        - field: issue
+        - field: author
+      submit_label: Save Comment
+      cancel_view: comment_list
+    comment_detail:
+      type: card
+      entity: comment
+      title: Comment Detail
+      fields:
+        - field: body
+        - field: author_label
+        - field: summary
+        - field: issue
+      actions:
+        - kind: edit
+          label: Edit
+          view: comment_form
+        - kind: delete
+          label: Delete
+        - kind: back
+          label: Back
+          view: comment_list
     user_list:
       type: table
       entity: user

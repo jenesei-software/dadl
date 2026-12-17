@@ -320,23 +320,43 @@ All errors use:
 
 ## Issue Tracker vertical slice
 
-`examples/issue-tracker/dadl.yaml` and `.json` declare two computed fields on `issue`:
+`examples/issue-tracker/dadl.yaml` and `.json` declare five entities (`role`, `user`,
+`project`, `issue`, `comment`) with computed fields:
 
 ```yaml
+# issue
 display:
   type: string
   computed: 'concat(title, " [", coalesce(status, "open"), "]")'
 assignee_label:
   type: string
   computed: 'coalesce(assignee.name, "Unassigned")'
+project_label:
+  type: string
+  computed: 'coalesce(project.name, "No project")'
+# project
+owner_label:
+  type: string
+  computed: 'coalesce(owner.name, "Unassigned")'
+# comment
+author_label:
+  type: string
+  computed: 'coalesce(author.name, "Anonymous")'
+summary:
+  type: string
+  computed: 'concat(coalesce(author.name, "Anonymous"), ": ", body)'
 ```
 
-They also declare role-based `permissions` (`admin`/`member` policies for `role`,
-`user`, and `issue`) and an `issue.status` workflow: new issues start in `open`,
-`open -> in_progress` and `in_progress -> done` are allowed for `admin`/`member`, and
-`open -> done` is admin-only; done transitions set `resolution: done`. Seed an
-`admin`/`member` role and a user assigned to a role before calling entity endpoints,
-then send its UUID in `X-DADL-Actor`. Health and model reads stay open:
+`issue` references `assignee` (user) and `project` and has optional `priority`
+(`low`/`medium`/`high`, default `medium`); `project` references `owner` (user);
+`comment` references `issue` and `author` (user). They declare role-based `permissions`
+(`admin`/`member` policies for all five entities) and an `issue.status` workflow: new
+issues start in `open`, `open -> in_progress` and `in_progress -> done` are allowed for
+`admin`/`member`, and `open -> done` is admin-only; done transitions set
+`resolution: done`. Views define 13 pages across Issues, Projects, Comments, Users,
+and Roles. Seed an `admin`/`member` role and a user assigned to a role before calling
+entity endpoints, then send its UUID in `X-DADL-Actor`. Health and model reads stay
+open:
 
 ```bash
 curl -s localhost:3000/health
@@ -352,15 +372,17 @@ The integration tests (`crates/dadl-runtime/tests/runtime_api.rs` and
 computed values, workflow initialization/transitions/actions and refusals, update with
 version checks, filtered/sorted queries, delete, permission 401/403 enforcement with
 unchanged data, identical restart skipping migration, model upgrade bumping revision,
-and PostgreSQL startup failure rollback.
+and PostgreSQL startup failure rollback. The expanded entities are covered by analyzer,
+CLI parity/inspect, and PostgreSQL schema validation tests.
 
 ## Known limitations and follow-ups
 
 - No OIDC/JWKS/refresh/revocation or login UI; bearer tokens use a shared HMAC secret.
-  No record/field-level filtering, runtime TLS termination, per-IP/distributed rate
-  limiting, or Studio visual editor. Permissions use `Authorization: Bearer` when a
-  token secret is configured, otherwise `X-DADL-Actor`. The React web runtime lives in
-  `apps/web-runtime` (`docs/web-runtime.md`).
+  No SQL pushdown for record/field filtering, runtime TLS termination,
+  per-IP/distributed rate limiting, or Studio visual editor. Permissions use
+  `Authorization: Bearer` when a token secret is configured, otherwise
+  `X-DADL-Actor`. The React web runtime lives in `apps/web-runtime`
+  (`docs/web-runtime.md`).
 - Workflows support static transitions, role restrictions, and literal `set` actions;
   guard expressions, non-literal actions, and audit/history tables are deferred.
 - Computed filter/sort/materialization/pushdown is not implemented; the API rejects

@@ -121,10 +121,13 @@ publicly without adding an access boundary.
 
 1. Start the runtime and Studio as above; the Issue Tracker template loads and shows
    `Model valid`.
-2. Inspector shows `issue`/`role`/`user` fields, `display`/`assignee_label` computed
-   expressions, permissions policies, workflow transitions, and seven view pages.
-3. Dependency graph shows entity `issue` with computed nodes `display` and
-   `assignee_label` (and their external inputs `title`, `status`, `assignee.name`).
+2. Inspector shows 5 entities (`role`, `user`, `project`, `issue`, `comment`),
+   23 fields, 6 computed expressions, permissions policies for all entities, workflow
+   transitions, and 13 view pages.
+3. Dependency graph shows entity `issue` (`display`, `assignee_label`,
+   `project_label`), `project` (`owner_label`), and `comment` (`author_label`,
+   `summary`) with their external inputs such as `title`, `status`, `owner.name`,
+   `project.name`, `author.name`, and `body`.
 4. Edit the model source: for example change `version: 1` to `version: 2` to see
    `DADL_INVALID_VALUE` at `version`, then restore it.
 5. Expression debugger: entity `issue`, expression

@@ -78,9 +78,9 @@ transitions and actions, and views pages/navigation. JSON output serializes the
 {
   "application_id": "issue-tracker",
   "application_name": "Issue Tracker",
-  "entity_count": 3,
-  "field_count": 10,
-  "computed_field_count": 2,
+  "entity_count": 5,
+  "field_count": 23,
+  "computed_field_count": 6,
   "entities": [{"name": "issue", "id": "entity:issue", "fields": []}],
   "permissions": {"user_entity": "user", "role_field": "role", "role_name_field": "name", "policies": {}},
   "workflows": [{"entity": "issue", "field": "status", "initial": "open", "transitions": []}],
@@ -166,8 +166,8 @@ cargo run -p dadl-cli -- init my-issue-tracker --template issue-tracker
 Templates:
 
 - `blank` (default): minimal `my-app` model with a `note` entity (`title`, `done`).
-- `issue-tracker`: full Issue Tracker example with computed fields, permissions,
-  workflows, and views.
+- `issue-tracker`: full Issue Tracker example with role/user/project/issue/comment
+  entities, computed fields, permissions, workflows, and 13 view pages.
 
 `dadl init` creates the directory when absent, writes `dadl.yaml`, prints
 `Created <path> (template: <name>)`, and refuses to overwrite an existing

@@ -43,14 +43,14 @@ fn stderr(output: &Output) -> String {
 fn valid_yaml_exits_zero() {
     let output = run(&["check", &example("issue-tracker/dadl.yaml")]);
     assert_eq!(output.status.code(), Some(0), "{}", stderr(&output));
-    assert_eq!(stdout(&output).trim(), "OK: issue-tracker (3 entities)");
+    assert_eq!(stdout(&output).trim(), "OK: issue-tracker (5 entities)");
 }
 
 #[test]
 fn valid_json_exits_zero() {
     let output = run(&["check", &example("issue-tracker/dadl.json")]);
     assert_eq!(output.status.code(), Some(0), "{}", stderr(&output));
-    assert_eq!(stdout(&output).trim(), "OK: issue-tracker (3 entities)");
+    assert_eq!(stdout(&output).trim(), "OK: issue-tracker (5 entities)");
 }
 
 #[test]

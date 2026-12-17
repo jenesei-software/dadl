@@ -9,7 +9,8 @@ fields, and the `dadl check` CLI), the Data Engine with in-memory and PostgreSQL
 adapters, the HTTP Runtime API (`dadl-runtime`) with declarative role-based
 permissions (role-based plus record where conditions and field allowlists), state-machine workflows, and UI view definitions, and the React web
 runtime (`apps/web-runtime`) rendering tables, forms, cards, navigation, filters,
-actions, and conditional elements over an Issue Tracker vertical slice.
+actions, and conditional elements over the Issue Tracker vertical slice (role, user,
+project, issue, comment).
 
 ## How DADL works
 
