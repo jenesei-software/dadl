@@ -325,14 +325,18 @@ stored/materialized computed field requires:
 Until then, any request or model implication to materialize a computed field returns
 `UnsupportedCapability`.
 
-## 9. Follow-up changes
+## 9. Follow-up changes and implementation status
 
-This design-only change does not implement storage. Planned follow-ups:
+The logical port and in-memory conformance adapter are implemented in
+`crates/dadl-data`: `StoragePort`, `InMemoryStorage`, logical DTOs, capability and
+error types, query/schema-plan types, and conformance tests. No PostgreSQL or SQL
+driver dependency is present yet. Planned/remaining follow-ups:
 
 1. **`add-rename-stable-identifiers`** (language/Application Model) — explicit stable
    ids independent of entity/field names so renames are lossless.
-2. **`implement-data-engine-port`** — `dadl-data` logical DTOs, capability/error
-   types, query/schema-plan types, and an in-memory/fake conformance adapter for tests.
+2. **`implement-data-engine-port`** — implemented in `crates/dadl-data`: logical DTOs,
+   `StoragePort`, capability/error types, query/schema-plan types, and
+   `InMemoryStorage` conformance adapter.
 3. **`implement-postgres-data-adapter`** — PostgreSQL adapter, `_dadl` bootstrap,
    schema planner/executor, DDL mapping, query translation, and conformance tests.
 4. **`add-expression-engine`** and **`add-dependency-engine`** — expression evaluation

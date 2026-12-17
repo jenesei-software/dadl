@@ -4,6 +4,7 @@ members = [
   "crates/dadl-model",
   "crates/dadl-parser",
   "crates/dadl-analyzer",
+  "crates/dadl-data",
   "crates/dadl-cli",
 ]
 
@@ -12,10 +13,14 @@ version = "0.1.0"
 edition = "2024"
 
 [workspace.dependencies]
+async-trait = "0.1"
 clap = { version = "4", features = ["derive"] }
 dadl-analyzer = { path = "crates/dadl-analyzer" }
 dadl-model = { path = "crates/dadl-model" }
 dadl-parser = { path = "crates/dadl-parser" }
+pollster = "1.0"
 serde = { version = "1", features = ["derive"] }
 serde_json = { version = "1", features = ["arbitrary_precision"] }
+sha2 = "0.11"
+uuid = { version = "1", features = ["v4"] }
 yaml-rust2 = "0.13"

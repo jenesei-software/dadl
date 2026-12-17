@@ -1,0 +1,70 @@
+# dadl-data-port-api Specification
+
+## Purpose
+
+Define the provider-neutral logical Rust API of the `dadl-data` crate: storage port
+contract, capabilities, error taxonomy, record/query DTOs, and schema-plan types.
+
+## Requirements
+
+### Requirement: Provider-neutral crate and port trait
+
+The `dadl-data` crate SHALL expose an async `StoragePort` trait covering capabilities,
+schema state, schema-plan application, transaction begin/commit/rollback, insert, get,
+update, delete, and query. Logical DTOs and traits MUST NOT expose SQL, driver rows,
+connection handles, or PostgreSQL-specific types, and the crate MUST NOT depend on a
+storage provider or SQL driver.
+
+#### Scenario: Memory adapter implements the logical port
+
+- **WHEN** a caller writes code generic over `StoragePort` and passes `InMemoryStorage`
+- **THEN** all port operations compile and execute without provider-specific branches in the logical API
+
+#### Scenario: No provider dependency in the port crate
+
+- **WHEN** the `dadl-data` dependency graph is inspected
+- **THEN** it contains no PostgreSQL/SQL driver dependency and its public API exposes only logical crate/model/JSON/UUID types
+
+### Requirement: Adapter capability descriptor
+
+`StorageCapabilities` SHALL describe transaction and isolation support, transactional
+DDL, JSON extension support, supported filter operators, sorting, pagination,
+optimistic concurrency, and supported schema-change classes. Capabilities MUST be
+queryable through `StoragePort::capabilities`.
+
+#### Scenario: Capabilities describe logical support
+
+- **WHEN** an adapter's capabilities are read through the port
+- **THEN** the descriptor exposes booleans/lists for transactions, isolation levels, DDL atomicity, JSON extension, filter operators, sort, pagination, optimistic concurrency, and schema change classes
+
+### Requirement: Stable logical error taxonomy
+
+`DataError` SHALL provide stable logical variants `NotFound`, `ConstraintViolation`,
+`ConcurrencyConflict`, `InvalidQuery`, `UnsupportedCapability`, `SchemaConflict`,
+`MigrationRequired`, and `AdapterFailure`. `ConstraintViolation` MUST carry a stable
+violation kind covering unique, foreign-key, not-null, and check failures; callers
+MUST NOT need provider error codes to distinguish errors.
+
+#### Scenario: Error categories carry logical detail
+
+- **WHEN** operations fail with record, constraint, query, schema, migration, or capability errors
+- **THEN** the returned `DataError` variant identifies the logical category and constraint violations include a distinct stable kind
+
+### Requirement: Record, value, query, and schema-plan DTOs
+
+The crate SHALL define typed `DataValue` variants covering null, boolean, integer,
+decimal, string, date, datetime, and UUID reference values; `Record`, `NewRecord`, and
+`RecordPatch` with platform id/version/extra; typed `Query` with filters, sort, and
+page request; and `SchemaState`, `SchemaPlan`, `SchemaChange`, `ChangeClass`,
+`ApplyOptions`, `MigrationRecord`, and `MigrationStatus`. Records MUST carry logical
+field maps, not provider rows.
+
+#### Scenario: Logical DTOs model all MVP values and schema metadata
+
+- **WHEN** a caller builds records, queries, and schema plans using crate DTOs
+- **THEN** all MVP value kinds, filter/sort/page structures, change classes additive/backfill/destructive, and migration history records are representable without provider types
+
+#### Scenario: Schema plan carries classification and deterministic hash
+
+- **WHEN** a schema plan is constructed from changes and a target Application Model
+- **THEN** it exposes ordered classified changes, from/to version, target model, and a deterministic plan hash used by migration records

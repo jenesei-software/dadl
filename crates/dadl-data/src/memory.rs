@@ -1,0 +1,875 @@
+use crate::capabilities::{ChangeClass, FilterOperator, IsolationLevel, StorageCapabilities};
+use crate::error::{ConstraintKind, DataError};
+use crate::port::StoragePort;
+use crate::query::{ComparisonOperator, Filter, Page, PageRequest, Query, SortDirection};
+use crate::record::{
+    DataValue, NewRecord, Record, RecordId, RecordPatch, compare_values, is_valid_decimal_literal,
+};
+use crate::schema::{
+    ApplyOptions, MigrationRecord, MigrationStatus, SchemaChange, SchemaChangeKind, SchemaPlan,
+    SchemaState,
+};
+use async_trait::async_trait;
+use dadl_model::{ApplicationModel, DefaultValue, EntityModel, FieldModel, FieldType};
+use std::cmp::Ordering;
+use std::collections::{BTreeMap, BTreeSet};
+use uuid::Uuid;
+
+#[derive(Debug, Clone, Default)]
+struct State {
+    model: Option<ApplicationModel>,
+    tables: BTreeMap<String, BTreeMap<Uuid, Record>>,
+    migrations: Vec<MigrationRecord>,
+}
+
+/// In-memory conformance adapter implementing the logical storage port.
+#[derive(Debug, Default)]
+pub struct InMemoryStorage {
+    committed: State,
+    transaction: Option<State>,
+}
+
+impl InMemoryStorage {
+    pub fn new() -> Self {
+        Self::default()
+    }
+
+    fn read_state(&self) -> &State {
+        self.transaction.as_ref().unwrap_or(&self.committed)
+    }
+
+    fn mutation_state(&mut self) -> Result<&mut State, DataError> {
+        self.transaction
+            .as_mut()
+            .ok_or_else(|| DataError::adapter_failure("mutations require an active transaction"))
+    }
+}
+
+#[async_trait]
+impl StoragePort for InMemoryStorage {
+    fn capabilities(&self) -> StorageCapabilities {
+        let filter_operators = BTreeSet::from([
+            FilterOperator::Eq,
+            FilterOperator::Ne,
+            FilterOperator::Lt,
+            FilterOperator::Lte,
+            FilterOperator::Gt,
+            FilterOperator::Gte,
+            FilterOperator::In,
+            FilterOperator::IsNull,
+        ]);
+        let isolation_levels = BTreeSet::from([IsolationLevel::Serializable]);
+        let schema_change_classes =
+            BTreeSet::from([ChangeClass::Additive, ChangeClass::Destructive]);
+        StorageCapabilities {
+            transactions: true,
+            isolation_levels,
+            transactional_ddl: true,
+            json_extension: true,
+            filter_operators,
+            sort: true,
+            pagination: true,
+            optimistic_concurrency: true,
+            schema_change_classes,
+        }
+    }
+
+    async fn schema_state(&self) -> Result<SchemaState, DataError> {
+        Ok(SchemaState {
+            active_model: self.committed.model.clone(),
+            migrations: self.committed.migrations.clone(),
+        })
+    }
+
+    async fn apply_schema_plan(
+        &mut self,
+        plan: SchemaPlan,
+        options: ApplyOptions,
+    ) -> Result<MigrationRecord, DataError> {
+        if self.transaction.is_some() {
+            return Err(DataError::schema_conflict(
+                "schema cannot change while a transaction is open",
+            ));
+        }
+
+        match apply_plan_inner(&self.committed, &plan, options) {
+            Ok((next_state, record)) => {
+                self.committed = next_state;
+                Ok(record)
+            }
+            Err(error) => {
+                self.committed
+                    .migrations
+                    .push(failed_migration(&plan, error.to_string()));
+                Err(error)
+            }
+        }
+    }
+
+    async fn begin_transaction(&mut self) -> Result<(), DataError> {
+        if self.transaction.is_some() {
+            return Err(DataError::unsupported("nested transactions"));
+        }
+        self.transaction = Some(self.committed.clone());
+        Ok(())
+    }
+
+    async fn commit_transaction(&mut self) -> Result<(), DataError> {
+        let transaction = self
+            .transaction
+            .take()
+            .ok_or_else(|| DataError::adapter_failure("no active transaction to commit"))?;
+        self.committed = transaction;
+        Ok(())
+    }
+
+    async fn rollback_transaction(&mut self) -> Result<(), DataError> {
+        if self.transaction.take().is_some() {
+            Ok(())
+        } else {
+            Err(DataError::adapter_failure(
+                "no active transaction to roll back",
+            ))
+        }
+    }
+
+    async fn insert(&mut self, entity: &str, record: NewRecord) -> Result<Record, DataError> {
+        let state = self.mutation_state()?;
+        let model = active_model(state)?;
+        let entity_model =
+            model
+                .entities
+                .get(entity)
+                .cloned()
+                .ok_or_else(|| DataError::NotFound {
+                    entity: entity.to_string(),
+                    id: None,
+                })?;
+
+        reject_unknown_fields(entity, &entity_model, &record.fields)?;
+
+        let mut fields = BTreeMap::new();
+        for (name, field_model) in &entity_model.fields {
+            let value = match record.fields.get(name) {
+                Some(value) => value.clone(),
+                None => {
+                    default_value_for_field(entity, name, field_model)?.unwrap_or(DataValue::Null)
+                }
+            };
+            fields.insert(name.clone(), value);
+        }
+        validate_record_fields(entity, &entity_model, &fields)?;
+        check_unique(&state.tables, entity, &entity_model, &fields, None)?;
+        check_references(&state.tables, &entity_model, &fields)?;
+
+        let id = Uuid::new_v4();
+        let stored = Record {
+            id,
+            version: 1,
+            extra: record.extra,
+            fields,
+        };
+        let table = state
+            .tables
+            .get_mut(entity)
+            .ok_or_else(|| DataError::schema_conflict(format!("missing table for `{entity}`")))?;
+        table.insert(id, stored.clone());
+        Ok(stored)
+    }
+
+    async fn get(&mut self, entity: &str, id: RecordId) -> Result<Option<Record>, DataError> {
+        let state = self.read_state();
+        let model = active_model(state)?;
+        if !model.entities.contains_key(entity) {
+            return Err(DataError::NotFound {
+                entity: entity.to_string(),
+                id: Some(id),
+            });
+        }
+        Ok(state
+            .tables
+            .get(entity)
+            .and_then(|table| table.get(&id))
+            .cloned())
+    }
+
+    async fn update(
+        &mut self,
+        entity: &str,
+        id: RecordId,
+        expected_version: i64,
+        patch: RecordPatch,
+    ) -> Result<Record, DataError> {
+        let state = self.mutation_state()?;
+        let model = active_model(state)?;
+        let entity_model =
+            model
+                .entities
+                .get(entity)
+                .cloned()
+                .ok_or_else(|| DataError::NotFound {
+                    entity: entity.to_string(),
+                    id: Some(id),
+                })?;
+        reject_unknown_fields(entity, &entity_model, &patch.fields)?;
+
+        let existing = state
+            .tables
+            .get(entity)
+            .and_then(|table| table.get(&id))
+            .cloned()
+            .ok_or_else(|| DataError::NotFound {
+                entity: entity.to_string(),
+                id: Some(id),
+            })?;
+        if existing.version != expected_version {
+            return Err(DataError::ConcurrencyConflict {
+                entity: entity.to_string(),
+                id,
+                expected_version,
+                actual_version: Some(existing.version),
+            });
+        }
+
+        let mut fields = existing.fields.clone();
+        for (name, value) in patch.fields {
+            fields.insert(name, value);
+        }
+        for name in entity_model.fields.keys() {
+            fields.entry(name.clone()).or_insert(DataValue::Null);
+        }
+        validate_record_fields(entity, &entity_model, &fields)?;
+        check_unique(&state.tables, entity, &entity_model, &fields, Some(id))?;
+        check_references(&state.tables, &entity_model, &fields)?;
+
+        let updated = Record {
+            id,
+            version: existing.version + 1,
+            extra: patch.extra.unwrap_or(existing.extra),
+            fields,
+        };
+        let table = state
+            .tables
+            .get_mut(entity)
+            .ok_or_else(|| DataError::schema_conflict(format!("missing table for `{entity}`")))?;
+        table.insert(id, updated.clone());
+        Ok(updated)
+    }
+
+    async fn delete(
+        &mut self,
+        entity: &str,
+        id: RecordId,
+        expected_version: i64,
+    ) -> Result<(), DataError> {
+        let state = self.mutation_state()?;
+        let model = active_model(state)?;
+        let entity_model =
+            model
+                .entities
+                .get(entity)
+                .cloned()
+                .ok_or_else(|| DataError::NotFound {
+                    entity: entity.to_string(),
+                    id: Some(id),
+                })?;
+        let _ = entity_model;
+        let existing = state
+            .tables
+            .get(entity)
+            .and_then(|table| table.get(&id))
+            .cloned()
+            .ok_or_else(|| DataError::NotFound {
+                entity: entity.to_string(),
+                id: Some(id),
+            })?;
+        if existing.version != expected_version {
+            return Err(DataError::ConcurrencyConflict {
+                entity: entity.to_string(),
+                id,
+                expected_version,
+                actual_version: Some(existing.version),
+            });
+        }
+        check_delete_references(&state.tables, &model, entity, id)?;
+        let table = state
+            .tables
+            .get_mut(entity)
+            .ok_or_else(|| DataError::schema_conflict(format!("missing table for `{entity}`")))?;
+        table.remove(&id);
+        Ok(())
+    }
+
+    async fn query(&mut self, entity: &str, query: &Query) -> Result<Page<Record>, DataError> {
+        let state = self.read_state();
+        let model = active_model(state)?;
+        let entity_model = model
+            .entities
+            .get(entity)
+            .ok_or_else(|| DataError::invalid_query(format!("unknown entity `{entity}`")))?;
+        let capabilities = self.capabilities();
+        validate_query(entity_model, query, &capabilities)?;
+
+        let mut records: Vec<Record> = state
+            .tables
+            .get(entity)
+            .into_iter()
+            .flat_map(|table| table.values())
+            .filter(|record| {
+                query
+                    .filter
+                    .as_ref()
+                    .is_none_or(|filter| evaluate_filter(record, filter))
+            })
+            .cloned()
+            .collect();
+        sort_records(&mut records, &query.sort);
+        let total = records.len();
+        let start = (query.page.offset as usize).min(total);
+        let end = start.saturating_add(query.page.limit as usize).min(total);
+        let items = records[start..end].to_vec();
+        Ok(Page {
+            items,
+            total,
+            limit: query.page.limit,
+            offset: query.page.offset,
+        })
+    }
+}
+
+fn active_model(state: &State) -> Result<ApplicationModel, DataError> {
+    state
+        .model
+        .clone()
+        .ok_or_else(|| DataError::schema_conflict("no active schema"))
+}
+
+fn failed_migration(plan: &SchemaPlan, message: String) -> MigrationRecord {
+    MigrationRecord {
+        from_version: plan.from_version,
+        to_version: plan.to_version,
+        plan_hash: plan.plan_hash.clone(),
+        status: MigrationStatus::Failed,
+        message: Some(message),
+    }
+}
+
+fn apply_plan_inner(
+    current: &State,
+    plan: &SchemaPlan,
+    options: ApplyOptions,
+) -> Result<(State, MigrationRecord), DataError> {
+    let current_version = current.model.as_ref().map(|model| model.version);
+    if plan.from_version != current_version {
+        return Err(DataError::MigrationRequired {
+            message: format!(
+                "plan from_version {plan_from:?} does not match active version {current_version:?}",
+                plan_from = plan.from_version
+            ),
+        });
+    }
+    if plan.to_version != plan.target_model.version {
+        return Err(DataError::schema_conflict(
+            "plan to_version must match target model version",
+        ));
+    }
+    if plan
+        .changes
+        .iter()
+        .any(|change| change.class == ChangeClass::Backfill)
+    {
+        return Err(DataError::unsupported("schema change class backfill"));
+    }
+    let has_destructive = plan
+        .changes
+        .iter()
+        .any(|change| change.class == ChangeClass::Destructive);
+    if has_destructive && !options.allow_destructive {
+        return Err(DataError::MigrationRequired {
+            message: "destructive schema changes require explicit opt-in".to_string(),
+        });
+    }
+
+    let mut next = current.clone();
+    for change in &plan.changes {
+        if !class_matches_change(change) {
+            return Err(DataError::schema_conflict(format!(
+                "change class {:?} does not match {:?}",
+                change.class, change.kind
+            )));
+        }
+        match &change.kind {
+            SchemaChangeKind::CreateEntity { entity } => {
+                if !plan.target_model.entities.contains_key(entity) {
+                    return Err(DataError::schema_conflict(format!(
+                        "target model does not declare entity `{entity}`"
+                    )));
+                }
+                if next.tables.contains_key(entity) {
+                    return Err(DataError::schema_conflict(format!(
+                        "table for entity `{entity}` already exists"
+                    )));
+                }
+                next.tables.insert(entity.clone(), BTreeMap::new());
+            }
+            SchemaChangeKind::AddField { entity, field } => {
+                let field_model = plan
+                    .target_model
+                    .entities
+                    .get(entity)
+                    .and_then(|entity_model| entity_model.fields.get(field))
+                    .ok_or_else(|| {
+                        DataError::schema_conflict(format!(
+                            "target model does not declare field `{entity}.{field}`"
+                        ))
+                    })?;
+                let table = next.tables.get_mut(entity).ok_or_else(|| {
+                    DataError::schema_conflict(format!("missing table for entity `{entity}`"))
+                })?;
+                let default = default_value_for_field(entity, field, field_model)?;
+                if field_model.required && default.is_none() && !table.is_empty() {
+                    return Err(DataError::schema_conflict(format!(
+                        "adding required field `{entity}.{field}` without default requires backfill"
+                    )));
+                }
+                for record in table.values_mut() {
+                    record
+                        .fields
+                        .insert(field.clone(), default.clone().unwrap_or(DataValue::Null));
+                }
+            }
+            SchemaChangeKind::DropField { entity, field } => {
+                let table = next.tables.get_mut(entity).ok_or_else(|| {
+                    DataError::schema_conflict(format!("missing table for entity `{entity}`"))
+                })?;
+                for record in table.values_mut() {
+                    record.fields.remove(field);
+                }
+            }
+            SchemaChangeKind::DropEntity { entity } => {
+                if next.tables.remove(entity).is_none() {
+                    return Err(DataError::schema_conflict(format!(
+                        "missing table for entity `{entity}`"
+                    )));
+                }
+            }
+        }
+    }
+
+    for entity in plan.target_model.entities.keys() {
+        if !next.tables.contains_key(entity) {
+            return Err(DataError::schema_conflict(format!(
+                "plan does not create table for entity `{entity}`"
+            )));
+        }
+    }
+    for entity in next.tables.keys() {
+        if !plan.target_model.entities.contains_key(entity) {
+            return Err(DataError::schema_conflict(format!(
+                "plan leaves table for removed entity `{entity}`"
+            )));
+        }
+    }
+    for (entity, table) in &next.tables {
+        let entity_model = &plan.target_model.entities[entity];
+        for record in table.values() {
+            for field in record.fields.keys() {
+                if !entity_model.fields.contains_key(field) {
+                    return Err(DataError::schema_conflict(format!(
+                        "plan leaves field `{entity}.{field}` in stored records"
+                    )));
+                }
+            }
+        }
+    }
+
+    next.model = Some(plan.target_model.clone());
+    let record = MigrationRecord {
+        from_version: plan.from_version,
+        to_version: plan.to_version,
+        plan_hash: plan.plan_hash.clone(),
+        status: MigrationStatus::Applied,
+        message: None,
+    };
+    next.migrations.push(record.clone());
+    Ok((next, record))
+}
+
+fn class_matches_change(change: &SchemaChange) -> bool {
+    match change.kind {
+        SchemaChangeKind::CreateEntity { .. } | SchemaChangeKind::AddField { .. } => {
+            change.class == ChangeClass::Additive
+        }
+        SchemaChangeKind::DropField { .. } | SchemaChangeKind::DropEntity { .. } => {
+            change.class == ChangeClass::Destructive
+        }
+    }
+}
+
+fn reject_unknown_fields(
+    entity: &str,
+    entity_model: &EntityModel,
+    fields: &BTreeMap<String, DataValue>,
+) -> Result<(), DataError> {
+    for field in fields.keys() {
+        if !entity_model.fields.contains_key(field) {
+            return Err(DataError::schema_conflict(format!(
+                "unknown field `{field}` for entity `{entity}`"
+            )));
+        }
+    }
+    Ok(())
+}
+
+fn default_value_for_field(
+    entity: &str,
+    field: &str,
+    field_model: &FieldModel,
+) -> Result<Option<DataValue>, DataError> {
+    let Some(default) = &field_model.default else {
+        return Ok(None);
+    };
+    let value = match default {
+        DefaultValue::Boolean(value) => DataValue::Boolean(*value),
+        DefaultValue::Integer(value) => DataValue::Integer(*value),
+        DefaultValue::Decimal(value) => DataValue::Decimal(value.clone()),
+        DefaultValue::Date(value) => DataValue::Date(value.clone()),
+        DefaultValue::DateTime(value) => DataValue::DateTime(value.clone()),
+        DefaultValue::String(value) => match field_model.field_type {
+            FieldType::Reference => DataValue::Uuid(Uuid::parse_str(value).map_err(|_| {
+                DataError::schema_conflict(format!(
+                    "reference default for `{entity}.{field}` is not a UUID"
+                ))
+            })?),
+            _ => DataValue::String(value.clone()),
+        },
+    };
+    Ok(Some(value))
+}
+
+fn validate_record_fields(
+    entity: &str,
+    entity_model: &EntityModel,
+    fields: &BTreeMap<String, DataValue>,
+) -> Result<(), DataError> {
+    for field in fields.keys() {
+        if !entity_model.fields.contains_key(field) {
+            return Err(DataError::schema_conflict(format!(
+                "unknown field `{field}` for entity `{entity}`"
+            )));
+        }
+    }
+    for (name, field_model) in &entity_model.fields {
+        let value = fields.get(name).unwrap_or(&DataValue::Null);
+        if field_model.required && value.is_null() {
+            return Err(DataError::constraint(
+                ConstraintKind::NotNull,
+                format!("field `{entity}.{name}` is required"),
+            ));
+        }
+        validate_field_value(entity, name, field_model, value)?;
+    }
+    Ok(())
+}
+
+fn validate_field_value(
+    entity: &str,
+    field: &str,
+    field_model: &FieldModel,
+    value: &DataValue,
+) -> Result<(), DataError> {
+    if value.is_null() {
+        return Ok(());
+    }
+    let type_ok = match field_model.field_type {
+        FieldType::String | FieldType::Email | FieldType::Text => {
+            matches!(value, DataValue::String(_))
+        }
+        FieldType::Enum => match value {
+            DataValue::String(actual) => field_model
+                .values
+                .as_ref()
+                .is_some_and(|values| values.contains(actual)),
+            _ => false,
+        },
+        FieldType::Integer => matches!(value, DataValue::Integer(_)),
+        FieldType::Decimal => {
+            matches!(value, DataValue::Decimal(actual) if is_valid_decimal_literal(actual))
+        }
+        FieldType::Boolean => matches!(value, DataValue::Boolean(_)),
+        FieldType::Date => matches!(value, DataValue::Date(_)),
+        FieldType::Datetime => matches!(value, DataValue::DateTime(_)),
+        FieldType::Reference => matches!(value, DataValue::Uuid(_)),
+    };
+    if !type_ok {
+        let message =
+            if field_model.field_type == FieldType::Enum && matches!(value, DataValue::String(_)) {
+                format!("field `{entity}.{field}` has an undeclared enum value")
+            } else {
+                format!(
+                    "field `{entity}.{field}` expected {:?}, got {}",
+                    field_model.field_type,
+                    value.kind_name()
+                )
+            };
+        return Err(DataError::constraint(ConstraintKind::Check, message));
+    }
+    Ok(())
+}
+
+fn check_unique(
+    tables: &BTreeMap<String, BTreeMap<Uuid, Record>>,
+    entity: &str,
+    entity_model: &EntityModel,
+    fields: &BTreeMap<String, DataValue>,
+    exclude: Option<Uuid>,
+) -> Result<(), DataError> {
+    let Some(table) = tables.get(entity) else {
+        return Ok(());
+    };
+    for (name, field_model) in &entity_model.fields {
+        if !field_model.unique {
+            continue;
+        }
+        let Some(value) = fields.get(name) else {
+            continue;
+        };
+        if value.is_null() {
+            continue;
+        }
+        let duplicate = table
+            .iter()
+            .any(|(id, record)| Some(*id) != exclude && record.fields.get(name) == Some(value));
+        if duplicate {
+            return Err(DataError::constraint(
+                ConstraintKind::Unique,
+                format!("duplicate value for unique field `{entity}.{name}`"),
+            ));
+        }
+    }
+    Ok(())
+}
+
+fn check_references(
+    tables: &BTreeMap<String, BTreeMap<Uuid, Record>>,
+    entity_model: &EntityModel,
+    fields: &BTreeMap<String, DataValue>,
+) -> Result<(), DataError> {
+    for (name, field_model) in &entity_model.fields {
+        if field_model.field_type != FieldType::Reference {
+            continue;
+        }
+        let Some(DataValue::Uuid(target_id)) = fields.get(name) else {
+            continue;
+        };
+        let target = field_model.target.as_deref().ok_or_else(|| {
+            DataError::schema_conflict(format!("reference field `{name}` has no target"))
+        })?;
+        let exists = tables
+            .get(target)
+            .is_some_and(|table| table.contains_key(target_id));
+        if !exists {
+            return Err(DataError::constraint(
+                ConstraintKind::ForeignKey,
+                format!("reference field `{name}` points to missing `{target}` record"),
+            ));
+        }
+    }
+    Ok(())
+}
+
+fn check_delete_references(
+    tables: &BTreeMap<String, BTreeMap<Uuid, Record>>,
+    model: &ApplicationModel,
+    deleted_entity: &str,
+    deleted_id: Uuid,
+) -> Result<(), DataError> {
+    for (other_entity, entity_model) in &model.entities {
+        let Some(table) = tables.get(other_entity) else {
+            continue;
+        };
+        for (field_name, field_model) in &entity_model.fields {
+            if field_model.field_type != FieldType::Reference
+                || field_model.target.as_deref() != Some(deleted_entity)
+            {
+                continue;
+            }
+            let referenced = table.values().any(|record| {
+                matches!(
+                    record.fields.get(field_name),
+                    Some(DataValue::Uuid(id)) if *id == deleted_id
+                )
+            });
+            if referenced {
+                return Err(DataError::constraint(
+                    ConstraintKind::ForeignKey,
+                    format!(
+                        "record `{other_entity}.{field_name}` still references deleted `{deleted_entity}` record"
+                    ),
+                ));
+            }
+        }
+    }
+    Ok(())
+}
+
+fn validate_query(
+    entity_model: &EntityModel,
+    query: &Query,
+    capabilities: &StorageCapabilities,
+) -> Result<(), DataError> {
+    if query.page.limit == 0 || query.page.limit > PageRequest::MAX_LIMIT {
+        return Err(DataError::invalid_query(format!(
+            "page limit must be between 1 and {}",
+            PageRequest::MAX_LIMIT
+        )));
+    }
+    if let Some(filter) = &query.filter {
+        validate_filter(entity_model, filter, capabilities)?;
+    }
+    for sort in &query.sort {
+        if !entity_model.fields.contains_key(&sort.field) {
+            return Err(DataError::invalid_query(format!(
+                "unknown sort field `{}`",
+                sort.field
+            )));
+        }
+    }
+    Ok(())
+}
+
+fn validate_filter(
+    entity_model: &EntityModel,
+    filter: &Filter,
+    capabilities: &StorageCapabilities,
+) -> Result<(), DataError> {
+    match filter {
+        Filter::Compare {
+            field,
+            operator,
+            value,
+        } => {
+            let field_model = entity_model.fields.get(field).ok_or_else(|| {
+                DataError::invalid_query(format!("unknown filter field `{field}`"))
+            })?;
+            let filter_operator = operator.filter_operator();
+            if !capabilities.filter_operators.contains(&filter_operator) {
+                return Err(DataError::invalid_query(format!(
+                    "unsupported filter operator {filter_operator:?}"
+                )));
+            }
+            if operator.is_ordering()
+                && matches!(
+                    field_model.field_type,
+                    FieldType::Boolean | FieldType::Reference
+                )
+            {
+                return Err(DataError::invalid_query(format!(
+                    "ordering operator is not supported for field `{field}`"
+                )));
+            }
+            validate_literal(field, field_model, value)?;
+        }
+        Filter::In { field, values } => {
+            let field_model = entity_model.fields.get(field).ok_or_else(|| {
+                DataError::invalid_query(format!("unknown filter field `{field}`"))
+            })?;
+            if !capabilities.filter_operators.contains(&FilterOperator::In) {
+                return Err(DataError::invalid_query("unsupported filter operator In"));
+            }
+            for value in values {
+                validate_literal(field, field_model, value)?;
+            }
+        }
+        Filter::IsNull { field, .. } => {
+            if !entity_model.fields.contains_key(field) {
+                return Err(DataError::invalid_query(format!(
+                    "unknown filter field `{field}`"
+                )));
+            }
+            if !capabilities
+                .filter_operators
+                .contains(&FilterOperator::IsNull)
+            {
+                return Err(DataError::invalid_query(
+                    "unsupported filter operator IsNull",
+                ));
+            }
+        }
+        Filter::And(filters) | Filter::Or(filters) => {
+            for filter in filters {
+                validate_filter(entity_model, filter, capabilities)?;
+            }
+        }
+        Filter::Not(filter) => validate_filter(entity_model, filter, capabilities)?,
+    }
+    Ok(())
+}
+
+fn validate_literal(
+    field: &str,
+    field_model: &FieldModel,
+    value: &DataValue,
+) -> Result<(), DataError> {
+    if value.is_null() {
+        return Err(DataError::invalid_query(format!(
+            "null filter value for `{field}` must use IsNull"
+        )));
+    }
+    validate_field_value("filter", field, field_model, value)
+        .map_err(|error| DataError::invalid_query(error.to_string()))
+}
+
+fn evaluate_filter(record: &Record, filter: &Filter) -> bool {
+    match filter {
+        Filter::Compare {
+            field,
+            operator,
+            value,
+        } => {
+            let Some(actual) = record.fields.get(field) else {
+                return false;
+            };
+            if actual.is_null() {
+                return false;
+            }
+            match operator {
+                ComparisonOperator::Eq => actual == value,
+                ComparisonOperator::Ne => actual != value,
+                ComparisonOperator::Lt => compare_values(actual, value) == Ordering::Less,
+                ComparisonOperator::Lte => compare_values(actual, value) != Ordering::Greater,
+                ComparisonOperator::Gt => compare_values(actual, value) == Ordering::Greater,
+                ComparisonOperator::Gte => compare_values(actual, value) != Ordering::Less,
+            }
+        }
+        Filter::In { field, values } => record
+            .fields
+            .get(field)
+            .is_some_and(|actual| !actual.is_null() && values.contains(actual)),
+        Filter::IsNull { field, is_null } => {
+            let actual_is_null = record.fields.get(field).is_none_or(DataValue::is_null);
+            actual_is_null == *is_null
+        }
+        Filter::And(filters) => filters.iter().all(|filter| evaluate_filter(record, filter)),
+        Filter::Or(filters) => filters.iter().any(|filter| evaluate_filter(record, filter)),
+        Filter::Not(filter) => !evaluate_filter(record, filter),
+    }
+}
+
+fn sort_records(records: &mut [Record], sorts: &[crate::query::Sort]) {
+    records.sort_by(|left, right| {
+        for sort in sorts {
+            let left_value = left.fields.get(&sort.field).unwrap_or(&DataValue::Null);
+            let right_value = right.fields.get(&sort.field).unwrap_or(&DataValue::Null);
+            let ordering = compare_values(left_value, right_value);
+            let ordering = match sort.direction {
+                SortDirection::Asc => ordering,
+                SortDirection::Desc => ordering.reverse(),
+            };
+            if ordering != Ordering::Equal {
+                return ordering;
+            }
+        }
+        left.id.cmp(&right.id)
+    });
+}

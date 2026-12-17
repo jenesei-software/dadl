@@ -1,0 +1,14 @@
+[package]
+name = "dadl-data"
+version.workspace = true
+edition.workspace = true
+
+[dependencies]
+async-trait.workspace = true
+dadl-model.workspace = true
+serde_json.workspace = true
+sha2.workspace = true
+uuid.workspace = true
+
+[dev-dependencies]
+pollster.workspace = true
