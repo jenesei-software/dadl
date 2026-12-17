@@ -322,9 +322,10 @@ target object, and any backfill description.
 ### 8.1 Virtual by default
 
 Computed fields do not create physical columns by default. Storage contains only
-declared non-computed fields plus platform columns. Expression Engine evaluation and
-Dependency Engine invalidation are separate components and are not part of the Data
-Engine storage slice.
+declared non-computed fields plus platform columns. A standalone typed Expression
+Engine is implemented in `crates/dadl-expressions` (see `docs/expressions.md`);
+DADL computed-field syntax, Dependency Engine invalidation, and storage materialization
+are separate follow-up components.
 
 ### 8.2 No filter, sort, or pagination on computed fields
 
@@ -368,8 +369,9 @@ Planned/remaining follow-ups:
    automatic schema planner (`SchemaPlanner` in `dadl-data`) and planner-generated
    rename/additive alteration execution are implemented in both adapters. Connection
    pooling/reconnect/TLS and backfill transformation execution remain follow-ups.
-4. **`add-expression-engine`** and **`add-dependency-engine`** — expression evaluation
-   and dependency graph; later materialization design.
+4. **`add-expression-engine`** — standalone typed expression engine implemented in
+   `crates/dadl-expressions`; **`add-dependency-engine`** (graph/cycle/invalidation),
+   computed-field syntax, and materialization remain follow-ups.
 5. **`add-permissions`** — authorization policy and query-level filtering.
 6. **Runtime API / Issue Tracker vertical slice** — HTTP API and end-to-end demo.
 

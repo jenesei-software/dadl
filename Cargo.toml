@@ -6,6 +6,7 @@ members = [
   "crates/dadl-analyzer",
   "crates/dadl-data",
   "crates/dadl-data-postgres",
+  "crates/dadl-expressions",
   "crates/dadl-cli",
 ]
 
@@ -21,6 +22,7 @@ dadl-data = { path = "crates/dadl-data" }
 dadl-model = { path = "crates/dadl-model" }
 dadl-parser = { path = "crates/dadl-parser" }
 pollster = "1.0"
+rust_decimal = "1"
 serde = { version = "1", features = ["derive"] }
 serde_json = { version = "1", features = ["arbitrary_precision"] }
 sha2 = "0.11"
