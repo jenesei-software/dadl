@@ -1,0 +1,665 @@
+import { cleanup, render, screen, waitFor, within } from "@testing-library/react";
+import userEvent from "@testing-library/user-event";
+import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
+import { App } from "./App";
+import type {
+  ApplicationModel,
+  EntityModel,
+  FieldModel,
+  QueryFilterJson,
+  RecordJson,
+  ViewPageModel,
+} from "./model";
+
+function field(
+  id: string,
+  type: FieldModel["type"],
+  extra: Partial<FieldModel> = {},
+): FieldModel {
+  return { id, type, required: false, unique: false, ...extra };
+}
+
+function model(includeViews = true): ApplicationModel {
+  const issueEntity: EntityModel = {
+    id: "entity:issue",
+    fields: {
+      title: field("field:issue.title", "string", { required: true }),
+      status: field("field:issue.status", "enum", {
+        values: ["open", "in_progress", "done"],
+      }),
+      resolution: field("field:issue.resolution", "string"),
+      assignee: field("field:issue.assignee", "reference", { target: "user" }),
+      display: field("field:issue.display", "string", { computed: "title" }),
+      assignee_label: field("field:issue.assignee_label", "string", {
+        computed: "assignee.name",
+      }),
+    },
+  };
+  const userEntity: EntityModel = {
+    id: "entity:user",
+    fields: {
+      name: field("field:user.name", "string", { required: true }),
+      email: field("field:user.email", "email"),
+    },
+  };
+  const pages: Record<string, ViewPageModel> = {
+    issue_list: {
+      type: "table",
+      entity: "issue",
+      title: "Issues",
+      columns: [
+        { field: "title" },
+        { field: "status" },
+        { field: "display" },
+        {
+          field: "resolution",
+          visible_when: { field: "status", op: "eq", value: "done" },
+        },
+      ],
+      filters: [
+        {
+          field: "status",
+          label: "Status",
+          operators: ["eq", "ne", "in", "isnull"],
+        },
+        { field: "title", label: "Title", operators: ["eq", "ne"] },
+      ],
+      actions: [
+        { kind: "create", label: "New Issue", view: "issue_form" },
+        { kind: "view", label: "Open", view: "issue_detail" },
+        { kind: "edit", label: "Edit", view: "issue_form" },
+        {
+          kind: "delete",
+          label: "Delete",
+          visible_when: { field: "status", op: "ne", value: "done" },
+        },
+      ],
+    },
+    issue_form: {
+      type: "form",
+      entity: "issue",
+      title: "Issue Form",
+      fields: [
+        { field: "title" },
+        { field: "assignee", label: "Assignee" },
+        { field: "status" },
+        {
+          field: "resolution",
+          visible_when: { field: "status", op: "eq", value: "done" },
+        },
+      ],
+      submit_label: "Save Issue",
+      cancel_view: "issue_list",
+    },
+    issue_detail: {
+      type: "card",
+      entity: "issue",
+      title: "Issue Detail",
+      fields: [
+        { field: "title" },
+        { field: "status" },
+        { field: "display" },
+        {
+          field: "resolution",
+          visible_when: { field: "status", op: "eq", value: "done" },
+        },
+      ],
+      actions: [
+        { kind: "edit", label: "Edit", view: "issue_form" },
+        {
+          kind: "delete",
+          label: "Delete",
+          visible_when: { field: "status", op: "ne", value: "done" },
+        },
+        { kind: "back", label: "Back", view: "issue_list" },
+      ],
+    },
+    user_list: {
+      type: "table",
+      entity: "user",
+      title: "Users",
+      columns: [{ field: "name" }, { field: "email" }],
+      actions: [
+        { kind: "create", label: "New User", view: "user_form" },
+        { kind: "edit", label: "Edit", view: "user_form" },
+      ],
+    },
+    user_form: {
+      type: "form",
+      entity: "user",
+      title: "User Form",
+      fields: [{ field: "name" }, { field: "email" }],
+      submit_label: "Save User",
+      cancel_view: "user_list",
+    },
+  };
+  return {
+    version: 1,
+    application: { id: "web-test", name: "Web Test App" },
+    entities: { issue: issueEntity, user: userEntity },
+    permissions: { user_entity: "user" },
+    views: includeViews
+      ? {
+          default: "issue_list",
+          navigation: [
+            { label: "Issues", view: "issue_list" },
+            { label: "Users", view: "user_list" },
+          ],
+          pages,
+        }
+      : undefined,
+  };
+}
+
+function issueRecord(
+  id: string,
+  title: string,
+  status: string,
+  resolution: string | null,
+): RecordJson {
+  return {
+    id,
+    version: 1,
+    extra: {},
+    fields: {
+      title,
+      status,
+      resolution,
+      assignee: null,
+    },
+    computed: {
+      display: `${title} [${status}]`,
+      assignee_label: "Unassigned",
+    },
+  };
+}
+
+function recompute(entity: string, fields: Record<string, unknown>) {
+  if (entity !== "issue") return {};
+  const title = String(fields.title ?? "");
+  const status = String(fields.status ?? "open");
+  return {
+    display: `${title} [${status}]`,
+    assignee_label: "Unassigned",
+  };
+}
+
+function matchesFilter(record: RecordJson, filter: QueryFilterJson): boolean {
+  const value = { ...record.fields, ...record.computed }[filter.field];
+  switch (filter.op) {
+    case "eq":
+      return value === filter.value;
+    case "ne":
+      return value !== filter.value;
+    case "in":
+      return Array.isArray(filter.value) && filter.value.includes(value);
+    case "isnull":
+      return filter.value
+        ? value === null || value === undefined
+        : value !== null && value !== undefined;
+    case "lt":
+      return Number(value) < Number(filter.value);
+    case "lte":
+      return Number(value) <= Number(filter.value);
+    case "gt":
+      return Number(value) > Number(filter.value);
+    case "gte":
+      return Number(value) >= Number(filter.value);
+  }
+}
+
+function jsonResponse(status: number, body?: unknown): Response {
+  const text = body === undefined ? "" : JSON.stringify(body);
+  return {
+    ok: status >= 200 && status < 300,
+    status,
+    statusText: "",
+    text: async () => text,
+  } as Response;
+}
+
+function errorResponse(status: number, code: string, message: string): Response {
+  return jsonResponse(status, { error: { code, message } });
+}
+
+interface Call {
+  method: string;
+  path: string;
+  actor: string | null;
+  body: unknown;
+}
+
+class FakeApi {
+  model: ApplicationModel;
+  records: Record<string, RecordJson[]>;
+  calls: Call[] = [];
+  nextId = 1;
+
+  constructor(includeViews = true, seedCount?: number) {
+    this.model = model(includeViews);
+    const issues: RecordJson[] = [
+      issueRecord("issue-1", "Open bug", "open", null),
+      issueRecord("issue-2", "Done bug", "done", "done"),
+    ];
+    if (seedCount) {
+      issues.length = 0;
+      for (let index = 1; index <= seedCount; index += 1) {
+        issues.push(
+          issueRecord(
+            `issue-bulk-${index}`,
+            `Bulk ${String(index).padStart(2, "0")}`,
+            "open",
+            null,
+          ),
+        );
+      }
+    }
+    this.records = {
+      issue: issues,
+      user: [
+        {
+          id: "user-1",
+          version: 1,
+          extra: {},
+          fields: { name: "Alice", email: "alice@example.com" },
+          computed: {},
+        },
+      ],
+    };
+  }
+
+  handler = async (
+    input: RequestInfo | URL,
+    init?: RequestInit,
+  ): Promise<Response> => {
+    const url = new URL(String(input), "http://localhost");
+    const method = (init?.method ?? "GET").toUpperCase();
+    const headers = (init?.headers ?? {}) as Record<string, string>;
+    const actor = headers["X-DADL-Actor"] ?? headers["x-dadl-actor"] ?? null;
+    const rawBody = typeof init?.body === "string" ? init.body : undefined;
+    const body = rawBody ? JSON.parse(rawBody) : undefined;
+    this.calls.push({ method, path: url.pathname, actor, body });
+
+    if (method === "GET" && url.pathname === "/api/model") {
+      return jsonResponse(200, this.model);
+    }
+    if (method === "GET" && url.pathname === "/health") {
+      return jsonResponse(200, { status: "ok" });
+    }
+    if (!url.pathname.startsWith("/api/entities/")) {
+      return errorResponse(404, "NOT_FOUND", "not found");
+    }
+    if (actor !== "admin-uuid") {
+      return actor === null
+        ? errorResponse(401, "UNAUTHENTICATED", "missing actor")
+        : errorResponse(403, "FORBIDDEN", "actor is not allowed");
+    }
+    const segments = url.pathname.split("/").filter(Boolean);
+    const entity = decodeURIComponent(segments[2] ?? "");
+    const collection = this.records[entity] ?? [];
+    const tail = segments[3];
+
+    if (tail === "query" && method === "POST") {
+      const filters = (body?.filters ?? []) as QueryFilterJson[];
+      const filtered = collection.filter((record) =>
+        filters.every((filter) => matchesFilter(record, filter)),
+      );
+      const limit = Number(body?.limit ?? 50);
+      const offset = Number(body?.offset ?? 0);
+      return jsonResponse(200, {
+        items: filtered.slice(offset, offset + limit),
+        total: filtered.length,
+        limit,
+        offset,
+      });
+    }
+    if (!tail && method === "GET") {
+      const limit = Number(url.searchParams.get("limit") ?? 100);
+      const offset = Number(url.searchParams.get("offset") ?? 0);
+      return jsonResponse(200, {
+        items: collection.slice(offset, offset + limit),
+        total: collection.length,
+        limit,
+        offset,
+      });
+    }
+    if (!tail && method === "POST") {
+      const fields = { ...(body?.fields ?? {}) } as Record<string, unknown>;
+      if (entity === "issue") {
+        if (fields.status === null || fields.status === undefined) {
+          fields.status = "open";
+        } else if (fields.status !== "open") {
+          return errorResponse(
+            422,
+            "WORKFLOW_VIOLATION",
+            "record must start in workflow state `open`",
+          );
+        }
+        if (fields.resolution === undefined) fields.resolution = null;
+        if (fields.assignee === undefined) fields.assignee = null;
+      }
+      const record: RecordJson = {
+        id: `${entity}-new-${this.nextId++}`,
+        version: 1,
+        extra: {},
+        fields,
+        computed: recompute(entity, fields),
+      };
+      collection.push(record);
+      return jsonResponse(201, record);
+    }
+    if (tail && method === "GET") {
+      const record = collection.find((item) => item.id === tail);
+      return record
+        ? jsonResponse(200, record)
+        : errorResponse(404, "NOT_FOUND", "record not found");
+    }
+    if (tail && method === "PATCH") {
+      const record = collection.find((item) => item.id === tail);
+      if (!record) return errorResponse(404, "NOT_FOUND", "record not found");
+      if (record.version !== body?.version) {
+        return errorResponse(409, "CONCURRENCY_CONFLICT", "stale version");
+      }
+      const fields = {
+        ...record.fields,
+        ...((body?.fields ?? {}) as Record<string, unknown>),
+      };
+      if (entity === "issue") {
+        const from = record.fields.status;
+        const to = fields.status;
+        if (to !== from) {
+          if (from === "open" && to === "done") {
+            return errorResponse(
+              409,
+              "INVALID_TRANSITION",
+              "transition from `open` to `done` is not allowed",
+            );
+          }
+          if (from === "done") {
+            return errorResponse(
+              409,
+              "INVALID_TRANSITION",
+              "done is terminal in this test model",
+            );
+          }
+          if (from === "in_progress" && to === "done") {
+            fields.resolution = "done";
+          }
+        }
+      }
+      const updated: RecordJson = {
+        ...record,
+        version: record.version + 1,
+        fields,
+        computed: recompute(entity, fields),
+      };
+      const index = collection.indexOf(record);
+      collection[index] = updated;
+      return jsonResponse(200, updated);
+    }
+    if (tail && method === "DELETE") {
+      const index = collection.findIndex((item) => item.id === tail);
+      if (index < 0) return errorResponse(404, "NOT_FOUND", "record not found");
+      const version = Number(url.searchParams.get("version"));
+      if (collection[index].version !== version) {
+        return errorResponse(409, "CONCURRENCY_CONFLICT", "stale version");
+      }
+      collection.splice(index, 1);
+      return jsonResponse(204);
+    }
+    return errorResponse(404, "NOT_FOUND", "unhandled route");
+  };
+}
+
+function install(fake: FakeApi) {
+  vi.stubGlobal("fetch", vi.fn(fake.handler));
+}
+
+function rowFor(text: string): HTMLElement {
+  const row = screen.getByText(text).closest("tr");
+  if (!row) {
+    throw new Error(`No table row for ${text}`);
+  }
+  return row;
+}
+
+beforeEach(() => {
+  window.localStorage.clear();
+  window.history.replaceState({}, "", "/");
+});
+
+afterEach(() => {
+  cleanup();
+  vi.unstubAllGlobals();
+  window.localStorage.clear();
+});
+
+describe("DADL web runtime", () => {
+  it("loads model, shows navigation, and prompts for actor on 401", async () => {
+    const fake = new FakeApi();
+    install(fake);
+    const user = userEvent.setup();
+    render(<App />);
+
+    expect(
+      await screen.findByRole("heading", { name: "Web Test App" }),
+    ).toBeInTheDocument();
+    expect(
+      screen.getByRole("button", { name: "Issues" }),
+    ).toBeInTheDocument();
+    expect(screen.getByRole("button", { name: "Users" })).toBeInTheDocument();
+    const alert = await screen.findByRole("alert");
+    expect(alert).toHaveTextContent("UNAUTHENTICATED");
+    expect(alert).toHaveTextContent("missing actor");
+
+    const actorInput = screen.getByLabelText("Actor (UUID)");
+    await user.clear(actorInput);
+    await user.type(actorInput, "admin-uuid");
+    await user.click(screen.getByRole("button", { name: "Apply" }));
+
+    expect(await screen.findByText("Open bug")).toBeInTheDocument();
+    expect(window.localStorage.getItem("dadl.actor")).toBe("admin-uuid");
+    expect(
+      fake.calls.some(
+        (call) =>
+          call.path === "/api/entities/issue/query" &&
+          call.actor === "admin-uuid",
+      ),
+    ).toBe(true);
+  });
+
+  it("renders table columns, computed values, conditions, and typed filters", async () => {
+    window.localStorage.setItem("dadl.actor", "admin-uuid");
+    const fake = new FakeApi();
+    install(fake);
+    const user = userEvent.setup();
+    render(<App />);
+
+    expect(await screen.findByText("Open bug")).toBeInTheDocument();
+    expect(screen.getByText("Open bug [open]")).toBeInTheDocument();
+    expect(screen.getByText("Done bug [done]")).toBeInTheDocument();
+    expect(
+      screen.getByRole("columnheader", { name: "Resolution" }),
+    ).toBeInTheDocument();
+    expect(within(rowFor("Done bug")).queryByRole("button", { name: "Delete" })).toBeNull();
+    expect(
+      within(rowFor("Open bug")).getByRole("button", { name: "Delete" }),
+    ).toBeInTheDocument();
+    expect(screen.getByText("1-2 of 2")).toBeInTheDocument();
+
+    const statusValue = screen.getByLabelText("Status value");
+    await user.type(statusValue, "open");
+    await user.click(screen.getByRole("button", { name: "Apply Filters" }));
+
+    await waitFor(() => {
+      expect(screen.queryByText("Done bug")).toBeNull();
+    });
+    expect(screen.getByText("Open bug")).toBeInTheDocument();
+    expect(
+      screen.queryByRole("columnheader", { name: "Resolution" }),
+    ).toBeNull();
+    const queryCall = [...fake.calls]
+      .reverse()
+      .find((call) => call.path === "/api/entities/issue/query");
+    expect(queryCall?.body).toEqual({
+      filters: [{ field: "status", op: "eq", value: "open" }],
+      limit: 20,
+      offset: 0,
+    });
+
+    await user.click(screen.getByRole("button", { name: "Clear" }));
+    expect(await screen.findByText("Done bug")).toBeInTheDocument();
+  });
+
+  it("paginates query results", async () => {
+    window.localStorage.setItem("dadl.actor", "admin-uuid");
+    const fake = new FakeApi(true, 25);
+    install(fake);
+    const user = userEvent.setup();
+    render(<App />);
+
+    expect(await screen.findByText("1-20 of 25")).toBeInTheDocument();
+    expect(screen.getByText("Bulk 01")).toBeInTheDocument();
+    expect(screen.queryByText("Bulk 25")).toBeNull();
+
+    await user.click(screen.getByRole("button", { name: "Next" }));
+    expect(await screen.findByText("21-25 of 25")).toBeInTheDocument();
+    expect(screen.getByText("Bulk 25")).toBeInTheDocument();
+    const nextQuery = [...fake.calls]
+      .reverse()
+      .find((call) => call.path === "/api/entities/issue/query");
+    expect(nextQuery?.body).toEqual({ limit: 20, offset: 20 });
+  });
+
+  it("creates records from a form with conditional fields", async () => {
+    window.localStorage.setItem("dadl.actor", "admin-uuid");
+    const fake = new FakeApi();
+    install(fake);
+    const user = userEvent.setup();
+    render(<App />);
+
+    await screen.findByText("Open bug");
+    await user.click(screen.getByRole("button", { name: "New Issue" }));
+    expect(
+      await screen.findByRole("heading", { name: "Issue Form" }),
+    ).toBeInTheDocument();
+    expect(screen.queryByLabelText("Resolution")).toBeNull();
+
+    await user.selectOptions(screen.getByLabelText("Status"), "done");
+    expect(screen.getByLabelText("Resolution")).toBeInTheDocument();
+    await user.selectOptions(screen.getByLabelText("Status"), "open");
+    expect(screen.queryByLabelText("Resolution")).toBeNull();
+
+    await user.type(screen.getByLabelText("Title"), "New issue");
+    await user.click(screen.getByRole("button", { name: "Save Issue" }));
+
+    expect(
+      await screen.findByRole("heading", { name: "Issue Detail" }),
+    ).toBeInTheDocument();
+    expect(await screen.findByText("New issue")).toBeInTheDocument();
+    expect(screen.getByText("New issue [open]")).toBeInTheDocument();
+    const createCall = fake.calls.find(
+      (call) =>
+        call.method === "POST" && call.path === "/api/entities/issue",
+    );
+    expect(createCall?.body).toEqual({
+      fields: {
+        title: "New issue",
+        assignee: null,
+        status: "open",
+      },
+    });
+  });
+
+  it("edits records with version and displays workflow errors", async () => {
+    window.localStorage.setItem("dadl.actor", "admin-uuid");
+    const fake = new FakeApi();
+    install(fake);
+    const user = userEvent.setup();
+    render(<App />);
+
+    await screen.findByText("Open bug");
+    await user.click(
+      within(rowFor("Open bug")).getByRole("button", { name: "Edit" }),
+    );
+    expect(await screen.findByDisplayValue("Open bug")).toBeInTheDocument();
+    await user.selectOptions(screen.getByLabelText("Status"), "done");
+    expect(screen.getByLabelText("Resolution")).toBeInTheDocument();
+    await user.type(screen.getByLabelText("Resolution"), "done");
+    await user.click(screen.getByRole("button", { name: "Save Issue" }));
+
+    const errorAlert = await screen.findByRole("alert");
+    expect(errorAlert).toHaveTextContent("INVALID_TRANSITION");
+    expect(screen.getByDisplayValue("Open bug")).toBeInTheDocument();
+    const rejectedPatch = fake.calls.find(
+      (call) =>
+        call.method === "PATCH" &&
+        call.path === "/api/entities/issue/issue-1",
+    );
+    expect(rejectedPatch?.body).toEqual({
+      version: 1,
+      fields: {
+        title: "Open bug",
+        assignee: null,
+        status: "done",
+        resolution: "done",
+      },
+    });
+
+    await user.selectOptions(screen.getByLabelText("Status"), "in_progress");
+    await user.click(screen.getByRole("button", { name: "Save Issue" }));
+    expect(
+      await screen.findByRole("heading", { name: "Issue Detail" }),
+    ).toBeInTheDocument();
+    expect(await screen.findByText("Open bug [in_progress]")).toBeInTheDocument();
+  });
+
+  it("renders card details, conditions, delete, and back actions", async () => {
+    window.localStorage.setItem("dadl.actor", "admin-uuid");
+    const fake = new FakeApi();
+    install(fake);
+    const user = userEvent.setup();
+    render(<App />);
+
+    await screen.findByText("Done bug");
+    await user.click(
+      within(rowFor("Done bug")).getByRole("button", { name: "Open" }),
+    );
+    expect(await screen.findByText("Done bug [done]")).toBeInTheDocument();
+    expect(screen.getByText("Resolution")).toBeInTheDocument();
+    expect(screen.getAllByText("done").length).toBeGreaterThanOrEqual(2);
+    expect(
+      screen.queryByRole("button", { name: "Delete" }),
+    ).toBeNull();
+    await user.click(screen.getByRole("button", { name: "Back" }));
+
+    await screen.findByText("Open bug");
+    await user.click(
+      within(rowFor("Open bug")).getByRole("button", { name: "Open" }),
+    );
+    expect(await screen.findByText("Open bug [open]")).toBeInTheDocument();
+    expect(screen.queryByText("Resolution")).toBeNull();
+    await user.click(screen.getByRole("button", { name: "Delete" }));
+
+    await waitFor(() => {
+      expect(screen.queryByText("Open bug")).toBeNull();
+    });
+    expect(
+      fake.calls.some(
+        (call) =>
+          call.method === "DELETE" &&
+          call.path === "/api/entities/issue/issue-1",
+      ),
+    ).toBe(true);
+  });
+
+  it("shows an empty state when the model has no views", async () => {
+    const fake = new FakeApi(false);
+    install(fake);
+    render(<App />);
+
+    expect(
+      await screen.findByText(/does not declare any views/i),
+    ).toBeInTheDocument();
+  });
+});

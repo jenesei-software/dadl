@@ -1,0 +1,79 @@
+# dadl-web-runtime Specification
+
+## Purpose
+
+Define the DADL React web runtime: model-driven shell, table/card/form rendering,
+filters, actions, conditional elements, actor handling, and API error behavior.
+
+## Requirements
+
+### Requirement: Model-driven shell and actor handling
+
+The web runtime SHALL fetch `/api/model`, render the application name, navigation
+items and the configured default/page views, send `X-DADL-Actor` on entity requests
+when configured (localStorage or `?actor=`), and display loading and structured API
+error messages. Models without `views` MUST show a clear empty-state message rather
+than failing.
+
+#### Scenario: Model loads with navigation and actor
+
+- **WHEN** the app starts and `/api/model` returns views and entity metadata
+- **THEN** application name, navigation items, default page, and actor input render and entity calls include the actor header
+
+#### Scenario: Authorization or validation error is shown
+
+- **WHEN** the API returns a structured error such as 401 `UNAUTHENTICATED` or 409 `INVALID_TRANSITION`
+- **THEN** the UI displays the error code/message without losing the current state
+
+#### Scenario: Model without views shows empty state
+
+- **WHEN** `/api/model` contains no `views` section
+- **THEN** the app renders an explanatory message instead of crashing
+
+### Requirement: Table and card rendering with filters and conditions
+
+Table pages SHALL render declared columns using stored and computed values, evaluate
+`visible_when` for columns/fields/actions against record fields plus computed values,
+render typed filter controls with declared operators, query
+`POST /api/entities/{entity}/query` with ANDed active filters and pagination, and
+render actions (`create`, `view`, `edit`, `delete`, `back`). Card pages SHALL render
+declared fields and actions with record values and conditions.
+
+#### Scenario: Table renders computed values and conditional elements
+
+- **WHEN** a table page loads records with computed values and conditional columns/actions
+- **THEN** declared columns render labels/values and hidden columns/actions are omitted per `visible_when`
+
+#### Scenario: Typed filter query and pagination update the table
+
+- **WHEN** a user sets a filter value/operator or changes page
+- **THEN** the table sends the typed filter/pagination to the query endpoint and renders the returned page/total
+
+#### Scenario: Card shows details and actions navigate or mutate
+
+- **WHEN** a user opens a card page and triggers view/edit/delete/back actions
+- **THEN** fields including computed values render conditionally and actions navigate or delete via the API
+
+### Requirement: Forms and write actions
+
+Form pages SHALL render declared stored fields with type-appropriate inputs (enum
+select, boolean checkbox, numeric/string/date inputs, reference selection), evaluate
+`visible_when` against live draft values, create records with `POST`, update with
+`PATCH` including record `version`, omit hidden fields, display API errors, and
+navigate to the entity card or cancel/default page on success. Delete actions SHALL
+call `DELETE` with the record version.
+
+#### Scenario: Create form submits typed payload
+
+- **WHEN** a user fills visible form fields and submits a create form
+- **THEN** a typed `POST` payload is sent and the app navigates to the created record view or list
+
+#### Scenario: Edit form sends version and shows workflow rejection
+
+- **WHEN** a user edits a record and submits a transition rejected by the API
+- **THEN** the `PATCH` includes `version` and the structured workflow error is displayed with data unchanged
+
+#### Scenario: Conditional form fields follow draft state
+
+- **WHEN** a `visible_when` condition's field changes in the form draft
+- **THEN** conditional fields appear or disappear and hidden fields are excluded from the submitted payload

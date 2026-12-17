@@ -6,6 +6,7 @@ mod computed;
 mod error;
 mod json;
 mod runtime;
+mod web;
 mod workflow;
 
 pub use api::router;

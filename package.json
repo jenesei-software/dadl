@@ -1,0 +1,10 @@
+{
+  "name": "dadl-workspace",
+  "private": true,
+  "packageManager": "pnpm@10.34.9",
+  "scripts": {
+    "web:dev": "pnpm --dir apps/web-runtime dev",
+    "web:build": "pnpm --dir apps/web-runtime build",
+    "web:test": "pnpm --dir apps/web-runtime test"
+  }
+}

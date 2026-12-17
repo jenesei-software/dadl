@@ -6,9 +6,10 @@ platform for describing, validating, and executing applications from one model.
 The repository currently implements the language toolchain (parsing restricted
 YAML/JSON, a typed normalized Application Model, static semantic validation, computed
 fields, and the `dadl check` CLI), the Data Engine with in-memory and PostgreSQL
-adapters, and the HTTP Runtime API (`dadl-runtime`) with declarative role-based
-permissions, state-machine workflows, and UI view definitions over an Issue Tracker
-vertical slice.
+adapters, the HTTP Runtime API (`dadl-runtime`) with declarative role-based
+permissions, state-machine workflows, and UI view definitions, and the React web
+runtime (`apps/web-runtime`) rendering tables, forms, cards, navigation, filters,
+actions, and conditional elements over an Issue Tracker vertical slice.
 
 ## How DADL works
 
@@ -74,7 +75,8 @@ flowchart TD
         ENDPOINTS --> ERR
     end
 
-    CLIENT(["HTTP client"]) -->|"X-DADL-Actor"| AUTH
+    CLIENT(["Browser"]) --> UI["React Web Runtime<br/><code>apps/web-runtime</code><br/>navigation - tables - forms - cards - filters - actions - conditions"]
+    UI -->|"/api/model + entities<br/><code>X-DADL-Actor</code>"| AUTH
     ENDPOINTS -->|"read / write"| PORT
     POSTGRES --> POSTGRES_DB[("PostgreSQL<br/><code>_dadl</code> metadata + app schema")]
 
@@ -88,7 +90,7 @@ flowchart TD
     class PARSER,ANALYZER,EXPR,DEPS,CLI toolchain
     class LOAD,COMPARE,PLAN,APPLY,SKIP,COMPUTED runtime
     class PORT,MEMORY,POSTGRES data
-    class AUTH,ENDPOINTS,EVAL,ERR,CLIENT api
+    class AUTH,ENDPOINTS,EVAL,ERR,CLIENT,UI api
 ```
 
 A single DADL model is validated by the language toolchain, synchronized into storage
@@ -120,6 +122,18 @@ cargo run -p dadl-runtime -- \
   --model examples/issue-tracker/dadl.yaml \
   --database-url postgres://postgres:postgres@localhost:55432/dadl_test \
   --bind 127.0.0.1:3000
+```
+
+Build and serve the React web runtime same-origin with the API:
+
+```bash
+pnpm install
+pnpm --dir apps/web-runtime build
+cargo run -p dadl-runtime -- \
+  --model examples/issue-tracker/dadl.yaml \
+  --database-url postgres://postgres:postgres@localhost:55432/dadl_test \
+  --bind 127.0.0.1:3000 \
+  --web-dir apps/web-runtime/dist
 ```
 
 Invalid examples live under `examples/invalid/`.
@@ -168,4 +182,6 @@ npx --yes @fission-ai/openspec@1.15.0 validate --all --strict --no-interactive
   plan.
 - [`docs/runtime.md`](docs/runtime.md) - Runtime HTTP API, schema synchronization,
   computed-field evaluation, error mapping, and Issue Tracker walkthrough.
+- [`docs/web-runtime.md`](docs/web-runtime.md) - React web runtime setup, static
+  hosting, actor/permissions UI flow, and Issue Tracker walkthrough.
 - [`openspec/`](openspec/) — SDD specs, changes, and the `sdd-loop` schema.

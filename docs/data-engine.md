@@ -404,11 +404,12 @@ Planned/remaining follow-ups:
 6. **Runtime API / Issue Tracker vertical slice / Stage 7** — implemented in
    `crates/dadl-runtime`: bootstrap, computed evaluation, CRUD/query, role-based
    permissions, and state-machine workflows with transition roles/actions
-   (`docs/runtime.md`), covered by PostgreSQL and in-memory tests. Token auth,
-   record-level filtering, transition guard expressions, workflow audit, CORS/TLS,
-   pooling/reconnect, and Studio remain follow-ups; declarative UI `views` definitions
-   are implemented in the Application Model/analyzer (`docs/language.md`) and served
-   via `/api/model` for the web runtime.
+   (`docs/runtime.md`), covered by PostgreSQL and in-memory tests. Declarative UI
+   `views` definitions (`docs/language.md`) are rendered by the React web runtime in
+   `apps/web-runtime` (`docs/web-runtime.md`) and can be served same-origin from
+   `dadl-runtime --web-dir`. Token auth, record-level filtering, transition guard
+   expressions, workflow audit, CORS/TLS, pooling/reconnect, and Studio visual editor
+   remain follow-ups.
 
 ## 10. Adapter conformance checklist
 

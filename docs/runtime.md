@@ -34,6 +34,7 @@ Flags:
 | `--app-id <id>` | Storage app id; defaults to `model.application.id` and must match it |
 | `--bind <addr>` | HTTP bind address, default `127.0.0.1:3000` |
 | `--allow-destructive` | Opt in to destructive schema changes at startup |
+| `--web-dir <dir>` | Serve built web runtime assets with SPA fallback (optional) |
 
 The binary has no backfill-value CLI flag; library users can supply
 `RuntimeOptions.backfills` (`BTreeMap<String, DataValue>`, keyed by
@@ -107,8 +108,14 @@ When the active model declares a `workflows.<entity>` state machine:
 
 The model endpoint is also the source of declarative UI pages (`views`: navigation,
 table/form/card pages, filters, actions, and `visible_when` conditions) for the web
-runtime; the React runtime consumes `/api/model` and the entity endpoints documented
-below.
+runtime; the React runtime in `apps/web-runtime` consumes `/api/model` and the entity
+endpoints documented below. See `docs/web-runtime.md` for running the UI and static
+hosting.
+
+When `--web-dir <dir>` is passed, the runtime serves the built web runtime from that
+directory with SPA fallback to `index.html` while API routes keep precedence. Startup
+fails if the directory does not exist. Library callers can use
+`Runtime::router_with_web_dir`.
 
 ## HTTP endpoints
 
@@ -256,8 +263,9 @@ and PostgreSQL startup failure rollback.
 ## Known limitations and follow-ups
 
 - No token/JWT/OIDC authentication, record/field-level filtering, CORS, TLS, rate
-  limiting, or UI/Studio. Permissions use the trusted `X-DADL-Actor` header in this
-  slice.
+  limiting, or Studio visual editor. Permissions use the trusted `X-DADL-Actor` header
+  in this slice. The React web runtime lives in `apps/web-runtime`
+  (`docs/web-runtime.md`).
 - Workflows support static transitions, role restrictions, and literal `set` actions;
   guard expressions, non-literal actions, and audit/history tables are deferred.
 - Computed filter/sort/materialization/pushdown is not implemented; the API rejects

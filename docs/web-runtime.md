@@ -1,0 +1,153 @@
+# DADL Web Runtime
+
+`apps/web-runtime` is the React + TypeScript UI Runtime for DADL. It loads the
+`ApplicationModel` (including `views`) from `GET /api/model` and renders navigation,
+table pages, card pages, and form pages against the existing Runtime HTTP API.
+
+## Stack and workspace
+
+- Frontend workspace: `pnpm-workspace.yaml`, root `package.json` scripts, and
+  `apps/web-runtime` (React 19, TypeScript, Vite, Vitest + Testing Library).
+- SDD tooling still uses only pinned `npx`/Node scripts; frontend dependencies are
+  application dependencies locked by `pnpm-lock.yaml`.
+- Browser entry: `src/main.tsx` -> `App` -> `TablePage` / `CardPage` / `FormPage`.
+- API client: `src/api.ts` (`DadlApi`, structured `ApiRequestError`).
+- Condition evaluator: `src/conditions.ts` (`visible_when`).
+- Vite dev server proxies `/api` and `/health` to `http://127.0.0.1:3000`.
+
+## Commands
+
+Install frontend dependencies once:
+
+```bash
+pnpm install
+```
+
+Run frontend checks and build:
+
+```bash
+pnpm --dir apps/web-runtime test
+pnpm --dir apps/web-runtime build
+```
+
+Run the dev server (API runtime must listen on `127.0.0.1:3000`):
+
+```bash
+pnpm --dir apps/web-runtime dev
+```
+
+or from the repository root:
+
+```bash
+pnpm web:dev
+pnpm web:test
+pnpm web:build
+```
+
+## Serving the built UI with the runtime
+
+Build the frontend, then start `dadl-runtime` with `--web-dir`:
+
+```bash
+pnpm --dir apps/web-runtime build
+cargo run -p dadl-runtime -- \
+  --model examples/issue-tracker/dadl.yaml \
+  --database-url postgres://postgres:postgres@localhost:55432/dadl_test \
+  --bind 127.0.0.1:3000 \
+  --web-dir apps/web-runtime/dist
+```
+
+The runtime serves built assets from `--web-dir` with SPA fallback to `index.html`
+for non-API paths while `/health`, `/api/model`, and entity API routes keep precedence.
+Startup fails if `--web-dir` does not exist. Without `--web-dir` the API behavior is
+unchanged.
+
+## Actor and permissions
+
+`examples/issue-tracker/dadl.yaml` declares `permissions`, so entity endpoints need
+`X-DADL-Actor: <user-record-uuid>`. The web runtime:
+
+- provides an **Actor (UUID)** input in the top bar; **Apply** persists it to
+  `localStorage["dadl.actor"]` and triggers a reload of the current page;
+- also accepts `?actor=<uuid>` in the URL as the initial actor;
+- sends `X-DADL-Actor` on entity API requests only when the value is non-empty;
+- displays structured API errors (for example `401 UNAUTHENTICATED`,
+  `403 FORBIDDEN`, `409 INVALID_TRANSITION`, `422 WORKFLOW_VIOLATION`) in a banner.
+
+Seed initial actor/role records after the runtime has created the schema (the schema
+for `application.id: issue-tracker` is `dadl_issue_tracker`):
+
+```sql
+INSERT INTO dadl_issue_tracker.role (_id, name) VALUES
+  ('11111111-1111-1111-1111-111111111111', 'admin'),
+  ('22222222-2222-2222-2222-222222222222', 'member')
+ON CONFLICT (_id) DO NOTHING;
+
+INSERT INTO dadl_issue_tracker.user (_id, name, email, role) VALUES
+  ('33333333-3333-3333-3333-333333333333', 'Root', 'root@example.com',
+   '11111111-1111-1111-1111-111111111111')
+ON CONFLICT (_id) DO NOTHING;
+```
+
+Then enter `33333333-3333-3333-3333-333333333333` in the Actor box (or open
+`http://127.0.0.1:3000/?actor=33333333-3333-3333-3333-333333333333`).
+
+## Issue Tracker walkthrough
+
+1. Start PostgreSQL and `dadl-runtime` as shown above, then seed the admin actor/role.
+2. Open the UI and apply the admin actor UUID. Navigation shows **Issues**, **Users**,
+   and **Roles**.
+3. **Issues** table:
+   - shows `title`, `status`, computed `assignee_label`/`display`, and the conditional
+     `resolution` column (visible when a done issue is present);
+   - filters: `Status` (`eq`/`ne`/`in`/`isnull`), `Title` (`eq`/`ne`), `Assignee`
+     (`isnull`), applied through `POST /api/entities/issue/query` with pagination;
+   - actions: **New Issue** (top), and per-row **Open**, **Edit**, **Delete** (Delete
+     is hidden for `done` issues by `visible_when`).
+4. **New Issue** opens the form. Initially `resolution` is hidden; selecting
+   `status = done` reveals it. Submitting sends only visible fields via `POST
+   /api/entities/issue`; omitted/null status starts in workflow state `open`.
+5. **Edit** opens the form with the record values and version. A rejected state
+   transition shows the backend error (for example `INVALID_TRANSITION` or
+   `WORKFLOW_VIOLATION`); a valid transition updates the record and navigates to the
+   card view. `in_progress -> done` applies the workflow `set: resolution = done`.
+6. **Open** renders the card with stored + computed fields, conditional `resolution`,
+   and actions **Edit**, **Delete** (hidden for done), **Back**.
+7. **Users** / **Roles** pages list records and open create/edit forms; reference
+   fields load target records in a select (falling back to UUID input if unavailable).
+
+## Behavior details
+
+- **Navigation**: sidebar items from `views.navigation`; startup renders
+  `views.default`.
+- **Tables**: columns use `label` or humanized field names; cell values combine stored
+  `fields` and `computed`; `visible_when` is evaluated per record for columns and
+  actions (column header hidden if no row satisfies it).
+- **Filters**: operator selects use the declared operators; empty inputs are skipped;
+  `in` accepts comma-separated values; `isnull` uses null/not-null choice; typed values
+  are converted from model field types before querying.
+- **Cards**: fields and actions respect `visible_when`; values format null as `—`,
+  booleans as `true`/`false`, objects as JSON.
+- **Forms**: inputs by model type (`string`/`email`/`text`/`integer`/`decimal`/
+  `boolean`/`date`/`datetime`/`enum`/`reference`); reference selects load up to 100
+  target records; `visible_when` follows live draft values (using record computed
+  values on edit); hidden fields are omitted from the payload; empty inputs map to
+  `null`; edit `PATCH` includes `version`; success opens the entity card view if one
+  is declared, otherwise the cancel/default page.
+- **Actions**: `create`/`edit` navigate to target form (edit carries record id/mode);
+  `view` opens target card; `delete` calls `DELETE ...?version=n` and refreshes or
+  navigates back; `back` goes to its target or fallback view.
+- **No views**: if `/api/model` has no `views` section, the app shows an explanatory
+  empty-state message.
+
+## Tests and limitations
+
+- Component tests (`src/App.test.tsx`) use a stateful fake API to verify model
+  loading, actor 401 flow and header propagation, table computed values/conditions,
+  typed filters, pagination, create/edit forms with conditional fields and workflow
+  error display, card actions/delete/back, and the no-views state.
+- Rust tests (`crates/dadl-runtime/tests/web_hosting.rs`) verify static asset serving,
+  SPA fallback, API precedence, and missing-directory startup failure.
+- Out of scope in this slice: DADL Studio visual editor, themes/custom components,
+  nested/repeatable layouts, token/JWT login UI, record/field-level UI permission
+  hints, and browser E2E automation.

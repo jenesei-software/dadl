@@ -23,6 +23,9 @@ struct Args {
     /// Allow destructive schema changes on startup
     #[arg(long)]
     allow_destructive: bool,
+    /// Directory containing built web runtime assets (served with SPA fallback)
+    #[arg(long)]
+    web_dir: Option<PathBuf>,
 }
 
 #[tokio::main]
@@ -49,7 +52,10 @@ async fn run() -> Result<(), RuntimeError> {
         },
     )
     .await?;
-    let app = runtime.router();
+    let app = match &args.web_dir {
+        Some(web_dir) => runtime.router_with_web_dir(web_dir)?,
+        None => runtime.router(),
+    };
     let listener = TcpListener::bind(&args.bind)
         .await
         .map_err(|error| RuntimeError::Bind(format!("cannot bind `{}`: {error}", args.bind)))?;

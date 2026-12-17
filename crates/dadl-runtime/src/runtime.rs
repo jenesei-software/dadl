@@ -93,6 +93,18 @@ impl Runtime {
     pub fn router(&self) -> axum::Router {
         crate::api::router(self.clone())
     }
+
+    /// Build a router that also serves built web runtime assets from `web_dir`
+    /// with SPA fallback to `index.html`.
+    pub fn router_with_web_dir(&self, web_dir: &Path) -> Result<axum::Router, RuntimeError> {
+        if !web_dir.is_dir() {
+            return Err(RuntimeError::Io(format!(
+                "web directory `{}` does not exist or is not a directory",
+                web_dir.display()
+            )));
+        }
+        Ok(crate::web::attach_web_dir(self.router(), web_dir))
+    }
 }
 
 pub fn canonical_without_version(model: &ApplicationModel) -> String {
