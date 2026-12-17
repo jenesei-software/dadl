@@ -1,0 +1,131 @@
+use crate::access::Actor;
+use crate::error::ApiError;
+use dadl_data::{ConstraintKind, DataError, DataValue, Record, RecordPatch};
+use dadl_model::{ApplicationModel, DefaultValue};
+use std::collections::BTreeMap;
+
+/// Apply workflow initial-state rules to fields before record creation.
+pub(crate) fn apply_create_workflow(
+    model: &ApplicationModel,
+    entity: &str,
+    fields: &mut BTreeMap<String, DataValue>,
+) -> Result<(), ApiError> {
+    let Some(workflow) = model.workflows.get(entity) else {
+        return Ok(());
+    };
+    match fields.get(&workflow.field) {
+        None | Some(DataValue::Null) => {
+            fields.insert(
+                workflow.field.clone(),
+                DataValue::String(workflow.initial.clone()),
+            );
+            Ok(())
+        }
+        Some(DataValue::String(value)) if value == &workflow.initial => Ok(()),
+        Some(DataValue::String(value)) => Err(ApiError::workflow_violation(format!(
+            "record `{entity}` must start in workflow state `{}`, got `{value}`",
+            workflow.initial
+        ))),
+        Some(_) => Err(ApiError::workflow_violation(format!(
+            "record `{entity}` workflow field `{}` must be a string state",
+            workflow.field
+        ))),
+    }
+}
+
+/// Validate a workflow state change and apply transition actions to a patch.
+pub(crate) fn apply_update_workflow(
+    model: &ApplicationModel,
+    entity: &str,
+    current: &Record,
+    patch: &mut RecordPatch,
+    actor: Option<&Actor>,
+) -> Result<(), ApiError> {
+    let Some(workflow) = model.workflows.get(entity) else {
+        return Ok(());
+    };
+    let Some(proposed) = patch.fields.get(&workflow.field) else {
+        return Ok(());
+    };
+    let new_state = match proposed {
+        DataValue::String(value) => value.clone(),
+        DataValue::Null => {
+            return Err(ApiError::workflow_violation(format!(
+                "workflow field `{}.{}` cannot be null",
+                entity, workflow.field
+            )));
+        }
+        _ => {
+            return Err(ApiError::workflow_violation(format!(
+                "workflow field `{}.{}` must be a string state",
+                entity, workflow.field
+            )));
+        }
+    };
+    if let Some(field_model) = model
+        .entities
+        .get(entity)
+        .and_then(|entity_model| entity_model.fields.get(&workflow.field))
+        && let Some(values) = &field_model.values
+        && !values.contains(&new_state)
+    {
+        return Err(ApiError::from_data_error(DataError::ConstraintViolation {
+            kind: ConstraintKind::Check,
+            message: format!(
+                "invalid enum value `{new_state}` for `{entity}.{}`",
+                workflow.field
+            ),
+        }));
+    }
+    let current_state = match current.fields.get(&workflow.field) {
+        Some(DataValue::String(value)) => value.clone(),
+        _ => {
+            return Err(ApiError::invalid_transition(format!(
+                "record `{entity}` has no workflow state for `{}`",
+                workflow.field
+            )));
+        }
+    };
+    if new_state == current_state {
+        return Ok(());
+    }
+    let Some(transition) = workflow
+        .transitions
+        .iter()
+        .find(|transition| transition.from == current_state && transition.to == new_state)
+    else {
+        return Err(ApiError::invalid_transition(format!(
+            "transition from `{current_state}` to `{new_state}` is not allowed for `{entity}`"
+        )));
+    };
+    if let Some(roles) = &transition.roles {
+        let Some(actor) = actor else {
+            return Err(ApiError::unauthenticated(
+                "workflow transition requires an authenticated actor",
+            ));
+        };
+        if !roles.iter().any(|role| role == "*" || role == &actor.role) {
+            return Err(ApiError::forbidden(format!(
+                "role `{}` is not allowed to transition `{entity}` from `{current_state}` to `{new_state}`",
+                actor.role
+            )));
+        }
+    }
+    for (field, value) in &transition.set {
+        patch
+            .fields
+            .insert(field.clone(), default_to_data_value(value));
+    }
+    Ok(())
+}
+
+fn default_to_data_value(value: &DefaultValue) -> DataValue {
+    match value {
+        DefaultValue::Boolean(value) => DataValue::Boolean(*value),
+        DefaultValue::Integer(value) => DataValue::Integer(*value),
+        DefaultValue::String(value) => DataValue::String(value.clone()),
+        DefaultValue::Decimal(value) => DataValue::Decimal(value.clone()),
+        DefaultValue::Date(value) => DataValue::Date(value.clone()),
+        DefaultValue::DateTime(value) => DataValue::DateTime(value.clone()),
+    }
+}

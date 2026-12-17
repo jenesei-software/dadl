@@ -73,6 +73,18 @@ impl ApiError {
         Self::new(StatusCode::FORBIDDEN, "FORBIDDEN", message)
     }
 
+    pub fn invalid_transition(message: impl Into<String>) -> Self {
+        Self::new(StatusCode::CONFLICT, "INVALID_TRANSITION", message)
+    }
+
+    pub fn workflow_violation(message: impl Into<String>) -> Self {
+        Self::new(
+            StatusCode::UNPROCESSABLE_ENTITY,
+            "WORKFLOW_VIOLATION",
+            message,
+        )
+    }
+
     pub fn computed(message: impl Into<String>) -> Self {
         Self::new(
             StatusCode::INTERNAL_SERVER_ERROR,

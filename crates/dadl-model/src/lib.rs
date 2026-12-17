@@ -11,6 +11,8 @@ pub struct ApplicationModel {
     pub entities: BTreeMap<String, EntityModel>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub permissions: Option<PermissionsModel>,
+    #[serde(default, skip_serializing_if = "BTreeMap::is_empty")]
+    pub workflows: BTreeMap<String, WorkflowModel>,
 }
 
 impl ApplicationModel {
@@ -81,6 +83,25 @@ impl PermissionAction {
             Self::Delete => "delete",
         }
     }
+}
+
+/// State-machine workflow declared for one entity.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct WorkflowModel {
+    pub field: String,
+    pub initial: String,
+    pub transitions: Vec<WorkflowTransitionModel>,
+}
+
+/// One allowed state transition in a workflow.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct WorkflowTransitionModel {
+    pub from: String,
+    pub to: String,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub roles: Option<Vec<String>>,
+    #[serde(default, skip_serializing_if = "BTreeMap::is_empty")]
+    pub set: BTreeMap<String, DefaultValue>,
 }
 
 /// A normalized entity declaration.
@@ -268,6 +289,7 @@ mod tests {
             },
             entities,
             permissions: None,
+            workflows: BTreeMap::new(),
         };
 
         let json: Value = serde_json::from_str(&model.to_canonical_json()).unwrap();

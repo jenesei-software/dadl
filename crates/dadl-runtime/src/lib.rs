@@ -6,6 +6,7 @@ mod computed;
 mod error;
 mod json;
 mod runtime;
+mod workflow;
 
 pub use api::router;
 pub use error::{ApiError, RuntimeError};

@@ -184,6 +184,16 @@ async fn postgres_issue_tracker_vertical_slice_and_restarts() {
     let issue_id = issue["id"].as_str().unwrap().to_string();
 
     let issue_uri = format!("/api/entities/issue/{issue_id}");
+    let (status, denied_transition) = call_as_actor(
+        &app,
+        &member_id,
+        Method::PATCH,
+        &issue_uri,
+        Some(json!({"version": 1, "fields": {"status": "done"}})),
+    )
+    .await;
+    assert_eq!(status, StatusCode::FORBIDDEN);
+    assert_eq!(denied_transition["error"]["code"], "FORBIDDEN");
     let (status, patched) = call_as_actor(
         &app,
         admin,
@@ -194,6 +204,8 @@ async fn postgres_issue_tracker_vertical_slice_and_restarts() {
     .await;
     assert_eq!(status, StatusCode::OK);
     assert_eq!(patched["version"], 2);
+    assert_eq!(patched["fields"]["status"], "done");
+    assert_eq!(patched["fields"]["resolution"], "done");
     assert_eq!(patched["computed"]["display"], "Fix bug [done]");
 
     let (status, page) = call_as_actor(

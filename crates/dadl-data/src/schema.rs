@@ -225,6 +225,7 @@ mod tests {
             },
             entities,
             permissions: None,
+            workflows: BTreeMap::new(),
         }
     }
 

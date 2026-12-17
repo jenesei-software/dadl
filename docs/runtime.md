@@ -84,6 +84,27 @@ enforces role-based policies:
 - Changing permissions changes model content: runtime startup bumps the active model
   revision and applies a schema plan with no entity/field changes.
 
+## Workflow enforcement
+
+When the active model declares a `workflows.<entity>` state machine:
+
+- **Create:** if the workflow enum field is omitted or null, the runtime stores the
+  workflow `initial` state; supplying `initial` explicitly is accepted; supplying any
+  other state returns `422 WORKFLOW_VIOLATION`.
+- **Update:** patches that do not touch the workflow field proceed normally; patching
+  the same state is a no-op; changing to a valid enum state requires a declared
+  `(from, to)` transition from the stored state, otherwise the API returns
+  `409 INVALID_TRANSITION`. Unknown enum strings remain `422 CHECK_VIOLATION`.
+- **Transition roles:** when a transition declares `roles`, the resolved actor role
+  from `permissions` (`X-DADL-Actor`) must match a listed role or `*`, otherwise
+  `403 FORBIDDEN` (missing actor `401 UNAUTHENTICATED`).
+- **Transition actions:** `set` literal assignments are applied atomically to the
+  patch, overriding any supplied values for those target fields; failures roll back
+  without mutation.
+- Workflow validation/version checks happen inside the update transaction after
+  optimistic-concurrency version verification. Changing workflow content bumps the
+  active model revision with no structural schema changes.
+
 ## HTTP endpoints
 
 | Method | Path | Purpose | Success |
@@ -186,8 +207,8 @@ All errors use:
 | `401` | `UNAUTHENTICATED` |
 | `403` | `FORBIDDEN` |
 | `404` | `NOT_FOUND` |
-| `409` | `UNIQUE_VIOLATION`, `FOREIGN_KEY_VIOLATION`, `CONCURRENCY_CONFLICT`, `MIGRATION_REQUIRED` |
-| `422` | `NOT_NULL_VIOLATION`, `CHECK_VIOLATION` |
+| `409` | `UNIQUE_VIOLATION`, `FOREIGN_KEY_VIOLATION`, `CONCURRENCY_CONFLICT`, `MIGRATION_REQUIRED`, `INVALID_TRANSITION` |
+| `422` | `NOT_NULL_VIOLATION`, `CHECK_VIOLATION`, `WORKFLOW_VIOLATION` |
 | `501` | `UNSUPPORTED_CAPABILITY` |
 | `500` | `ADAPTER_FAILURE`, `COMPUTED_EVALUATION_ERROR`, `RUNTIME_ERROR` |
 
@@ -205,9 +226,11 @@ assignee_label:
 ```
 
 They also declare role-based `permissions` (`admin`/`member` policies for `role`,
-`user`, and `issue`). Seed an `admin`/`member` role and a user assigned to a role
-before calling entity endpoints, then send its UUID in `X-DADL-Actor`. Health and model
-reads stay open:
+`user`, and `issue`) and an `issue.status` workflow: new issues start in `open`,
+`open -> in_progress` and `in_progress -> done` are allowed for `admin`/`member`, and
+`open -> done` is admin-only; done transitions set `resolution: done`. Seed an
+`admin`/`member` role and a user assigned to a role before calling entity endpoints,
+then send its UUID in `X-DADL-Actor`. Health and model reads stay open:
 
 ```bash
 curl -s localhost:3000/health
@@ -220,15 +243,18 @@ curl -s -X POST localhost:3000/api/entities/issue \
 
 The integration tests (`crates/dadl-runtime/tests/runtime_api.rs` and
 `postgres_runtime.rs`) seed actor/role records and cover role/user/issue creation,
-computed values, update with version checks, filtered/sorted queries, delete,
-permission 401/403 enforcement with unchanged data, identical restart skipping
-migration, model upgrade bumping revision, and PostgreSQL startup failure rollback.
+computed values, workflow initialization/transitions/actions and refusals, update with
+version checks, filtered/sorted queries, delete, permission 401/403 enforcement with
+unchanged data, identical restart skipping migration, model upgrade bumping revision,
+and PostgreSQL startup failure rollback.
 
 ## Known limitations and follow-ups
 
 - No token/JWT/OIDC authentication, record/field-level filtering, CORS, TLS, rate
-  limiting, workflows, or UI/Studio. Permissions use the trusted `X-DADL-Actor` header
-  in this slice.
+  limiting, or UI/Studio. Permissions use the trusted `X-DADL-Actor` header in this
+  slice.
+- Workflows support static transitions, role restrictions, and literal `set` actions;
+  guard expressions, non-literal actions, and audit/history tables are deferred.
 - Computed filter/sort/materialization/pushdown is not implemented; the API rejects
   computed fields in queries and writes.
 - One mutex-serialized storage connection; no connection pooling or reconnect logic.

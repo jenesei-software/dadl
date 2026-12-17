@@ -47,6 +47,9 @@
             "done"
           ]
         },
+        "resolution": {
+          "type": "string"
+        },
         "display": {
           "type": "string",
           "computed": "concat(title, \" [\", coalesce(status, \"open\"), \"]\")"
@@ -81,6 +84,31 @@
         "update": ["admin", "member"],
         "delete": ["admin"]
       }
+    }
+  },
+  "workflows": {
+    "issue": {
+      "field": "status",
+      "initial": "open",
+      "transitions": [
+        {
+          "from": "open",
+          "to": "in_progress",
+          "roles": ["admin", "member"]
+        },
+        {
+          "from": "in_progress",
+          "to": "done",
+          "roles": ["admin", "member"],
+          "set": {"resolution": "done"}
+        },
+        {
+          "from": "open",
+          "to": "done",
+          "roles": ["admin"],
+          "set": {"resolution": "done"}
+        }
+      ]
     }
   }
 }

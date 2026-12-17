@@ -4,7 +4,8 @@ use dadl_dependencies::{DependencyError, DependencyGraph};
 use dadl_expressions::{ExpressionEngine, TypeEnvironment, ValueType};
 use dadl_model::{
     ApplicationMeta, ApplicationModel, DefaultValue, Diagnostic, EntityModel, EntityPolicyModel,
-    FieldModel, FieldType, PermissionAction, PermissionsModel, sort_diagnostics,
+    FieldModel, FieldType, PermissionAction, PermissionsModel, WorkflowModel,
+    WorkflowTransitionModel, sort_diagnostics,
 };
 use dadl_parser::{DocumentFormat, RawValue, StringStyle, parse_document};
 use std::collections::{BTreeMap, BTreeSet};
@@ -1023,6 +1024,465 @@ impl Analyzer {
         }
     }
 
+    fn required_workflow_string(
+        &mut self,
+        value: Option<&RawValue>,
+        path: &str,
+        property: &str,
+    ) -> Option<String> {
+        match value {
+            None => {
+                self.error(
+                    "DADL_INVALID_WORKFLOW",
+                    path,
+                    format!("missing required property `{property}`"),
+                );
+                None
+            }
+            Some(RawValue::String { value, .. }) if !value.trim().is_empty() => Some(value.clone()),
+            Some(RawValue::String { .. }) => {
+                self.error(
+                    "DADL_INVALID_WORKFLOW",
+                    path,
+                    format!("`{property}` must not be empty"),
+                );
+                None
+            }
+            Some(_) => {
+                self.error(
+                    "DADL_INVALID_WORKFLOW",
+                    path,
+                    format!("`{property}` must be a string"),
+                );
+                None
+            }
+        }
+    }
+
+    fn validate_workflows(
+        &mut self,
+        value: Option<&RawValue>,
+        entities: &BTreeMap<String, EntityModel>,
+        has_permissions: bool,
+    ) -> BTreeMap<String, WorkflowModel> {
+        let Some(value) = value else {
+            return BTreeMap::new();
+        };
+        let root_path = "workflows";
+        let Some(entries) = value.as_mapping() else {
+            self.error(
+                "DADL_INVALID_WORKFLOW",
+                root_path,
+                "`workflows` must be a mapping",
+            );
+            return BTreeMap::new();
+        };
+        let mut workflows = BTreeMap::new();
+        for (entity_name, workflow_value) in entries {
+            let workflow_path = child_path(root_path, entity_name);
+            let entity = entities.get(entity_name);
+            if entity.is_none() {
+                self.error(
+                    "DADL_INVALID_WORKFLOW",
+                    &workflow_path,
+                    format!("workflow references unknown entity `{entity_name}`"),
+                );
+            }
+            let Some(workflow_entries) = workflow_value.as_mapping() else {
+                self.error(
+                    "DADL_INVALID_WORKFLOW",
+                    &workflow_path,
+                    "workflow must be a mapping",
+                );
+                continue;
+            };
+            for (key, _) in workflow_entries {
+                if !matches!(key.as_str(), "field" | "initial" | "transitions") {
+                    self.error(
+                        "DADL_INVALID_WORKFLOW",
+                        child_path(&workflow_path, key),
+                        format!("unknown workflow property `{key}`"),
+                    );
+                }
+            }
+
+            let field_path = child_path(&workflow_path, "field");
+            let field_name =
+                self.required_workflow_string(workflow_value.get("field"), &field_path, "field");
+            let mut enum_values: Option<Vec<String>> = None;
+            if let (Some(name), Some(entity)) = (&field_name, entity) {
+                match entity.fields.get(name) {
+                    Some(field_model) if field_model.is_computed() => self.error(
+                        "DADL_INVALID_WORKFLOW",
+                        &field_path,
+                        format!("workflow field `{entity_name}.{name}` must not be computed"),
+                    ),
+                    Some(field_model) if field_model.field_type != FieldType::Enum => self.error(
+                        "DADL_INVALID_WORKFLOW",
+                        &field_path,
+                        format!("workflow field `{entity_name}.{name}` must be an enum field"),
+                    ),
+                    Some(field_model) => {
+                        enum_values = Some(field_model.values.clone().unwrap_or_default());
+                    }
+                    None => self.error(
+                        "DADL_INVALID_WORKFLOW",
+                        &field_path,
+                        format!("workflow field `{entity_name}.{name}` is not declared"),
+                    ),
+                }
+            }
+
+            let initial_path = child_path(&workflow_path, "initial");
+            let initial = self.required_workflow_string(
+                workflow_value.get("initial"),
+                &initial_path,
+                "initial",
+            );
+            if let (Some(initial), Some(values)) = (&initial, &enum_values) {
+                if !values.contains(initial) {
+                    self.error(
+                        "DADL_INVALID_WORKFLOW",
+                        &initial_path,
+                        format!("initial state `{initial}` is not one of the enum values"),
+                    );
+                }
+                if let (Some(field_name), Some(entity)) = (&field_name, entity)
+                    && let Some(field_model) = entity.fields.get(field_name)
+                    && let Some(DefaultValue::String(default)) = &field_model.default
+                    && default != initial
+                {
+                    self.error(
+                        "DADL_INVALID_WORKFLOW",
+                        &initial_path,
+                        format!("initial state `{initial}` must match field default `{default}`"),
+                    );
+                }
+            }
+
+            let transitions_path = child_path(&workflow_path, "transitions");
+            let mut transitions = Vec::new();
+            let mut seen_pairs = BTreeSet::new();
+            match workflow_value.get("transitions") {
+                None => self.error(
+                    "DADL_INVALID_WORKFLOW",
+                    &transitions_path,
+                    "missing required property `transitions`",
+                ),
+                Some(raw_transitions) => match raw_transitions.as_sequence() {
+                    None => self.error(
+                        "DADL_INVALID_WORKFLOW",
+                        &transitions_path,
+                        "`transitions` must be a sequence",
+                    ),
+                    Some(items) => {
+                        if items.is_empty() {
+                            self.error(
+                                "DADL_INVALID_WORKFLOW",
+                                &transitions_path,
+                                "workflow transitions must not be empty",
+                            );
+                        }
+                        for (index, item) in items.iter().enumerate() {
+                            let transition_path = index_path(&transitions_path, index);
+                            let Some(transition_entries) = item.as_mapping() else {
+                                self.error(
+                                    "DADL_INVALID_WORKFLOW",
+                                    &transition_path,
+                                    "workflow transition must be a mapping",
+                                );
+                                continue;
+                            };
+                            for (key, _) in transition_entries {
+                                if !matches!(key.as_str(), "from" | "to" | "roles" | "set") {
+                                    self.error(
+                                        "DADL_INVALID_WORKFLOW",
+                                        child_path(&transition_path, key),
+                                        format!("unknown transition property `{key}`"),
+                                    );
+                                }
+                            }
+                            let from_path = child_path(&transition_path, "from");
+                            let to_path = child_path(&transition_path, "to");
+                            let from =
+                                self.required_workflow_string(item.get("from"), &from_path, "from");
+                            let to = self.required_workflow_string(item.get("to"), &to_path, "to");
+                            if let (Some(from), Some(to)) = (&from, &to) {
+                                if from == to {
+                                    self.error(
+                                        "DADL_INVALID_WORKFLOW",
+                                        &transition_path,
+                                        "transition `from` and `to` states must differ",
+                                    );
+                                }
+                                if let Some(values) = &enum_values {
+                                    if !values.contains(from) {
+                                        self.error(
+                                            "DADL_INVALID_WORKFLOW",
+                                            &from_path,
+                                            format!(
+                                                "transition state `{from}` is not one of the enum values"
+                                            ),
+                                        );
+                                    }
+                                    if !values.contains(to) {
+                                        self.error(
+                                            "DADL_INVALID_WORKFLOW",
+                                            &to_path,
+                                            format!(
+                                                "transition state `{to}` is not one of the enum values"
+                                            ),
+                                        );
+                                    }
+                                }
+                                if !seen_pairs.insert((from.clone(), to.clone())) {
+                                    self.error(
+                                        "DADL_INVALID_WORKFLOW",
+                                        &transition_path,
+                                        format!("duplicate workflow transition `{from}` -> `{to}`"),
+                                    );
+                                }
+                            }
+
+                            let roles_path = child_path(&transition_path, "roles");
+                            let mut roles = None;
+                            if let Some(raw_roles) = item.get("roles") {
+                                if !has_permissions {
+                                    self.error(
+                                        "DADL_INVALID_WORKFLOW",
+                                        &roles_path,
+                                        "workflow transition roles require a `permissions` section",
+                                    );
+                                }
+                                match raw_roles.as_sequence() {
+                                    None => self.error(
+                                        "DADL_INVALID_WORKFLOW",
+                                        &roles_path,
+                                        "`roles` must be a role-name sequence",
+                                    ),
+                                    Some(role_items) => {
+                                        if role_items.is_empty() {
+                                            self.error(
+                                                "DADL_INVALID_WORKFLOW",
+                                                &roles_path,
+                                                "transition role list must not be empty",
+                                            );
+                                        }
+                                        let mut parsed_roles = Vec::new();
+                                        let mut seen_roles = BTreeSet::new();
+                                        let mut duplicate = false;
+                                        for (role_index, role_item) in role_items.iter().enumerate()
+                                        {
+                                            let role_path = index_path(&roles_path, role_index);
+                                            match role_item {
+                                                RawValue::String { value, .. }
+                                                    if !value.trim().is_empty() =>
+                                                {
+                                                    if !seen_roles.insert(value.clone()) {
+                                                        duplicate = true;
+                                                    }
+                                                    parsed_roles.push(value.clone());
+                                                }
+                                                RawValue::String { .. } => self.error(
+                                                    "DADL_INVALID_WORKFLOW",
+                                                    &role_path,
+                                                    "transition role must not be empty",
+                                                ),
+                                                _ => self.error(
+                                                    "DADL_INVALID_WORKFLOW",
+                                                    &role_path,
+                                                    "transition role must be a string",
+                                                ),
+                                            }
+                                        }
+                                        if duplicate {
+                                            self.error(
+                                                "DADL_INVALID_WORKFLOW",
+                                                &roles_path,
+                                                "transition roles must be unique",
+                                            );
+                                        }
+                                        roles = Some(parsed_roles);
+                                    }
+                                }
+                            }
+
+                            let set_path = child_path(&transition_path, "set");
+                            let mut set = BTreeMap::new();
+                            if let Some(raw_set) = item.get("set") {
+                                match raw_set.as_mapping() {
+                                    None => self.error(
+                                        "DADL_INVALID_WORKFLOW",
+                                        &set_path,
+                                        "`set` must be a mapping of field names to literal values",
+                                    ),
+                                    Some(set_entries) => {
+                                        for (target_field, literal) in set_entries {
+                                            let target_path = child_path(&set_path, target_field);
+                                            let Some(entity) = entity else {
+                                                continue;
+                                            };
+                                            let Some(field_model) = entity.fields.get(target_field)
+                                            else {
+                                                self.error(
+                                                    "DADL_INVALID_WORKFLOW",
+                                                    &target_path,
+                                                    format!(
+                                                        "workflow set target `{entity_name}.{target_field}` is not declared"
+                                                    ),
+                                                );
+                                                continue;
+                                            };
+                                            if field_model.is_computed() {
+                                                self.error(
+                                                    "DADL_INVALID_WORKFLOW",
+                                                    &target_path,
+                                                    format!(
+                                                        "workflow set target `{entity_name}.{target_field}` must not be computed"
+                                                    ),
+                                                );
+                                                continue;
+                                            }
+                                            if field_name.as_deref() == Some(target_field) {
+                                                self.error(
+                                                    "DADL_INVALID_WORKFLOW",
+                                                    &target_path,
+                                                    "workflow set must not assign the workflow field",
+                                                );
+                                                continue;
+                                            }
+                                            if field_model.field_type == FieldType::Reference {
+                                                self.error(
+                                                    "DADL_INVALID_WORKFLOW",
+                                                    &target_path,
+                                                    "workflow set cannot assign reference fields",
+                                                );
+                                                continue;
+                                            }
+                                            if let Some(parsed) = self.validate_workflow_literal(
+                                                literal,
+                                                field_model.field_type,
+                                                field_model.values.as_deref().unwrap_or(&[]),
+                                                &target_path,
+                                            ) {
+                                                set.insert(target_field.clone(), parsed);
+                                            }
+                                        }
+                                    }
+                                }
+                            }
+
+                            transitions.push(WorkflowTransitionModel {
+                                from: from.unwrap_or_default(),
+                                to: to.unwrap_or_default(),
+                                roles,
+                                set,
+                            });
+                        }
+                    }
+                },
+            }
+
+            workflows.insert(
+                entity_name.clone(),
+                WorkflowModel {
+                    field: field_name.unwrap_or_default(),
+                    initial: initial.unwrap_or_default(),
+                    transitions,
+                },
+            );
+        }
+        workflows
+    }
+
+    fn validate_workflow_literal(
+        &mut self,
+        value: &RawValue,
+        field_type: FieldType,
+        enum_values: &[String],
+        path: &str,
+    ) -> Option<DefaultValue> {
+        let invalid = |analyzer: &mut Self, message: String| {
+            analyzer.error("DADL_INVALID_WORKFLOW", path, message);
+            None
+        };
+        match field_type {
+            FieldType::String | FieldType::Email | FieldType::Text => match value {
+                RawValue::String { value, .. } => Some(DefaultValue::String(value.clone())),
+                _ => invalid(self, "set value must be a string".to_string()),
+            },
+            FieldType::Integer => match value {
+                RawValue::Integer(value) => Some(DefaultValue::Integer(*value)),
+                _ => invalid(self, "set value must be an integer".to_string()),
+            },
+            FieldType::Decimal => match value {
+                RawValue::Decimal(value) => Some(DefaultValue::Decimal(value.clone())),
+                RawValue::Integer(value) => Some(DefaultValue::Decimal(value.to_string())),
+                _ => invalid(self, "set value must be a decimal number".to_string()),
+            },
+            FieldType::Boolean => match value {
+                RawValue::Bool(value) => Some(DefaultValue::Boolean(*value)),
+                _ => invalid(self, "set value must be a boolean".to_string()),
+            },
+            FieldType::Date => match value {
+                RawValue::String {
+                    style: StringStyle::Plain,
+                    ..
+                } => invalid(
+                    self,
+                    "set value must be a quoted ISO-8601 date string (YYYY-MM-DD)".to_string(),
+                ),
+                RawValue::String { value, .. } if is_valid_date(value) => {
+                    Some(DefaultValue::Date(value.clone()))
+                }
+                RawValue::String { .. } => {
+                    invalid(self, "set value must be a valid ISO-8601 date".to_string())
+                }
+                _ => invalid(
+                    self,
+                    "set value must be a quoted ISO-8601 date string (YYYY-MM-DD)".to_string(),
+                ),
+            },
+            FieldType::Datetime => match value {
+                RawValue::String {
+                    style: StringStyle::Plain,
+                    ..
+                } => invalid(
+                    self,
+                    "set value must be a quoted RFC 3339 timestamp".to_string(),
+                ),
+                RawValue::String { value, .. } if is_valid_rfc3339(value) => {
+                    Some(DefaultValue::DateTime(value.clone()))
+                }
+                RawValue::String { .. } => invalid(
+                    self,
+                    "set value must be a valid RFC 3339 timestamp".to_string(),
+                ),
+                _ => invalid(
+                    self,
+                    "set value must be a quoted RFC 3339 timestamp".to_string(),
+                ),
+            },
+            FieldType::Enum => match value {
+                RawValue::String { value, .. } if enum_values.contains(value) => {
+                    Some(DefaultValue::String(value.clone()))
+                }
+                RawValue::String { value, .. } => invalid(
+                    self,
+                    format!("set value `{value}` is not one of the enum values"),
+                ),
+                _ => invalid(
+                    self,
+                    "set value must be one of the enum string values".to_string(),
+                ),
+            },
+            FieldType::Reference => invalid(
+                self,
+                "workflow set cannot assign reference fields".to_string(),
+            ),
+        }
+    }
+
     fn validate_computed_fields(&mut self, model: &ApplicationModel) {
         for (entity_name, entity) in &model.entities {
             let has_computed = entity.fields.values().any(|field| field.computed.is_some());
@@ -1260,7 +1720,7 @@ fn analyze_root(root: &RawValue) -> (Option<ApplicationModel>, Vec<Diagnostic>) 
     for (key, _) in entries {
         if !matches!(
             key.as_str(),
-            "version" | "application" | "entities" | "permissions"
+            "version" | "application" | "entities" | "permissions" | "workflows"
         ) {
             analyzer.error(
                 "DADL_UNKNOWN_PROPERTY",
@@ -1301,12 +1761,15 @@ fn analyze_root(root: &RawValue) -> (Option<ApplicationModel>, Vec<Diagnostic>) 
     }
     let entities = analyzer.validate_entities(root.get("entities"), &declared_entities);
     let permissions = analyzer.validate_permissions(root.get("permissions"), &entities);
+    let workflows =
+        analyzer.validate_workflows(root.get("workflows"), &entities, permissions.is_some());
 
     let model = ApplicationModel {
         version,
         application,
         entities,
         permissions,
+        workflows,
     };
     analyzer.validate_computed_fields(&model);
     (Some(model), analyzer.diagnostics)
@@ -2294,5 +2757,273 @@ permissions:
             "DADL_INVALID_PERMISSIONS",
             "permissions.policies.issue.publish"
         ));
+    }
+
+    #[test]
+    fn validates_and_normalizes_workflows() {
+        let source = r#"
+version: 1
+application:
+  id: workflow-demo
+  name: Workflow Demo
+entities:
+  role:
+    fields:
+      name:
+        type: string
+        required: true
+  user:
+    fields:
+      role:
+        type: reference
+        target: role
+  issue:
+    fields:
+      title:
+        type: string
+        required: true
+      resolution:
+        type: string
+      status:
+        type: enum
+        values: [open, in_progress, done]
+permissions:
+  user_entity: user
+  role_field: role
+  role_name_field: name
+  policies:
+    issue:
+      read: [admin]
+      update: [admin, member]
+workflows:
+  issue:
+    field: status
+    initial: open
+    transitions:
+      - from: open
+        to: in_progress
+        roles: [admin, member]
+      - from: in_progress
+        to: done
+        roles: [admin, member]
+        set:
+          resolution: done
+      - from: open
+        to: done
+        roles: [admin]
+"#;
+        let result = check_document(source, DocumentFormat::Yaml);
+        assert!(result.valid, "{:?}", result.diagnostics);
+        let model = result.model.unwrap();
+        let workflow = &model.workflows["issue"];
+        assert_eq!(workflow.field, "status");
+        assert_eq!(workflow.initial, "open");
+        assert_eq!(workflow.transitions.len(), 3);
+        assert_eq!(workflow.transitions[0].from, "open");
+        assert_eq!(workflow.transitions[0].to, "in_progress");
+        assert_eq!(
+            workflow.transitions[0].roles,
+            Some(vec!["admin".to_string(), "member".to_string()])
+        );
+        assert_eq!(
+            workflow.transitions[1].set.get("resolution"),
+            Some(&DefaultValue::String("done".to_string()))
+        );
+        let json: serde_json::Value =
+            serde_json::from_str(&model.to_canonical_json()).expect("canonical model JSON");
+        assert_eq!(json["workflows"]["issue"]["initial"], "open");
+    }
+
+    #[test]
+    fn rejects_invalid_workflow_states() {
+        let source = r#"
+version: 1
+application:
+  id: workflow-invalid
+  name: Workflow Invalid
+entities:
+  issue:
+    fields:
+      title:
+        type: string
+      status:
+        type: enum
+        values: [open, done]
+        default: done
+  other:
+    fields:
+      status:
+        type: enum
+        values: [open, done]
+      computed_status:
+        type: string
+        computed: "status"
+workflows:
+  ghost:
+    field: status
+    initial: open
+    transitions:
+      - from: open
+        to: done
+  issue:
+    unknown_key: true
+    field: status
+    initial: missing
+    transitions:
+      - from: open
+        to: open
+      - from: open
+        to: done
+      - from: open
+        to: done
+      - from: open
+        to: nope
+  other:
+    field: computed_status
+    initial: open
+    transitions:
+      - from: open
+        to: done
+"#;
+        let diagnostics = diagnostics(source);
+        assert!(has(
+            &diagnostics,
+            "DADL_INVALID_WORKFLOW",
+            "workflows.ghost"
+        ));
+        assert!(has(
+            &diagnostics,
+            "DADL_INVALID_WORKFLOW",
+            "workflows.issue.unknown_key"
+        ));
+        assert!(has(
+            &diagnostics,
+            "DADL_INVALID_WORKFLOW",
+            "workflows.issue.initial"
+        ));
+        assert!(has(
+            &diagnostics,
+            "DADL_INVALID_WORKFLOW",
+            "workflows.issue.transitions.0"
+        ));
+        assert!(has(
+            &diagnostics,
+            "DADL_INVALID_WORKFLOW",
+            "workflows.issue.transitions.2"
+        ));
+        assert!(has(
+            &diagnostics,
+            "DADL_INVALID_WORKFLOW",
+            "workflows.issue.transitions.3.to"
+        ));
+        assert!(has(
+            &diagnostics,
+            "DADL_INVALID_WORKFLOW",
+            "workflows.other.field"
+        ));
+    }
+
+    #[test]
+    fn rejects_invalid_workflow_roles_and_set_actions() {
+        let no_permissions = r#"
+version: 1
+application:
+  id: workflow-roles
+  name: Workflow Roles
+entities:
+  issue:
+    fields:
+      status:
+        type: enum
+        values: [open, done]
+workflows:
+  issue:
+    field: status
+    initial: open
+    transitions:
+      - from: open
+        to: done
+        roles: [admin]
+"#;
+        let role_diagnostics = diagnostics(no_permissions);
+        assert!(has(
+            &role_diagnostics,
+            "DADL_INVALID_WORKFLOW",
+            "workflows.issue.transitions.0.roles"
+        ));
+
+        let bad_set = r#"
+version: 1
+application:
+  id: workflow-set
+  name: Workflow Set
+entities:
+  role:
+    fields:
+      name:
+        type: string
+  user:
+    fields:
+      role:
+        type: reference
+        target: role
+  issue:
+    fields:
+      status:
+        type: enum
+        values: [open, done]
+      resolution:
+        type: string
+      closed:
+        type: boolean
+      computed_note:
+        type: string
+        computed: "resolution"
+      owner:
+        type: reference
+        target: user
+permissions:
+  user_entity: user
+  role_field: role
+  role_name_field: name
+  policies:
+    issue:
+      update: [admin]
+workflows:
+  issue:
+    field: status
+    initial: open
+    transitions:
+      - from: open
+        to: done
+        roles: []
+        set:
+          status: done
+          missing: x
+          computed_note: x
+          owner: x
+          closed: "yes"
+          resolution: 42
+"#;
+        let set_diagnostics = diagnostics(bad_set);
+        assert!(has(
+            &set_diagnostics,
+            "DADL_INVALID_WORKFLOW",
+            "workflows.issue.transitions.0.roles"
+        ));
+        for field in [
+            "status",
+            "missing",
+            "computed_note",
+            "owner",
+            "closed",
+            "resolution",
+        ] {
+            let path = format!("workflows.issue.transitions.0.set.{field}");
+            assert!(
+                has(&set_diagnostics, "DADL_INVALID_WORKFLOW", &path),
+                "missing diagnostic at {path}: {set_diagnostics:?}"
+            );
+        }
     }
 }

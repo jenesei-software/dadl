@@ -6,7 +6,8 @@ restricted YAML/JSON input profile.
 
 ## Document root
 
-A document is a mapping with exactly these root keys:
+A document is a mapping with these required root keys and optional `permissions` and
+`workflows` sections:
 
 ```yaml
 version: 1
@@ -17,15 +18,19 @@ application:
 
 entities:
   # non-empty mapping of entity names to entity definitions
+
+# optional:
+# permissions: { ... }
+# workflows: { ... }
 ```
 
 - `version` is required and MUST be the integer `1`.
 - `application` is required and has only `id` and `name`.
 - `entities` is required, non-empty, and each entity has `fields` and optional `id`.
 - Unknown keys at the root, in `application`, in an entity, or in a field are rejected.
-- Out-of-scope concepts such as workflows and storage settings are not part of the MVP
-  language and are rejected as unknown properties. Optional `permissions` is supported
-  as described below.
+- Out-of-scope concepts such as storage settings, UI/Studio definitions, and other
+  future platform layers are rejected as unknown properties. Optional `permissions`
+  and `workflows` are supported as described below.
 
 ## Entity and field names
 
@@ -183,6 +188,47 @@ Rules:
   keep the open behavior.
 - Normalized canonical JSON includes `permissions` only when declared.
 
+## Workflows
+
+A document MAY declare an optional root `workflows` mapping keyed by entity name:
+
+```yaml
+workflows:
+  issue:
+    field: status
+    initial: open
+    transitions:
+      - from: open
+        to: in_progress
+        roles:
+          - admin
+          - member
+      - from: in_progress
+        to: done
+        roles:
+          - admin
+          - member
+        set:
+          resolution: done
+```
+
+Rules:
+
+- Each workflow requires `field`, `initial`, and non-empty `transitions`; unknown
+  properties are rejected.
+- `field` MUST name a non-computed `enum` field on that entity.
+- `initial` MUST be one of the field `values`; when the field declares a `default`,
+  the default MUST equal `initial`.
+- Each transition requires `from` and `to` declared enum values with `from != to`;
+  duplicate `(from, to)` pairs are rejected.
+- `roles` is optional; when present it MUST be a non-empty unique role-name list and
+  the model MUST declare `permissions` for actor resolution (`*` allowed).
+- `set` is optional; it maps declared non-computed non-reference fields (other than the
+  workflow field) to literal values matching the target field type and enum values.
+- Workflow violations produce path-scoped `DADL_INVALID_WORKFLOW` diagnostics.
+- Normalized canonical JSON preserves transition order, optional roles, and typed set
+  values; workflows are omitted when not declared.
+
 ## Restricted YAML and JSON profile
 
 YAML input uses YAML 1.2 with the following restrictions:
@@ -217,7 +263,9 @@ The CLI normalizes a valid document into a typed model:
 - computed fields include their `computed` expression string in canonical JSON; stored
   fields omit `computed`;
 - optional `permissions` is serialized with `user_entity`, `role_field`,
-  `role_name_field`, and normalized `policies` action role lists.
+  `role_name_field`, and normalized `policies` action role lists;
+- optional `workflows` is serialized by entity with `field`, `initial`, ordered
+  `transitions`, optional `roles`, and typed `set` assignments.
 
 Example:
 

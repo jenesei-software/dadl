@@ -37,6 +37,7 @@ fn order_model(version: u32, subtotal_computed: bool) -> ApplicationModel {
             },
         )]),
         permissions: None,
+        workflows: BTreeMap::new(),
     }
 }
 

@@ -11,10 +11,10 @@ restricted YAML/JSON input profile.
 ### Requirement: Document root and versioning
 
 The document MUST be a mapping with required `version`, `application`, and `entities`
-keys and MAY include an optional `permissions` mapping. `version` MUST be the integer
-`1`. `application` MUST be a mapping with required non-empty `id` and `name` strings;
-`id` MUST match `^[a-z][a-z0-9-]*$`. Unknown keys at the root or inside `application`
-MUST be rejected with a path-scoped diagnostic.
+keys and MAY include optional `permissions` and `workflows` mappings. `version` MUST
+be the integer `1`. `application` MUST be a mapping with required non-empty `id` and
+`name` strings; `id` MUST match `^[a-z][a-z0-9-]*$`. Unknown keys at the root or inside
+`application` MUST be rejected with a path-scoped diagnostic.
 
 #### Scenario: Valid minimal document
 

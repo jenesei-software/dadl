@@ -401,9 +401,12 @@ Planned/remaining follow-ups:
 5. **`add-permissions`** — role-based entity/action policies implemented in the model,
    analyzer, and runtime HTTP endpoints (`docs/language.md`, `docs/runtime.md`);
    record/field-level filtering and token/session authentication remain follow-ups.
-6. **Runtime API / Issue Tracker vertical slice** — implemented in `crates/dadl-runtime`
-   with PostgreSQL and in-memory integration tests and `docs/runtime.md`; auth, CORS,
-   TLS, pooling/reconnect, workflows, and UI/Studio remain follow-ups.
+6. **Runtime API / Issue Tracker vertical slice / Stage 7** — implemented in
+   `crates/dadl-runtime`: bootstrap, computed evaluation, CRUD/query, role-based
+   permissions, and state-machine workflows with transition roles/actions
+   (`docs/runtime.md`), covered by PostgreSQL and in-memory tests. Token auth,
+   record-level filtering, transition guard expressions, workflow audit, CORS/TLS,
+   pooling/reconnect, and UI/Studio remain follow-ups.
 
 ## 10. Adapter conformance checklist
 

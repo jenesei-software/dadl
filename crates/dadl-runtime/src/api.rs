@@ -1,8 +1,9 @@
-use crate::access::authorize;
+use crate::access::{Actor, authorize};
 use crate::computed::evaluate_record;
 use crate::error::ApiError;
 use crate::json::{parse_fields, parse_query_body, record_to_json};
 use crate::runtime::Runtime;
+use crate::workflow::{apply_create_workflow, apply_update_workflow};
 use axum::Json;
 use axum::Router;
 use axum::body::Bytes;
@@ -10,7 +11,7 @@ use axum::extract::{Path, Query as AxumQuery, State};
 use axum::http::{HeaderMap, StatusCode};
 use axum::response::{IntoResponse, Response};
 use axum::routing::{get, post};
-use dadl_data::{NewRecord, PageRequest, Query, Record, RecordPatch, StoragePort};
+use dadl_data::{DataError, NewRecord, PageRequest, Query, Record, RecordPatch, StoragePort};
 use dadl_model::{ApplicationModel, EntityModel, PermissionAction};
 use serde_json::{Value, json};
 use std::collections::HashMap;
@@ -122,16 +123,41 @@ async fn insert_transaction(
 
 async fn update_transaction(
     storage: &mut dyn StoragePort,
+    model: &ApplicationModel,
+    actor: Option<&Actor>,
     entity: &str,
     id: Uuid,
     version: i64,
-    patch: RecordPatch,
+    mut patch: RecordPatch,
 ) -> Result<Record, ApiError> {
     storage
         .begin_transaction()
         .await
         .map_err(ApiError::from_data_error)?;
-    match storage.update(entity, id, version, patch).await {
+    let result = async {
+        let current = storage
+            .get(entity, id)
+            .await
+            .map_err(ApiError::from_data_error)?
+            .ok_or_else(|| {
+                ApiError::not_found(format!("record `{entity}` `{id}` was not found"))
+            })?;
+        if current.version != version {
+            return Err(ApiError::from_data_error(DataError::ConcurrencyConflict {
+                entity: entity.to_string(),
+                id,
+                expected_version: version,
+                actual_version: Some(current.version),
+            }));
+        }
+        apply_update_workflow(model, entity, &current, &mut patch, actor)?;
+        storage
+            .update(entity, id, version, patch)
+            .await
+            .map_err(ApiError::from_data_error)
+    }
+    .await;
+    match result {
         Ok(record) => {
             storage
                 .commit_transaction()
@@ -141,7 +167,7 @@ async fn update_transaction(
         }
         Err(error) => {
             let _ = storage.rollback_transaction().await;
-            Err(ApiError::from_data_error(error))
+            Err(error)
         }
     }
 }
@@ -191,7 +217,8 @@ async fn create_entity(
     let fields_value = body
         .get("fields")
         .ok_or_else(|| ApiError::bad_request("INVALID_BODY", "`fields` is required"))?;
-    let fields = parse_fields(&entity_model, fields_value)?;
+    let mut fields = parse_fields(&entity_model, fields_value)?;
+    apply_create_workflow(runtime.model(), &entity, &mut fields)?;
     let extra = body.get("extra").cloned().unwrap_or_else(|| json!({}));
     let new_record = NewRecord::new(fields).with_extra(extra);
     let record = insert_transaction(&mut **guard, &entity, new_record).await?;
@@ -251,7 +278,7 @@ async fn update_entity(
     let entity_model = entity_model(&runtime, &entity)?;
     let id = parse_id(&id)?;
     let mut guard = runtime.inner.storage.lock().await;
-    let _ = authorize(
+    let actor = authorize(
         &runtime,
         &mut **guard,
         &headers,
@@ -278,7 +305,16 @@ async fn update_entity(
     if let Some(extra) = object.get("extra") {
         patch = patch.with_extra(extra.clone());
     }
-    let record = update_transaction(&mut **guard, &entity, id, version, patch).await?;
+    let record = update_transaction(
+        &mut **guard,
+        runtime.model(),
+        actor.as_ref(),
+        &entity,
+        id,
+        version,
+        patch,
+    )
+    .await?;
     let evaluated = evaluate_record(
         &mut **guard,
         runtime.model(),

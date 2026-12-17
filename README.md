@@ -7,7 +7,7 @@ The repository currently implements the language toolchain (parsing restricted
 YAML/JSON, a typed normalized Application Model, static semantic validation, computed
 fields, and the `dadl check` CLI), the Data Engine with in-memory and PostgreSQL
 adapters, and the HTTP Runtime API (`dadl-runtime`) with declarative role-based
-permissions over an Issue Tracker vertical slice.
+permissions and state-machine workflows over an Issue Tracker vertical slice.
 
 ## How DADL works
 
@@ -65,7 +65,7 @@ flowchart TD
     subgraph API["HTTP API - <code>axum</code>"]
         direction TB
         AUTH["Role-based permissions<br/><code>X-DADL-Actor</code> policy checks"]
-        ENDPOINTS["<code>/health</code> - <code>/api/model</code><br/>CRUD - list - typed query"]
+        ENDPOINTS["<code>/health</code> - <code>/api/model</code><br/>CRUD - list - typed query<br/>workflow transitions + actions"]
         EVAL["Evaluate computed fields on reads<br/>chains + nested references"]
         ERR["Typed JSON errors<br/>stable status mapping"]
         AUTH --> ENDPOINTS

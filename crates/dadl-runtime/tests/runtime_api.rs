@@ -231,7 +231,7 @@ async fn issue_tracker_crud_computed_query_lifecycle() {
     .await;
     assert_eq!(status, StatusCode::CREATED);
     assert_eq!(issue["version"], 1);
-    assert_eq!(issue["fields"]["status"], Value::Null);
+    assert_eq!(issue["fields"]["status"], "open");
     assert_eq!(issue["computed"]["display"], "Fix bug [open]");
     assert_eq!(issue["computed"]["assignee_label"], "Alice");
     let issue_id = issue["id"].as_str().expect("issue id").to_string();
@@ -242,14 +242,30 @@ async fn issue_tracker_crud_computed_query_lifecycle() {
         Method::POST,
         "/api/entities/issue",
         Some(json!({
-            "fields": {"title": "Lonely", "status": "done"},
+            "fields": {"title": "Lonely"},
         })),
     )
     .await;
     assert_eq!(status, StatusCode::CREATED);
-    assert_eq!(lonely["computed"]["display"], "Lonely [done]");
+    assert_eq!(lonely["fields"]["status"], "open");
+    assert_eq!(lonely["computed"]["display"], "Lonely [open]");
     assert_eq!(lonely["computed"]["assignee_label"], "Unassigned");
     let lonely_id = lonely["id"].as_str().expect("lonely id").to_string();
+    let lonely_uri = format!("/api/entities/issue/{lonely_id}");
+    let (status, lonely_done) = call_as_actor(
+        &app,
+        admin,
+        Method::PATCH,
+        &lonely_uri,
+        Some(json!({"version": 1, "fields": {"status": "done"}})),
+    )
+    .await;
+    assert_eq!(status, StatusCode::OK);
+    assert_eq!(lonely_done["version"], 2);
+    assert_eq!(lonely_done["fields"]["status"], "done");
+    assert_eq!(lonely_done["fields"]["resolution"], "done");
+    assert_eq!(lonely_done["computed"]["display"], "Lonely [done]");
+    assert_eq!(lonely_done["computed"]["assignee_label"], "Unassigned");
 
     let read_uri = format!("/api/entities/issue/{issue_id}");
     let (status, read) = call_as_actor(&app, admin, Method::GET, &read_uri, None).await;
@@ -296,6 +312,17 @@ async fn issue_tracker_crud_computed_query_lifecycle() {
     .await;
     assert_eq!(status, StatusCode::UNPROCESSABLE_ENTITY);
     assert_eq!(invalid_enum["error"]["code"], "CHECK_VIOLATION");
+
+    let (status, invalid_transition) = call_as_actor(
+        &app,
+        admin,
+        Method::PATCH,
+        &read_uri,
+        Some(json!({"version": 2, "fields": {"status": "open"}})),
+    )
+    .await;
+    assert_eq!(status, StatusCode::CONFLICT);
+    assert_eq!(invalid_transition["error"]["code"], "INVALID_TRANSITION");
 
     let (status, computed_write) = call_as_actor(
         &app,
@@ -416,7 +443,7 @@ async fn issue_tracker_crud_computed_query_lifecycle() {
         &app,
         admin,
         Method::DELETE,
-        &format!("{delete_uri}?version=1"),
+        &format!("{delete_uri}?version=2"),
         None,
     )
     .await;
@@ -718,6 +745,211 @@ entities:
     let (status, listed) = call(&app, Method::GET, "/api/entities/note", None).await;
     assert_eq!(status, StatusCode::OK);
     assert_eq!(listed["total"], 1);
+}
+
+#[tokio::test]
+async fn workflow_enforcement_and_role_rules() {
+    let seeded = seeded_issue_tracker().await;
+    let app = seeded.runtime.router();
+    let admin = seeded.admin_id.as_str();
+    let member = seeded.member_id.as_str();
+
+    let (status, rejected_create) = call_as_actor(
+        &app,
+        member,
+        Method::POST,
+        "/api/entities/issue",
+        Some(json!({"fields": {"title": "Bad", "status": "done"}})),
+    )
+    .await;
+    assert_eq!(status, StatusCode::UNPROCESSABLE_ENTITY);
+    assert_eq!(rejected_create["error"]["code"], "WORKFLOW_VIOLATION");
+
+    let (status, issue) = call_as_actor(
+        &app,
+        member,
+        Method::POST,
+        "/api/entities/issue",
+        Some(json!({"fields": {"title": "Flow"}})),
+    )
+    .await;
+    assert_eq!(status, StatusCode::CREATED);
+    assert_eq!(issue["fields"]["status"], "open");
+    assert_eq!(issue["fields"]["resolution"], Value::Null);
+    let issue_id = issue["id"].as_str().unwrap().to_string();
+    let issue_uri = format!("/api/entities/issue/{issue_id}");
+
+    let (status, denied_transition) = call_as_actor(
+        &app,
+        member,
+        Method::PATCH,
+        &issue_uri,
+        Some(json!({"version": 1, "fields": {"status": "done"}})),
+    )
+    .await;
+    assert_eq!(status, StatusCode::FORBIDDEN);
+    assert_eq!(denied_transition["error"]["code"], "FORBIDDEN");
+    let (_, unchanged) = call_as_actor(&app, member, Method::GET, &issue_uri, None).await;
+    assert_eq!(unchanged["version"], 1);
+    assert_eq!(unchanged["fields"]["status"], "open");
+
+    let (status, in_progress) = call_as_actor(
+        &app,
+        member,
+        Method::PATCH,
+        &issue_uri,
+        Some(json!({"version": 1, "fields": {"status": "in_progress"}})),
+    )
+    .await;
+    assert_eq!(status, StatusCode::OK);
+    assert_eq!(in_progress["version"], 2);
+    assert_eq!(in_progress["fields"]["status"], "in_progress");
+
+    let (status, done) = call_as_actor(
+        &app,
+        member,
+        Method::PATCH,
+        &issue_uri,
+        Some(json!({"version": 2, "fields": {"status": "done"}})),
+    )
+    .await;
+    assert_eq!(status, StatusCode::OK);
+    assert_eq!(done["version"], 3);
+    assert_eq!(done["fields"]["status"], "done");
+    assert_eq!(done["fields"]["resolution"], "done");
+
+    let (status, invalid_back) = call_as_actor(
+        &app,
+        member,
+        Method::PATCH,
+        &issue_uri,
+        Some(json!({"version": 3, "fields": {"status": "in_progress"}})),
+    )
+    .await;
+    assert_eq!(status, StatusCode::CONFLICT);
+    assert_eq!(invalid_back["error"]["code"], "INVALID_TRANSITION");
+    let (_, still_done) = call_as_actor(&app, member, Method::GET, &issue_uri, None).await;
+    assert_eq!(still_done["version"], 3);
+    assert_eq!(still_done["fields"]["status"], "done");
+    assert_eq!(still_done["fields"]["resolution"], "done");
+
+    let (status, admin_issue) = call_as_actor(
+        &app,
+        admin,
+        Method::POST,
+        "/api/entities/issue",
+        Some(json!({"fields": {"title": "Admin flow", "status": "open"}})),
+    )
+    .await;
+    assert_eq!(status, StatusCode::CREATED);
+    let admin_issue_id = admin_issue["id"].as_str().unwrap().to_string();
+    let (status, admin_done) = call_as_actor(
+        &app,
+        admin,
+        Method::PATCH,
+        &format!("/api/entities/issue/{admin_issue_id}"),
+        Some(json!({"version": 1, "fields": {"status": "done"}})),
+    )
+    .await;
+    assert_eq!(status, StatusCode::OK);
+    assert_eq!(admin_done["fields"]["resolution"], "done");
+
+    let (status, stale_transition) = call_as_actor(
+        &app,
+        admin,
+        Method::PATCH,
+        &format!("/api/entities/issue/{admin_issue_id}"),
+        Some(json!({"version": 1, "fields": {"status": "open"}})),
+    )
+    .await;
+    assert_eq!(status, StatusCode::CONFLICT);
+    assert_eq!(stale_transition["error"]["code"], "CONCURRENCY_CONFLICT");
+}
+
+#[tokio::test]
+async fn workflow_actions_apply_without_permissions() {
+    let source = r#"
+version: 1
+application:
+  id: workflow-open
+  name: Workflow Open
+entities:
+  article:
+    fields:
+      title:
+        type: string
+        required: true
+      state:
+        type: enum
+        values: [draft, published]
+      flag:
+        type: boolean
+      score:
+        type: integer
+workflows:
+  article:
+    field: state
+    initial: draft
+    transitions:
+      - from: draft
+        to: published
+        set:
+          flag: true
+          score: 10
+"#;
+    let model = load_model_str(source, DocumentFormat::Yaml).unwrap();
+    let runtime = Runtime::new(
+        Box::new(InMemoryStorage::new()),
+        model,
+        RuntimeOptions::default(),
+    )
+    .await
+    .unwrap();
+    let app = runtime.router();
+
+    let (status, created) = call(
+        &app,
+        Method::POST,
+        "/api/entities/article",
+        Some(json!({"fields": {"title": "Hello"}})),
+    )
+    .await;
+    assert_eq!(status, StatusCode::CREATED);
+    assert_eq!(created["fields"]["state"], "draft");
+    let article_id = created["id"].as_str().unwrap().to_string();
+    let article_uri = format!("/api/entities/article/{article_id}");
+
+    let (status, published) = call(
+        &app,
+        Method::PATCH,
+        &article_uri,
+        Some(json!({"version": 1, "fields": {"state": "published"}})),
+    )
+    .await;
+    assert_eq!(status, StatusCode::OK);
+    assert_eq!(published["fields"]["state"], "published");
+    assert_eq!(published["fields"]["flag"], true);
+    assert_eq!(published["fields"]["score"], 10);
+
+    let (status, invalid) = call(
+        &app,
+        Method::PATCH,
+        &article_uri,
+        Some(json!({"version": 2, "fields": {"state": "draft"}})),
+    )
+    .await;
+    assert_eq!(status, StatusCode::CONFLICT);
+    assert_eq!(invalid["error"]["code"], "INVALID_TRANSITION");
+
+    let (status, wrong_initial) = call(
+        &app,
+        Method::POST,
+        "/api/entities/article",
+        Some(json!({"fields": {"title": "Jump", "state": "published"}})),
+    )
+    .await;
+    assert_eq!(status, StatusCode::UNPROCESSABLE_ENTITY);
+    assert_eq!(wrong_initial["error"]["code"], "WORKFLOW_VIOLATION");
 }
 
 #[tokio::test]

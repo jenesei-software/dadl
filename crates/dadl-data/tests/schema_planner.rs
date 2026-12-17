@@ -66,6 +66,7 @@ fn stable_model(version: u32) -> ApplicationModel {
         },
         entities,
         permissions: None,
+        workflows: BTreeMap::new(),
     }
 }
 

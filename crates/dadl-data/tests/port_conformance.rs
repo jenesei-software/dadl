@@ -82,6 +82,7 @@ fn base_model() -> ApplicationModel {
         },
         entities,
         permissions: None,
+        workflows: BTreeMap::new(),
     }
 }
 
