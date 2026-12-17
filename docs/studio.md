@@ -15,6 +15,17 @@ expression debugger.
 - Production build (`apps/studio/dist`) can be served same-origin by
   `dadl-runtime --web-dir apps/studio/dist`.
 
+## Quick start with `dadl dev`
+
+```bash
+pnpm install
+cargo run -p dadl-cli -- dev --ui studio --bind 127.0.0.1:3101
+```
+
+`dadl dev --ui studio` builds `apps/studio/dist` when missing, starts the runtime/dev
+API (and PostgreSQL via `compose.yaml` when needed), and serves Studio at the printed
+URL. The development commands below describe the underlying pieces.
+
 ## Commands
 
 Install frontend dependencies once:

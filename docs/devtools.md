@@ -14,6 +14,36 @@ cargo run -p dadl-cli -- check examples/issue-tracker/dadl.yaml --format json
 cargo run -p dadl-cli -- check examples/issue-tracker/dadl.yaml --print-model
 ```
 
+## `dadl dev` — one-command demo bootstrap
+
+Start model + PostgreSQL + UI + seeded demo actor in one command:
+
+```bash
+pnpm install
+cargo run -p dadl-cli -- dev --bind 127.0.0.1:3100
+```
+
+Flow:
+
+- Model defaults to `./dadl.yaml` when present, otherwise
+  `examples/issue-tracker/dadl.yaml`; `--model` overrides and invalid models print
+  diagnostics and exit `1`.
+- Database URL comes from `--database-url`, else `DADL_DATABASE_URL`, else
+  `postgres://postgres:postgres@localhost:55432/dadl_test`. If connecting fails and
+  `compose.yaml` exists (and `--no-docker` is not set), `dadl dev` runs
+  `docker compose up -d --wait` and retries.
+- `--ui web|studio|api` selects the static UI (default `web`); when its dist
+  `index.html` is missing and `--no-build` is not set, it runs
+  `pnpm --dir apps/<web-runtime|studio> build`. `--web-dir` serves an explicit build.
+- When the model declares `permissions` (and `--no-seed` is not set), it seeds/reuses
+  a role (`--seed-role`, default `admin`) and actor user (`--seed-name` default
+  `Demo Admin`, `--seed-email` default `demo@example.com`) via transactional storage
+  inserts, filling required string/email/enum fields and honoring defaults.
+- Prints `Model`, `Database`, `URL`, and seeded `Actor role`/`Actor UUID`/`Actor URL`
+  (`http://<bind>/?actor=<uuid>`). Bind addresses starting `0.0.0.0` print as
+  `127.0.0.1`.
+- `--no-docker` and `--no-seed` disable automatic compose/seeding.
+
 ## `dadl inspect` — model inspector
 
 Print a structural summary of a valid model:

@@ -107,6 +107,24 @@ impl Runtime {
     }
 }
 
+/// Serve a runtime router on `bind`, optionally hosting built web assets from `web_dir`.
+pub async fn serve(
+    runtime: Runtime,
+    bind: &str,
+    web_dir: Option<&Path>,
+) -> Result<(), RuntimeError> {
+    let app = match web_dir {
+        Some(web_dir) => runtime.router_with_web_dir(web_dir)?,
+        None => runtime.router(),
+    };
+    let listener = tokio::net::TcpListener::bind(bind)
+        .await
+        .map_err(|error| RuntimeError::Bind(format!("cannot bind `{bind}`: {error}")))?;
+    axum::serve(listener, app)
+        .await
+        .map_err(|error| RuntimeError::Bind(error.to_string()))
+}
+
 pub fn canonical_without_version(model: &ApplicationModel) -> String {
     let mut normalized = model.clone();
     normalized.version = 0;

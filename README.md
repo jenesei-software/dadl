@@ -104,9 +104,40 @@ High-level concept and roadmap: [`docs/concept.md`](docs/concept.md).
 
 ## Requirements
 
-- Rust toolchain (`cargo`, `rustc`) for building and testing the CLI.
-- Node.js only for repository SDD tooling (`openspec` is invoked through pinned
-  `npx`; no npm/pnpm manifest is required).
+- Rust toolchain (`cargo`, `rustc`) for building and testing the workspace.
+- Node.js + pnpm for the web runtime, Studio, and repository SDD tooling (OpenSpec is
+  invoked through pinned `npx`; SDD scripts run directly on Node.js).
+- PostgreSQL (or Docker with Compose for the automatic `dadl dev` database).
+
+## Quick start: one command demo
+
+Install frontend dependencies once, then start the Issue Tracker demo:
+
+```bash
+pnpm install
+cargo run -p dadl-cli -- dev --bind 127.0.0.1:3100
+```
+
+`dadl dev` loads `examples/issue-tracker/dadl.yaml` (or `./dadl.yaml`), starts
+PostgreSQL via `docker compose up -d --wait` when the database is unreachable and
+`compose.yaml` is present, builds the selected UI (`apps/web-runtime/dist`) when
+missing, appends/seeds a reusable demo `admin` actor, and serves API + UI on one port.
+It prints the ready URL, actor UUID and clickable `?actor=<uuid>` URL.
+
+Common options:
+
+```bash
+cargo run -p dadl-cli -- dev --ui studio --bind 127.0.0.1:3101   # DADL Studio
+cargo run -p dadl-cli -- dev --ui api --no-build                  # API only
+cargo run -p dadl-cli -- dev --model my-app/dadl.yaml \
+  --database-url postgres://postgres:postgres@localhost:55432/dadl_test
+cargo run -p dadl-cli -- dev --no-docker --no-seed               # use existing DB, no seed
+cargo run -p dadl-cli -- dev --seed-role member --seed-name Bob \
+  --seed-email bob@example.com
+```
+
+If port `3000` (the default bind) is busy, pass another `--bind` port such as
+`127.0.0.1:3100`.
 
 ## Usage
 

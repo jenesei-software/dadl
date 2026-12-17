@@ -44,6 +44,17 @@ pnpm web:test
 pnpm web:build
 ```
 
+## Quick start with `dadl dev`
+
+```bash
+pnpm install
+cargo run -p dadl-cli -- dev --bind 127.0.0.1:3100
+```
+
+`dadl dev` builds this app when `apps/web-runtime/dist` is missing, starts PostgreSQL
+via `compose.yaml` when needed, seeds the demo actor, and prints the URL and actor
+UUID. The manual steps below show the underlying pieces and options.
+
 ## Serving the built UI with the runtime
 
 Build the frontend, then start `dadl-runtime` with `--web-dir`:

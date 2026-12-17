@@ -334,11 +334,16 @@ version = "0.1.0"
 dependencies = [
  "clap",
  "dadl-analyzer",
+ "dadl-data",
+ "dadl-data-postgres",
  "dadl-devtools",
  "dadl-model",
  "dadl-parser",
+ "dadl-runtime",
  "serde",
  "serde_json",
+ "tokio",
+ "uuid",
 ]
 
 [[package]]

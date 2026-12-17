@@ -29,6 +29,7 @@ dadl-devtools = { path = "crates/dadl-devtools" }
 dadl-expressions = { path = "crates/dadl-expressions" }
 dadl-model = { path = "crates/dadl-model" }
 dadl-parser = { path = "crates/dadl-parser" }
+dadl-runtime = { path = "crates/dadl-runtime" }
 pollster = "1.0"
 rust_decimal = "1"
 serde = { version = "1", features = ["derive"] }

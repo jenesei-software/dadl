@@ -1,15 +1,20 @@
 use clap::{Parser, Subcommand, ValueEnum};
 use dadl_analyzer::{CheckResult, check_document};
+use dadl_data::{DataValue, NewRecord, PageRequest, Query, StoragePort};
+use dadl_data_postgres::PostgresStorage;
 use dadl_devtools::{
     GraphReport, InspectReport, ToolError, dependency_graph, evaluate_expression, inspect_model,
     template_by_name,
 };
-use dadl_model::{ApplicationModel, Diagnostic};
+use dadl_model::{ApplicationModel, Diagnostic, FieldModel, FieldType};
 use dadl_parser::DocumentFormat;
+use dadl_runtime::{Runtime, RuntimeOptions};
 use serde::Serialize;
 use serde_json::json;
+use std::collections::BTreeMap;
 use std::path::{Path, PathBuf};
-use std::process::ExitCode;
+use std::process::{Command as ProcessCommand, ExitCode};
+use uuid::Uuid;
 
 #[derive(Parser)]
 #[command(name = "dadl", version, about = "DADL language toolchain")]
@@ -72,6 +77,67 @@ enum Commands {
         #[arg(long, value_enum, default_value_t = TemplateName::Blank)]
         template: TemplateName,
     },
+    /// Start a development demo: model, PostgreSQL, UI, and seeded actor
+    Dev {
+        /// Path to a DADL model (default: ./dadl.yaml, else examples/issue-tracker/dadl.yaml)
+        #[arg(long)]
+        model: Option<PathBuf>,
+        /// PostgreSQL URL (default: DADL_DATABASE_URL or local demo database)
+        #[arg(long)]
+        database_url: Option<String>,
+        /// HTTP bind address
+        #[arg(long, default_value = "127.0.0.1:3000")]
+        bind: String,
+        /// UI to build and serve
+        #[arg(long, value_enum, default_value_t = UiTarget::Web)]
+        ui: UiTarget,
+        /// Explicit directory with built UI assets
+        #[arg(long)]
+        web_dir: Option<PathBuf>,
+        /// Fail instead of building missing UI assets with pnpm
+        #[arg(long)]
+        no_build: bool,
+        /// Do not try docker compose when PostgreSQL is unreachable
+        #[arg(long)]
+        no_docker: bool,
+        /// Demo actor role name to find or create
+        #[arg(long, default_value = "admin")]
+        seed_role: String,
+        /// Demo actor display name
+        #[arg(long, default_value = "Demo Admin")]
+        seed_name: String,
+        /// Demo actor email
+        #[arg(long, default_value = "demo@example.com")]
+        seed_email: String,
+        /// Skip demo actor seeding
+        #[arg(long)]
+        no_seed: bool,
+    },
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq, ValueEnum)]
+enum UiTarget {
+    Web,
+    Studio,
+    Api,
+}
+
+impl UiTarget {
+    fn app_dir(self) -> Option<&'static str> {
+        match self {
+            Self::Web => Some("apps/web-runtime"),
+            Self::Studio => Some("apps/studio"),
+            Self::Api => None,
+        }
+    }
+
+    fn label(self) -> &'static str {
+        match self {
+            Self::Web => "web-runtime",
+            Self::Studio => "studio",
+            Self::Api => "api",
+        }
+    }
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, ValueEnum)]
@@ -503,6 +569,397 @@ fn run_init(directory: &Path, template_name: TemplateName) -> ExitCode {
     ExitCode::SUCCESS
 }
 
+struct SeedOptions {
+    enabled: bool,
+    role_name: String,
+    actor_name: String,
+    actor_email: String,
+}
+
+struct SeedOutcome {
+    actor_id: String,
+    role_name: String,
+}
+
+fn default_model_path() -> PathBuf {
+    let local = PathBuf::from("dadl.yaml");
+    if local.is_file() {
+        local
+    } else {
+        PathBuf::from("examples/issue-tracker/dadl.yaml")
+    }
+}
+
+fn resolve_database_url(argument: Option<String>) -> String {
+    argument
+        .filter(|value| !value.trim().is_empty())
+        .or_else(|| {
+            std::env::var("DADL_DATABASE_URL")
+                .ok()
+                .filter(|value| !value.trim().is_empty())
+        })
+        .unwrap_or_else(|| "postgres://postgres:postgres@localhost:55432/dadl_test".to_string())
+}
+
+fn run_pnpm_build(app_dir: &str) -> Result<(), String> {
+    let status = if cfg!(windows) {
+        ProcessCommand::new("cmd")
+            .args(["/C", "pnpm", "--dir", app_dir, "build"])
+            .status()
+    } else {
+        ProcessCommand::new("pnpm")
+            .args(["--dir", app_dir, "build"])
+            .status()
+    }
+    .map_err(|error| format!("failed to run pnpm build for `{app_dir}`: {error}"))?;
+    if status.success() {
+        Ok(())
+    } else {
+        Err(format!(
+            "`pnpm --dir {app_dir} build` failed with status {status}"
+        ))
+    }
+}
+
+fn require_web_index(directory: &Path, hint: &str) -> Result<(), String> {
+    if directory.join("index.html").is_file() {
+        Ok(())
+    } else {
+        Err(format!(
+            "UI assets not found at `{}`; {hint}",
+            directory.display()
+        ))
+    }
+}
+
+fn resolve_web_dir(
+    ui: UiTarget,
+    web_dir: Option<PathBuf>,
+    no_build: bool,
+) -> Result<Option<PathBuf>, String> {
+    if let Some(directory) = web_dir {
+        require_web_index(&directory, "build the UI or pass a valid --web-dir")?;
+        return Ok(Some(directory));
+    }
+    let Some(app_dir) = ui.app_dir() else {
+        return Ok(None);
+    };
+    let directory = PathBuf::from(app_dir).join("dist");
+    if directory.join("index.html").is_file() {
+        return Ok(Some(directory));
+    }
+    if no_build {
+        return Err(format!(
+            "UI assets not found at `{}`; run `pnpm --dir {app_dir} build` or omit --no-build",
+            directory.display()
+        ));
+    }
+    eprintln!(
+        "Building {} UI (pnpm --dir {} build)...",
+        ui.label(),
+        app_dir
+    );
+    run_pnpm_build(app_dir)?;
+    require_web_index(
+        &directory,
+        &format!("`pnpm --dir {app_dir} build` did not produce index.html"),
+    )?;
+    Ok(Some(directory))
+}
+
+fn normalize_ui_url(bind: &str) -> String {
+    let trimmed = bind.trim();
+    let host_port = if let Some(rest) = trimmed.strip_prefix("0.0.0.0") {
+        format!("127.0.0.1{rest}")
+    } else {
+        trimmed.to_string()
+    };
+    format!("http://{host_port}/")
+}
+
+async fn connect_with_compose_retry(
+    database_url: &str,
+    app_id: &str,
+    no_docker: bool,
+) -> Result<PostgresStorage, String> {
+    match PostgresStorage::connect(database_url, app_id).await {
+        Ok(storage) => Ok(storage),
+        Err(first_error) => {
+            if no_docker {
+                return Err(format!("cannot connect to database: {first_error}"));
+            }
+            if !Path::new("compose.yaml").is_file() {
+                return Err(format!(
+                    "cannot connect to database: {first_error}; start PostgreSQL or add compose.yaml"
+                ));
+            }
+            eprintln!("Database unavailable ({first_error}); starting docker compose...");
+            let status = ProcessCommand::new("docker")
+                .args(["compose", "up", "-d", "--wait"])
+                .status()
+                .map_err(|error| format!("failed to run `docker compose up -d --wait`: {error}"))?;
+            if !status.success() {
+                return Err(format!(
+                    "`docker compose up -d --wait` failed with status {status}; start PostgreSQL manually"
+                ));
+            }
+            PostgresStorage::connect(database_url, app_id)
+                .await
+                .map_err(|error| {
+                    format!("database still unavailable after docker compose: {error}")
+                })
+        }
+    }
+}
+
+fn seed_required_value(
+    name: &str,
+    field: &FieldModel,
+    options: &SeedOptions,
+) -> Result<DataValue, String> {
+    match field.field_type {
+        FieldType::String | FieldType::Email | FieldType::Text => {
+            let lower = name.to_ascii_lowercase();
+            if field.field_type == FieldType::Email || lower.contains("email") {
+                Ok(DataValue::String(options.actor_email.clone()))
+            } else {
+                Ok(DataValue::String(options.actor_name.clone()))
+            }
+        }
+        FieldType::Enum => field
+            .values
+            .as_ref()
+            .and_then(|values| values.first())
+            .map(|value| DataValue::String(value.clone()))
+            .ok_or_else(|| format!("required enum field `{name}` has no values for seeding")),
+        other => Err(format!(
+            "cannot seed required field `{name}` of type {other:?}; add a default or use --no-seed"
+        )),
+    }
+}
+
+async fn insert_seed_record(
+    storage: &mut PostgresStorage,
+    entity: &str,
+    fields: BTreeMap<String, DataValue>,
+    label: &str,
+) -> Result<Uuid, String> {
+    storage
+        .begin_transaction()
+        .await
+        .map_err(|error| format!("cannot begin seed transaction: {error}"))?;
+    match storage.insert(entity, NewRecord::new(fields)).await {
+        Ok(record) => {
+            storage
+                .commit_transaction()
+                .await
+                .map_err(|error| format!("cannot commit seed transaction: {error}"))?;
+            Ok(record.id)
+        }
+        Err(error) => {
+            let _ = storage.rollback_transaction().await;
+            Err(format!("failed to seed {label} `{entity}`: {error}"))
+        }
+    }
+}
+
+async fn seed_demo_actor(
+    database_url: &str,
+    app_id: &str,
+    model: &ApplicationModel,
+    options: &SeedOptions,
+) -> Result<Option<SeedOutcome>, String> {
+    if !options.enabled {
+        return Ok(None);
+    }
+    let Some(permissions) = &model.permissions else {
+        return Ok(None);
+    };
+    let user_entity_name = permissions.user_entity.clone();
+    let role_field = permissions.role_field.clone();
+    let role_name_field = permissions.role_name_field.clone();
+    let user_entity = model
+        .entities
+        .get(&user_entity_name)
+        .ok_or_else(|| format!("permissions user_entity `{user_entity_name}` is not declared"))?;
+    let role_entity_name = user_entity
+        .fields
+        .get(&role_field)
+        .and_then(|field| field.target.clone())
+        .ok_or_else(|| format!("permissions role_field `{role_field}` has no target entity"))?;
+    let role_entity = model
+        .entities
+        .get(&role_entity_name)
+        .ok_or_else(|| format!("permissions role entity `{role_entity_name}` is not declared"))?;
+
+    let mut storage = PostgresStorage::connect(database_url, app_id)
+        .await
+        .map_err(|error| format!("cannot connect for actor seeding: {error}"))?;
+    let query = Query::new(PageRequest::new(1000, 0));
+    let roles = storage
+        .query(&role_entity_name, &query)
+        .await
+        .map_err(|error| format!("cannot query roles for seeding: {error}"))?;
+    let existing_role = roles.items.into_iter().find(|record| {
+        matches!(
+            record.fields.get(&role_name_field),
+            Some(DataValue::String(value)) if value == &options.role_name
+        )
+    });
+    let role_id = if let Some(record) = existing_role {
+        record.id
+    } else {
+        let mut fields = BTreeMap::new();
+        fields.insert(
+            role_name_field.clone(),
+            DataValue::String(options.role_name.clone()),
+        );
+        for (field_name, field_model) in &role_entity.fields {
+            if field_name == &role_name_field
+                || field_model.is_computed()
+                || fields.contains_key(field_name)
+                || !field_model.required
+                || field_model.default.is_some()
+            {
+                continue;
+            }
+            let value = seed_required_value(field_name, field_model, options)?;
+            fields.insert(field_name.clone(), value);
+        }
+        insert_seed_record(&mut storage, &role_entity_name, fields, "role").await?
+    };
+
+    let users = storage
+        .query(&user_entity_name, &query)
+        .await
+        .map_err(|error| format!("cannot query users for seeding: {error}"))?;
+    let existing_actor = users.items.into_iter().find(|record| {
+        matches!(
+            record.fields.get(&role_field),
+            Some(DataValue::Uuid(id)) if *id == role_id
+        )
+    });
+    let actor_id = if let Some(record) = existing_actor {
+        record.id
+    } else {
+        let mut fields = BTreeMap::new();
+        fields.insert(role_field.clone(), DataValue::Uuid(role_id));
+        for (field_name, field_model) in &user_entity.fields {
+            if field_name == &role_field
+                || field_model.is_computed()
+                || fields.contains_key(field_name)
+                || !field_model.required
+                || field_model.default.is_some()
+            {
+                continue;
+            }
+            let value = seed_required_value(field_name, field_model, options)?;
+            fields.insert(field_name.clone(), value);
+        }
+        insert_seed_record(&mut storage, &user_entity_name, fields, "actor").await?
+    };
+    Ok(Some(SeedOutcome {
+        actor_id: actor_id.to_string(),
+        role_name: options.role_name.clone(),
+    }))
+}
+
+async fn run_dev_server(
+    model: ApplicationModel,
+    model_path: PathBuf,
+    database_url: String,
+    bind: String,
+    web_dir: Option<PathBuf>,
+    no_docker: bool,
+    seed_options: SeedOptions,
+) -> Result<(), String> {
+    let app_id = model.application.id.clone();
+    let storage = connect_with_compose_retry(&database_url, &app_id, no_docker).await?;
+    let runtime = Runtime::new(Box::new(storage), model.clone(), RuntimeOptions::default())
+        .await
+        .map_err(|error| format!("failed to start runtime: {error}"))?;
+    let seeded = seed_demo_actor(&database_url, &app_id, &model, &seed_options).await?;
+    let url = normalize_ui_url(&bind);
+    println!("DADL dev server ready");
+    println!("Model: {}", model_path.display());
+    println!("Database: {database_url}");
+    println!("URL: {url}");
+    if let Some(outcome) = &seeded {
+        println!("Actor role: {}", outcome.role_name);
+        println!("Actor UUID: {}", outcome.actor_id);
+        println!("Actor URL: {}?actor={}", url, outcome.actor_id);
+    } else if model.permissions.is_some() {
+        println!("Actor seeding skipped (model declares permissions)");
+    } else {
+        println!("Model has no permissions section; X-DADL-Actor is not required");
+    }
+    dadl_runtime::serve(runtime, &bind, web_dir.as_deref())
+        .await
+        .map_err(|error| error.to_string())
+}
+
+#[allow(clippy::too_many_arguments)]
+fn run_dev(
+    model: Option<PathBuf>,
+    database_url: Option<String>,
+    bind: String,
+    ui: UiTarget,
+    web_dir: Option<PathBuf>,
+    no_build: bool,
+    no_docker: bool,
+    seed_role: String,
+    seed_name: String,
+    seed_email: String,
+    no_seed: bool,
+) -> ExitCode {
+    let model_path = model.unwrap_or_else(default_model_path);
+    let result = check_path(&model_path);
+    if !result.valid {
+        emit_invalid(&result.diagnostics, OutputFormat::Human);
+        return ExitCode::from(1);
+    }
+    let model = result.model.expect("valid model has a model");
+    let database_url = resolve_database_url(database_url);
+    let web_dir = match resolve_web_dir(ui, web_dir, no_build) {
+        Ok(directory) => directory,
+        Err(message) => {
+            eprintln!("error: {message}");
+            return ExitCode::from(1);
+        }
+    };
+    let runtime = match tokio::runtime::Builder::new_multi_thread()
+        .enable_all()
+        .build()
+    {
+        Ok(runtime) => runtime,
+        Err(error) => {
+            eprintln!("error: cannot create tokio runtime: {error}");
+            return ExitCode::from(1);
+        }
+    };
+    let seed_options = SeedOptions {
+        enabled: !no_seed,
+        role_name: seed_role,
+        actor_name: seed_name,
+        actor_email: seed_email,
+    };
+    match runtime.block_on(run_dev_server(
+        model,
+        model_path,
+        database_url,
+        bind,
+        web_dir,
+        no_docker,
+        seed_options,
+    )) {
+        Ok(()) => ExitCode::SUCCESS,
+        Err(message) => {
+            eprintln!("error: {message}");
+            ExitCode::from(1)
+        }
+    }
+}
+
 fn main() -> ExitCode {
     let cli = Cli::parse();
     match cli.command {
@@ -537,5 +994,30 @@ fn main() -> ExitCode {
             directory,
             template,
         } => run_init(&directory, template),
+        Commands::Dev {
+            model,
+            database_url,
+            bind,
+            ui,
+            web_dir,
+            no_build,
+            no_docker,
+            seed_role,
+            seed_name,
+            seed_email,
+            no_seed,
+        } => run_dev(
+            model,
+            database_url,
+            bind,
+            ui,
+            web_dir,
+            no_build,
+            no_docker,
+            seed_role,
+            seed_name,
+            seed_email,
+            no_seed,
+        ),
     }
 }
