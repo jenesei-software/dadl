@@ -1,0 +1,111 @@
+# dadl-runtime-api Specification
+
+## Purpose
+
+Define the DADL Runtime HTTP API: schema bootstrap/synchronization, computed-field
+evaluation on reads, CRUD/list/query endpoints, JSON mapping, transactional mutations,
+and structured error responses.
+
+## Requirements
+
+### Requirement: Model bootstrap and schema synchronization
+
+Runtime startup SHALL load/analyze the DADL model and reconcile it with active stored
+`ApplicationModel`: identical content ignoring revision version MUST skip migration;
+changed/new content MUST bump revision (`active.version + 1`, or model version for
+initial), plan with `SchemaPlanner::plan_with_backfills`, and apply via `StoragePort`
+with configured backfill/destructive options. Invalid model diagnostics or migration
+failures MUST abort startup with an error.
+
+#### Scenario: Initial model applies schema
+
+- **WHEN** runtime starts for an app with no active schema
+- **THEN** the initial plan is applied, target model becomes active, and the runtime is ready
+
+#### Scenario: Identical restart skips migration
+
+- **WHEN** runtime starts again with the same model content
+- **THEN** no new schema migration is applied and the existing active model is reused
+
+#### Scenario: Invalid model or migration failure aborts startup
+
+- **WHEN** the model fails analysis or schema application fails
+- **THEN** runtime returns a startup error without serving requests
+
+### Requirement: Computed-field evaluation on reads
+
+Runtime SHALL evaluate declared computed fields for record read/query responses using
+`dadl-expressions` and `dadl-dependencies` per entity, supporting computed dependency
+chains and nested reference paths resolved from storage (depth/cycle guarded with a
+null-object fallback for null/missing references). Computed values MUST appear in the
+response `computed` object; writes and queries referencing computed fields MUST be
+rejected.
+
+#### Scenario: Computed chains and nested references evaluate
+
+- **WHEN** a record is read/listed/queried and its entity has computed fields including chains and `assignee.name` style references
+- **THEN** response `computed` contains evaluated values matching the dependency expressions
+
+#### Scenario: Null references evaluate safely
+
+- **WHEN** a reference field is null or its target record is missing and an expression uses `coalesce(assignee.name, ...)`
+- **THEN** evaluation succeeds with the fallback value instead of failing path resolution
+
+#### Scenario: Computed writes and predicates are rejected
+
+- **WHEN** a client supplies a computed field in a write body or filters/sorts by a computed field
+- **THEN** the API returns a client error (`SCHEMA_CONFLICT` or `INVALID_QUERY`) without mutating data
+
+### Requirement: HTTP CRUD and list endpoints
+
+API SHALL expose `/health`, `/api/model`, list `GET /api/entities/{entity}?limit=&offset=`,
+create `POST /api/entities/{entity}`, read `GET /api/entities/{entity}/{id}`, update
+`PATCH /api/entities/{entity}/{id}`, delete `DELETE /api/entities/{entity}/{id}?version=n`.
+Mutations MUST run in StoragePort transactions; responses use
+`{id,version,extra,fields,computed}`; statuses are 201/200/204 and 404 for missing.
+
+#### Scenario: CRUD lifecycle with transactions
+
+- **WHEN** a client creates, reads, patches, lists, and deletes an entity record through the API
+- **THEN** each operation succeeds with documented status/body and mutations commit atomically
+
+#### Scenario: Concurrency and validation errors
+
+- **WHEN** a patch uses a stale version or a write violates model constraints
+- **THEN** the API returns a structured 409/422 error and data remains unchanged
+
+### Requirement: Typed query endpoint
+
+`POST /api/entities/{entity}/query` SHALL accept JSON with optional `filters` (ANDed
+typed `eq/ne/lt/lte/gt/gte/in/isnull`), `sort`, `limit`, `offset` and return
+`{items, total, limit, offset}` with computed fields on items. Invalid fields,
+operators, literal types, or pagination MUST return 400 `INVALID_QUERY`.
+
+#### Scenario: Filtered sorted page returns computed items
+
+- **WHEN** a client posts filters, sort, and pagination for stored fields
+- **THEN** items are returned deterministically with total/page metadata and evaluated computed fields
+
+#### Scenario: Invalid query is rejected
+
+- **WHEN** a query references an unknown/computed field, bad operator, invalid literal, or bad pagination
+- **THEN** the API returns 400 `INVALID_QUERY`
+
+### Requirement: JSON data and error mapping
+
+API SHALL map stored types to JSON (decimal string preserving precision; UUID/date/
+datetime/string strings; integers; booleans; null) and request JSON to DataValue
+(decimal string/number). Errors MUST return `{error:{code,message}}` with statuses:
+NotFound 404; Unique/ForeignKey/ConcurrencyConflict/MigrationRequired 409;
+NotNull/Check 422; InvalidQuery/SchemaConflict/bad request 400; UnsupportedCapability
+501; AdapterFailure 500.
+
+#### Scenario: JSON type mapping round-trips
+
+- **WHEN** a record with decimal/date/datetime/reference/extra values is created and read
+- **THEN** JSON response preserves decimal string precision and typed string formats
+
+#### Scenario: Error response shape and status mapping
+
+- **WHEN** API operations fail with storage or validation errors
+- **THEN** responses use the structured error object and mapped HTTP status code

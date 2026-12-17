@@ -1,0 +1,213 @@
+use axum::Router;
+use axum::body::Body;
+use axum::http::{Method, Request, StatusCode};
+use dadl_data::{ConstraintKind, DataError, StoragePort};
+use dadl_data_postgres::PostgresStorage;
+use dadl_parser::DocumentFormat;
+use dadl_runtime::{Runtime, RuntimeError, RuntimeOptions, load_model, load_model_str};
+use serde_json::{Value, json};
+use std::path::Path;
+use tower::ServiceExt;
+use uuid::Uuid;
+
+fn example_path() -> std::path::PathBuf {
+    Path::new(env!("CARGO_MANIFEST_DIR")).join("../../examples/issue-tracker/dadl.yaml")
+}
+
+async fn call(app: &Router, method: Method, uri: &str, body: Option<Value>) -> (StatusCode, Value) {
+    let mut builder = Request::builder().method(method).uri(uri);
+    let body = match body {
+        Some(value) => {
+            builder = builder.header("content-type", "application/json");
+            Body::from(value.to_string())
+        }
+        None => Body::empty(),
+    };
+    let response = app
+        .clone()
+        .oneshot(builder.body(body).expect("request"))
+        .await
+        .expect("response");
+    let status = response.status();
+    let bytes = axum::body::to_bytes(response.into_body(), usize::MAX)
+        .await
+        .expect("body bytes");
+    let body = if bytes.is_empty() {
+        Value::Null
+    } else {
+        serde_json::from_slice(&bytes).expect("JSON response body")
+    };
+    (status, body)
+}
+
+#[tokio::test]
+async fn postgres_issue_tracker_vertical_slice_and_restarts() {
+    let url = match std::env::var("DADL_TEST_DATABASE_URL") {
+        Ok(value) if !value.trim().is_empty() => value,
+        _ => {
+            eprintln!("skipping postgres runtime test: DADL_TEST_DATABASE_URL is not set");
+            return;
+        }
+    };
+    let app_id = format!("rt-{}", Uuid::new_v4().simple());
+    let storage = PostgresStorage::connect(&url, &app_id)
+        .await
+        .expect("connect postgres adapter");
+    let mut model = load_model(&example_path()).expect("load issue tracker model");
+    model.application.id = app_id.clone();
+    let runtime = Runtime::new(Box::new(storage), model, RuntimeOptions::default())
+        .await
+        .expect("start postgres runtime");
+    assert_eq!(runtime.model().version, 1);
+    let state = runtime.schema_state().await.unwrap();
+    assert_eq!(state.migrations.len(), 1);
+    let app = runtime.router();
+
+    let (status, role) = call(
+        &app,
+        Method::POST,
+        "/api/entities/role",
+        Some(json!({"fields": {"name": "developer"}})),
+    )
+    .await;
+    assert_eq!(status, StatusCode::CREATED);
+    let role_id = role["id"].as_str().unwrap().to_string();
+    let (status, user) = call(
+        &app,
+        Method::POST,
+        "/api/entities/user",
+        Some(json!({
+            "fields": {
+                "name": "Alice",
+                "email": "alice@example.com",
+                "role": role_id,
+            },
+        })),
+    )
+    .await;
+    assert_eq!(status, StatusCode::CREATED);
+    let user_id = user["id"].as_str().unwrap().to_string();
+    let (status, issue) = call(
+        &app,
+        Method::POST,
+        "/api/entities/issue",
+        Some(json!({
+            "fields": {"title": "Fix bug", "assignee": user_id},
+        })),
+    )
+    .await;
+    assert_eq!(status, StatusCode::CREATED);
+    assert_eq!(issue["computed"]["display"], "Fix bug [open]");
+    assert_eq!(issue["computed"]["assignee_label"], "Alice");
+    let issue_id = issue["id"].as_str().unwrap().to_string();
+
+    let issue_uri = format!("/api/entities/issue/{issue_id}");
+    let (status, patched) = call(
+        &app,
+        Method::PATCH,
+        &issue_uri,
+        Some(json!({"version": 1, "fields": {"status": "done"}})),
+    )
+    .await;
+    assert_eq!(status, StatusCode::OK);
+    assert_eq!(patched["version"], 2);
+    assert_eq!(patched["computed"]["display"], "Fix bug [done]");
+
+    let (status, page) = call(
+        &app,
+        Method::POST,
+        "/api/entities/issue/query",
+        Some(json!({
+            "filters": [{"field": "status", "op": "eq", "value": "done"}],
+            "sort": [{"field": "title", "direction": "asc"}],
+        })),
+    )
+    .await;
+    assert_eq!(status, StatusCode::OK);
+    assert_eq!(page["total"], 1);
+    assert_eq!(page["items"][0]["computed"]["display"], "Fix bug [done]");
+
+    // Identical restart skips migration and keeps records/computed results.
+    let storage2 = PostgresStorage::connect(&url, &app_id)
+        .await
+        .expect("connect postgres adapter for restart");
+    let mut model2 = load_model(&example_path()).unwrap();
+    model2.application.id = app_id.clone();
+    let runtime2 = Runtime::new(Box::new(storage2), model2, RuntimeOptions::default())
+        .await
+        .expect("identical restart");
+    assert_eq!(runtime2.model().version, 1);
+    assert_eq!(runtime2.schema_state().await.unwrap().migrations.len(), 1);
+    let app2 = runtime2.router();
+    let (status, persisted) = call(&app2, Method::GET, &issue_uri, None).await;
+    assert_eq!(status, StatusCode::OK);
+    assert_eq!(persisted["version"], 2);
+    assert_eq!(persisted["fields"]["status"], "done");
+    assert_eq!(persisted["computed"]["display"], "Fix bug [done]");
+    assert_eq!(persisted["computed"]["assignee_label"], "Alice");
+
+    // Modified model bumps revision, adds optional field, and updates computed expression.
+    let source = std::fs::read_to_string(example_path()).expect("read example model");
+    let modified_source = source
+        .replace(
+            "coalesce(assignee.name, \"Unassigned\")",
+            "concat(coalesce(assignee.name, \"Unassigned\"), \"!\")",
+        )
+        .replace(
+            "      display:\n",
+            "      priority:\n        type: integer\n      display:\n",
+        );
+    let mut modified_model =
+        load_model_str(&modified_source, DocumentFormat::Yaml).expect("valid modified model");
+    modified_model.application.id = app_id.clone();
+    let storage3 = PostgresStorage::connect(&url, &app_id)
+        .await
+        .expect("connect postgres adapter for upgrade");
+    let runtime3 = Runtime::new(
+        Box::new(storage3),
+        modified_model,
+        RuntimeOptions::default(),
+    )
+    .await
+    .expect("upgrade restart");
+    assert_eq!(runtime3.model().version, 2);
+    let state3 = runtime3.schema_state().await.unwrap();
+    assert_eq!(state3.migrations.len(), 2);
+    assert_eq!(state3.active_model.as_ref().unwrap().version, 2);
+    let app3 = runtime3.router();
+    let (status, upgraded) = call(&app3, Method::GET, &issue_uri, None).await;
+    assert_eq!(status, StatusCode::OK);
+    assert_eq!(upgraded["computed"]["assignee_label"], "Alice!");
+    assert_eq!(upgraded["computed"]["display"], "Fix bug [done]");
+    assert_eq!(upgraded["fields"]["priority"], Value::Null);
+
+    // Startup migration failure aborts and keeps the previous active version.
+    let failing_source = modified_source.replace(
+        "      priority:\n",
+        "      mandatory:\n        type: string\n        required: true\n      priority:\n",
+    );
+    let mut failing_model =
+        load_model_str(&failing_source, DocumentFormat::Yaml).expect("valid failing model");
+    failing_model.application.id = app_id.clone();
+    let storage4 = PostgresStorage::connect(&url, &app_id)
+        .await
+        .expect("connect postgres adapter for failing start");
+    let result = Runtime::new(Box::new(storage4), failing_model, RuntimeOptions::default()).await;
+    assert!(matches!(
+        result,
+        Err(RuntimeError::Storage(DataError::ConstraintViolation {
+            kind: ConstraintKind::NotNull,
+            ..
+        }))
+    ));
+    let inspect = PostgresStorage::connect(&url, &app_id)
+        .await
+        .expect("connect postgres adapter for inspection");
+    let state4 = inspect.schema_state().await.unwrap();
+    assert_eq!(state4.active_model.as_ref().unwrap().version, 2);
+    assert_eq!(state4.migrations.len(), 3);
+    assert_eq!(
+        state4.migrations.last().unwrap().status,
+        dadl_data::MigrationStatus::Failed
+    );
+}

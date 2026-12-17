@@ -37,3 +37,9 @@ entities:
           - open
           - in_progress
           - done
+      display:
+        type: string
+        computed: 'concat(title, " [", coalesce(status, "open"), "]")'
+      assignee_label:
+        type: string
+        computed: 'coalesce(assignee.name, "Unassigned")'

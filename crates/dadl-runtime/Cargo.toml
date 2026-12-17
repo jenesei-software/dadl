@@ -1,0 +1,27 @@
+[package]
+name = "dadl-runtime"
+version.workspace = true
+edition.workspace = true
+
+[[bin]]
+name = "dadl-runtime"
+path = "src/main.rs"
+
+[dependencies]
+axum.workspace = true
+clap.workspace = true
+dadl-analyzer.workspace = true
+dadl-data.workspace = true
+dadl-data-postgres.workspace = true
+dadl-dependencies.workspace = true
+dadl-expressions.workspace = true
+dadl-model.workspace = true
+dadl-parser.workspace = true
+serde.workspace = true
+serde_json.workspace = true
+tokio = { workspace = true, features = ["rt-multi-thread", "net", "macros", "sync"] }
+uuid.workspace = true
+
+[dev-dependencies]
+async-trait.workspace = true
+tower = { version = "0.5", features = ["util"] }

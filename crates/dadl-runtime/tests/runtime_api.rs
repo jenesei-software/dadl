@@ -1,0 +1,879 @@
+use async_trait::async_trait;
+use axum::Router;
+use axum::body::Body;
+use axum::http::{Method, Request, StatusCode};
+use dadl_data::{
+    ApplyOptions, ConstraintKind, DataError, InMemoryStorage, MigrationRecord, NewRecord, Record,
+    RecordId, RecordPatch, SchemaPlan, SchemaState, StorageCapabilities, StoragePort,
+};
+use dadl_parser::DocumentFormat;
+use dadl_runtime::{Runtime, RuntimeError, RuntimeOptions, load_model, load_model_str};
+use serde_json::{Value, json};
+use std::path::Path;
+use std::sync::Arc;
+use tokio::sync::Mutex;
+use tower::ServiceExt;
+
+fn example_path() -> std::path::PathBuf {
+    Path::new(env!("CARGO_MANIFEST_DIR")).join("../../examples/issue-tracker/dadl.yaml")
+}
+
+fn issue_tracker_model() -> dadl_model::ApplicationModel {
+    load_model(&example_path()).expect("load issue tracker example")
+}
+
+async fn setup_issue_tracker() -> Runtime {
+    Runtime::new(
+        Box::new(InMemoryStorage::new()),
+        issue_tracker_model(),
+        RuntimeOptions::default(),
+    )
+    .await
+    .expect("start runtime")
+}
+
+async fn call(app: &Router, method: Method, uri: &str, body: Option<Value>) -> (StatusCode, Value) {
+    let mut builder = Request::builder().method(method).uri(uri);
+    let body = match body {
+        Some(value) => {
+            builder = builder.header("content-type", "application/json");
+            Body::from(value.to_string())
+        }
+        None => Body::empty(),
+    };
+    let response = app
+        .clone()
+        .oneshot(builder.body(body).expect("request"))
+        .await
+        .expect("response");
+    let status = response.status();
+    let bytes = axum::body::to_bytes(response.into_body(), usize::MAX)
+        .await
+        .expect("body bytes");
+    let body = if bytes.is_empty() {
+        Value::Null
+    } else {
+        serde_json::from_slice(&bytes).expect("JSON response body")
+    };
+    (status, body)
+}
+
+#[tokio::test]
+async fn health_and_model_endpoints() {
+    let runtime = setup_issue_tracker().await;
+    let app = runtime.router();
+
+    let (status, body) = call(&app, Method::GET, "/health", None).await;
+    assert_eq!(status, StatusCode::OK);
+    assert_eq!(body["status"], "ok");
+
+    let (status, body) = call(&app, Method::GET, "/api/model", None).await;
+    assert_eq!(status, StatusCode::OK);
+    assert_eq!(body["application"]["id"], "issue-tracker");
+    assert_eq!(
+        body["entities"]["issue"]["fields"]["display"]["computed"],
+        "concat(title, \" [\", coalesce(status, \"open\"), \"]\")"
+    );
+    assert_eq!(
+        body["entities"]["issue"]["fields"]["assignee_label"]["computed"],
+        "coalesce(assignee.name, \"Unassigned\")"
+    );
+}
+
+#[tokio::test]
+async fn issue_tracker_crud_computed_query_lifecycle() {
+    let runtime = setup_issue_tracker().await;
+    let app = runtime.router();
+
+    let (status, role) = call(
+        &app,
+        Method::POST,
+        "/api/entities/role",
+        Some(json!({"fields": {"name": "developer"}})),
+    )
+    .await;
+    assert_eq!(status, StatusCode::CREATED);
+    let role_id = role["id"].as_str().expect("role id").to_string();
+
+    let (status, user) = call(
+        &app,
+        Method::POST,
+        "/api/entities/user",
+        Some(json!({
+            "fields": {
+                "name": "Alice",
+                "email": "alice@example.com",
+                "role": role_id,
+            },
+            "extra": {"tag": "vip"},
+        })),
+    )
+    .await;
+    assert_eq!(status, StatusCode::CREATED);
+    let user_id = user["id"].as_str().expect("user id").to_string();
+    assert_eq!(user["extra"]["tag"], "vip");
+    assert_eq!(user["computed"], json!({}));
+
+    let (status, issue) = call(
+        &app,
+        Method::POST,
+        "/api/entities/issue",
+        Some(json!({
+            "fields": {"title": "Fix bug", "assignee": user_id},
+        })),
+    )
+    .await;
+    assert_eq!(status, StatusCode::CREATED);
+    assert_eq!(issue["version"], 1);
+    assert_eq!(issue["fields"]["status"], Value::Null);
+    assert_eq!(issue["computed"]["display"], "Fix bug [open]");
+    assert_eq!(issue["computed"]["assignee_label"], "Alice");
+    let issue_id = issue["id"].as_str().expect("issue id").to_string();
+
+    let (status, lonely) = call(
+        &app,
+        Method::POST,
+        "/api/entities/issue",
+        Some(json!({
+            "fields": {"title": "Lonely", "status": "done"},
+        })),
+    )
+    .await;
+    assert_eq!(status, StatusCode::CREATED);
+    assert_eq!(lonely["computed"]["display"], "Lonely [done]");
+    assert_eq!(lonely["computed"]["assignee_label"], "Unassigned");
+    let lonely_id = lonely["id"].as_str().expect("lonely id").to_string();
+
+    let read_uri = format!("/api/entities/issue/{issue_id}");
+    let (status, read) = call(&app, Method::GET, &read_uri, None).await;
+    assert_eq!(status, StatusCode::OK);
+    assert_eq!(read["computed"]["display"], "Fix bug [open]");
+
+    let (status, patched) = call(
+        &app,
+        Method::PATCH,
+        &read_uri,
+        Some(json!({
+            "version": 1,
+            "fields": {"title": "Fix bug now", "status": "in_progress"},
+            "extra": {"priority": "high"},
+        })),
+    )
+    .await;
+    assert_eq!(status, StatusCode::OK);
+    assert_eq!(patched["version"], 2);
+    assert_eq!(patched["extra"]["priority"], "high");
+    assert_eq!(patched["fields"]["status"], "in_progress");
+    assert_eq!(patched["computed"]["display"], "Fix bug now [in_progress]");
+    assert_eq!(patched["computed"]["assignee_label"], "Alice");
+
+    let (status, stale) = call(
+        &app,
+        Method::PATCH,
+        &read_uri,
+        Some(json!({"version": 1, "fields": {"title": "stale"}})),
+    )
+    .await;
+    assert_eq!(status, StatusCode::CONFLICT);
+    assert_eq!(stale["error"]["code"], "CONCURRENCY_CONFLICT");
+
+    let (status, invalid_enum) = call(
+        &app,
+        Method::PATCH,
+        &read_uri,
+        Some(json!({"version": 2, "fields": {"status": "bogus"}})),
+    )
+    .await;
+    assert_eq!(status, StatusCode::UNPROCESSABLE_ENTITY);
+    assert_eq!(invalid_enum["error"]["code"], "CHECK_VIOLATION");
+
+    let (status, computed_write) = call(
+        &app,
+        Method::PATCH,
+        &read_uri,
+        Some(json!({"version": 2, "fields": {"display": "nope"}})),
+    )
+    .await;
+    assert_eq!(status, StatusCode::BAD_REQUEST);
+    assert_eq!(computed_write["error"]["code"], "SCHEMA_CONFLICT");
+
+    let (status, unchanged) = call(&app, Method::GET, &read_uri, None).await;
+    assert_eq!(status, StatusCode::OK);
+    assert_eq!(unchanged["version"], 2);
+    assert_eq!(unchanged["fields"]["title"], "Fix bug now");
+    assert_eq!(unchanged["fields"]["status"], "in_progress");
+
+    let (status, page) = call(
+        &app,
+        Method::POST,
+        "/api/entities/issue/query",
+        Some(json!({
+            "filters": [{"field": "status", "op": "eq", "value": "in_progress"}],
+            "sort": [{"field": "title", "direction": "asc"}],
+            "limit": 10,
+            "offset": 0,
+        })),
+    )
+    .await;
+    assert_eq!(status, StatusCode::OK);
+    assert_eq!(page["total"], 1);
+    assert_eq!(page["items"][0]["id"], issue_id);
+    assert_eq!(
+        page["items"][0]["computed"]["display"],
+        "Fix bug now [in_progress]"
+    );
+
+    let (status, nulls) = call(
+        &app,
+        Method::POST,
+        "/api/entities/issue/query",
+        Some(json!({
+            "filters": [{"field": "assignee", "op": "isnull", "value": true}],
+        })),
+    )
+    .await;
+    assert_eq!(status, StatusCode::OK);
+    assert_eq!(nulls["total"], 1);
+    assert_eq!(nulls["items"][0]["id"], lonely_id);
+    assert_eq!(
+        nulls["items"][0]["computed"]["assignee_label"],
+        "Unassigned"
+    );
+
+    let (status, in_page) = call(
+        &app,
+        Method::POST,
+        "/api/entities/issue/query",
+        Some(json!({
+            "filters": [{"field": "status", "op": "in", "value": ["done"]}],
+            "sort": [{"field": "title", "direction": "desc"}],
+            "limit": 1,
+            "offset": 0,
+        })),
+    )
+    .await;
+    assert_eq!(status, StatusCode::OK);
+    assert_eq!(in_page["total"], 1);
+    assert_eq!(in_page["limit"], 1);
+    assert_eq!(in_page["offset"], 0);
+    assert_eq!(in_page["items"].as_array().unwrap().len(), 1);
+    assert_eq!(in_page["items"][0]["id"], lonely_id);
+
+    for bad_body in [
+        json!({"filters": [{"field": "nope", "op": "eq", "value": "x"}]}),
+        json!({"filters": [{"field": "display", "op": "eq", "value": "x"}]}),
+        json!({"filters": [{"field": "status", "op": "like", "value": "x"}]}),
+        json!({"filters": [{"field": "title", "op": "eq", "value": 123}]}),
+        json!({"sort": [{"field": "display", "direction": "asc"}]}),
+        json!({"limit": -1}),
+        json!({"offset": "zero"}),
+    ] {
+        let (status, error) = call(
+            &app,
+            Method::POST,
+            "/api/entities/issue/query",
+            Some(bad_body),
+        )
+        .await;
+        assert_eq!(status, StatusCode::BAD_REQUEST);
+        assert_eq!(error["error"]["code"], "INVALID_QUERY");
+    }
+
+    let (status, list) = call(
+        &app,
+        Method::GET,
+        "/api/entities/issue?limit=10&offset=0",
+        None,
+    )
+    .await;
+    assert_eq!(status, StatusCode::OK);
+    assert_eq!(list["total"], 2);
+    assert_eq!(list["items"].as_array().unwrap().len(), 2);
+
+    let delete_uri = format!("/api/entities/issue/{lonely_id}");
+    let (status, missing_version) = call(&app, Method::DELETE, &delete_uri, None).await;
+    assert_eq!(status, StatusCode::BAD_REQUEST);
+    assert_eq!(missing_version["error"]["code"], "INVALID_BODY");
+
+    let (status, _) = call(
+        &app,
+        Method::DELETE,
+        &format!("{delete_uri}?version=1"),
+        None,
+    )
+    .await;
+    assert_eq!(status, StatusCode::NO_CONTENT);
+    let (status, not_found) = call(&app, Method::GET, &delete_uri, None).await;
+    assert_eq!(status, StatusCode::NOT_FOUND);
+    assert_eq!(not_found["error"]["code"], "NOT_FOUND");
+
+    let (status, _) = call(&app, Method::DELETE, &format!("{read_uri}?version=1"), None).await;
+    assert_eq!(status, StatusCode::CONFLICT);
+    let (status, _) = call(&app, Method::DELETE, &format!("{read_uri}?version=2"), None).await;
+    assert_eq!(status, StatusCode::NO_CONTENT);
+}
+
+#[tokio::test]
+async fn json_type_mapping_round_trips_and_reports_errors() {
+    let source = r#"
+version: 1
+application:
+  id: types
+  name: Types
+entities:
+  item:
+    fields:
+      amount:
+        type: decimal
+        required: true
+      day:
+        type: date
+      at:
+        type: datetime
+      flag:
+        type: boolean
+      count:
+        type: integer
+      contact:
+        type: email
+      code:
+        type: string
+        unique: true
+"#;
+    let model = load_model_str(source, DocumentFormat::Yaml).expect("valid typed model");
+    let runtime = Runtime::new(
+        Box::new(InMemoryStorage::new()),
+        model,
+        RuntimeOptions::default(),
+    )
+    .await
+    .expect("start runtime");
+    let app = runtime.router();
+
+    let (status, created) = call(
+        &app,
+        Method::POST,
+        "/api/entities/item",
+        Some(json!({
+            "fields": {
+                "amount": "12.3400",
+                "day": "2026-12-17",
+                "at": "2026-12-17T12:00:00Z",
+                "flag": true,
+                "count": 7,
+                "contact": "a@b.c",
+                "code": "A1",
+            },
+            "extra": {"meta": {"n": 1}},
+        })),
+    )
+    .await;
+    assert_eq!(status, StatusCode::CREATED);
+    assert_eq!(created["fields"]["amount"], "12.3400");
+    assert_eq!(created["fields"]["day"], "2026-12-17");
+    assert_eq!(created["fields"]["at"], "2026-12-17T12:00:00Z");
+    assert_eq!(created["fields"]["flag"], true);
+    assert_eq!(created["fields"]["count"], 7);
+    assert_eq!(created["fields"]["contact"], "a@b.c");
+    assert_eq!(created["extra"]["meta"]["n"], 1);
+    let item_id = created["id"].as_str().expect("item id");
+
+    let uri = format!("/api/entities/item/{item_id}");
+    let (status, patched_number) = call(
+        &app,
+        Method::PATCH,
+        &uri,
+        Some(json!({"version": 1, "fields": {"amount": 99.5}})),
+    )
+    .await;
+    assert_eq!(status, StatusCode::OK);
+    assert_eq!(patched_number["fields"]["amount"], "99.5");
+
+    let (status, patched_string) = call(
+        &app,
+        Method::PATCH,
+        &uri,
+        Some(json!({"version": 2, "fields": {"amount": "5.50"}})),
+    )
+    .await;
+    assert_eq!(status, StatusCode::OK);
+    assert_eq!(patched_string["fields"]["amount"], "5.50");
+
+    let (status, bad_decimal) = call(
+        &app,
+        Method::PATCH,
+        &uri,
+        Some(json!({"version": 3, "fields": {"amount": "not-a-decimal"}})),
+    )
+    .await;
+    assert_eq!(status, StatusCode::UNPROCESSABLE_ENTITY);
+    assert_eq!(bad_decimal["error"]["code"], "CHECK_VIOLATION");
+
+    let (status, bad_name_type) = call(
+        &app,
+        Method::POST,
+        "/api/entities/item",
+        Some(json!({"fields": {"amount": "1", "code": "A2", "day": 42}})),
+    )
+    .await;
+    assert_eq!(status, StatusCode::UNPROCESSABLE_ENTITY);
+    assert_eq!(bad_name_type["error"]["code"], "CHECK_VIOLATION");
+
+    let (status, missing_required) = call(
+        &app,
+        Method::POST,
+        "/api/entities/item",
+        Some(json!({"fields": {"code": "A3"}})),
+    )
+    .await;
+    assert_eq!(status, StatusCode::UNPROCESSABLE_ENTITY);
+    assert_eq!(missing_required["error"]["code"], "NOT_NULL_VIOLATION");
+
+    let (status, duplicate) = call(
+        &app,
+        Method::POST,
+        "/api/entities/item",
+        Some(json!({"fields": {"amount": "1", "code": "A1"}})),
+    )
+    .await;
+    assert_eq!(status, StatusCode::CONFLICT);
+    assert_eq!(duplicate["error"]["code"], "UNIQUE_VIOLATION");
+
+    let (status, bad_json) = {
+        let request = Request::builder()
+            .method(Method::POST)
+            .uri("/api/entities/item")
+            .header("content-type", "application/json")
+            .body(Body::from("{not-json"))
+            .unwrap();
+        let response = app.clone().oneshot(request).await.unwrap();
+        let status = response.status();
+        let bytes = axum::body::to_bytes(response.into_body(), usize::MAX)
+            .await
+            .unwrap();
+        let body: Value = serde_json::from_slice(&bytes).unwrap();
+        (status, body)
+    };
+    assert_eq!(status, StatusCode::BAD_REQUEST);
+    assert_eq!(bad_json["error"]["code"], "INVALID_JSON");
+
+    let (status, unknown) = call(
+        &app,
+        Method::POST,
+        "/api/entities/unknown",
+        Some(json!({"fields": {}})),
+    )
+    .await;
+    assert_eq!(status, StatusCode::NOT_FOUND);
+    assert_eq!(unknown["error"]["code"], "NOT_FOUND");
+}
+
+#[tokio::test]
+async fn computed_chains_nested_references_and_cycles_evaluate() {
+    let source = r#"
+version: 1
+application:
+  id: chain
+  name: Chain
+entities:
+  team:
+    fields:
+      name:
+        type: string
+        required: true
+  user:
+    fields:
+      name:
+        type: string
+        required: true
+      team:
+        type: reference
+        target: team
+  task:
+    fields:
+      title:
+        type: string
+        required: true
+      owner:
+        type: reference
+        target: user
+      owner_name:
+        type: string
+        computed: 'coalesce(owner.name, "Nobody")'
+      owner_team:
+        type: string
+        computed: 'coalesce(owner.team.name, "No team")'
+      label:
+        type: string
+        computed: 'concat(title, " / ", owner_name)'
+  node:
+    fields:
+      name:
+        type: string
+        required: true
+      parent:
+        type: reference
+        target: node
+      label:
+        type: string
+        computed: 'name'
+"#;
+    let model = load_model_str(source, DocumentFormat::Yaml).expect("valid chain model");
+    let runtime = Runtime::new(
+        Box::new(InMemoryStorage::new()),
+        model,
+        RuntimeOptions::default(),
+    )
+    .await
+    .expect("start runtime");
+    let app = runtime.router();
+
+    let (_, team) = call(
+        &app,
+        Method::POST,
+        "/api/entities/team",
+        Some(json!({"fields": {"name": "Core"}})),
+    )
+    .await;
+    let team_id = team["id"].as_str().unwrap().to_string();
+    let (_, user) = call(
+        &app,
+        Method::POST,
+        "/api/entities/user",
+        Some(json!({"fields": {"name": "Alice", "team": team_id}})),
+    )
+    .await;
+    let user_id = user["id"].as_str().unwrap().to_string();
+
+    let (status, task) = call(
+        &app,
+        Method::POST,
+        "/api/entities/task",
+        Some(json!({"fields": {"title": "Ship", "owner": user_id}})),
+    )
+    .await;
+    assert_eq!(status, StatusCode::CREATED);
+    assert_eq!(task["computed"]["owner_name"], "Alice");
+    assert_eq!(task["computed"]["owner_team"], "Core");
+    assert_eq!(task["computed"]["label"], "Ship / Alice");
+
+    let (status, orphan) = call(
+        &app,
+        Method::POST,
+        "/api/entities/task",
+        Some(json!({"fields": {"title": "Unknown"}})),
+    )
+    .await;
+    assert_eq!(status, StatusCode::CREATED);
+    assert_eq!(orphan["computed"]["owner_name"], "Nobody");
+    assert_eq!(orphan["computed"]["owner_team"], "No team");
+    assert_eq!(orphan["computed"]["label"], "Unknown / Nobody");
+
+    let (status, bad_ref) = call(
+        &app,
+        Method::POST,
+        "/api/entities/task",
+        Some(json!({"fields": {"title": "Bad", "owner": "not-a-uuid"}})),
+    )
+    .await;
+    assert_eq!(status, StatusCode::UNPROCESSABLE_ENTITY);
+    assert_eq!(bad_ref["error"]["code"], "CHECK_VIOLATION");
+
+    let (_, node) = call(
+        &app,
+        Method::POST,
+        "/api/entities/node",
+        Some(json!({"fields": {"name": "A"}})),
+    )
+    .await;
+    let node_id = node["id"].as_str().unwrap().to_string();
+    let node_uri = format!("/api/entities/node/{node_id}");
+    let (status, cyclic) = call(
+        &app,
+        Method::PATCH,
+        &node_uri,
+        Some(json!({"version": 1, "fields": {"parent": node_id}})),
+    )
+    .await;
+    assert_eq!(status, StatusCode::OK);
+    assert_eq!(cyclic["computed"]["label"], "A");
+    let (status, read) = call(&app, Method::GET, &node_uri, None).await;
+    assert_eq!(status, StatusCode::OK);
+    assert_eq!(read["computed"]["label"], "A");
+}
+
+#[derive(Clone)]
+struct SharedStorage {
+    inner: Arc<Mutex<InMemoryStorage>>,
+}
+
+impl SharedStorage {
+    fn new() -> Self {
+        Self {
+            inner: Arc::new(Mutex::new(InMemoryStorage::new())),
+        }
+    }
+}
+
+#[async_trait]
+impl StoragePort for SharedStorage {
+    fn capabilities(&self) -> StorageCapabilities {
+        InMemoryStorage::new().capabilities()
+    }
+
+    async fn schema_state(&self) -> Result<SchemaState, DataError> {
+        self.inner.lock().await.schema_state().await
+    }
+
+    async fn apply_schema_plan(
+        &mut self,
+        plan: SchemaPlan,
+        options: ApplyOptions,
+    ) -> Result<MigrationRecord, DataError> {
+        self.inner
+            .lock()
+            .await
+            .apply_schema_plan(plan, options)
+            .await
+    }
+
+    async fn begin_transaction(&mut self) -> Result<(), DataError> {
+        self.inner.lock().await.begin_transaction().await
+    }
+
+    async fn commit_transaction(&mut self) -> Result<(), DataError> {
+        self.inner.lock().await.commit_transaction().await
+    }
+
+    async fn rollback_transaction(&mut self) -> Result<(), DataError> {
+        self.inner.lock().await.rollback_transaction().await
+    }
+
+    async fn insert(&mut self, entity: &str, record: NewRecord) -> Result<Record, DataError> {
+        self.inner.lock().await.insert(entity, record).await
+    }
+
+    async fn get(&mut self, entity: &str, id: RecordId) -> Result<Option<Record>, DataError> {
+        self.inner.lock().await.get(entity, id).await
+    }
+
+    async fn update(
+        &mut self,
+        entity: &str,
+        id: RecordId,
+        expected_version: i64,
+        patch: RecordPatch,
+    ) -> Result<Record, DataError> {
+        self.inner
+            .lock()
+            .await
+            .update(entity, id, expected_version, patch)
+            .await
+    }
+
+    async fn delete(
+        &mut self,
+        entity: &str,
+        id: RecordId,
+        expected_version: i64,
+    ) -> Result<(), DataError> {
+        self.inner
+            .lock()
+            .await
+            .delete(entity, id, expected_version)
+            .await
+    }
+
+    async fn query(
+        &mut self,
+        entity: &str,
+        query: &dadl_data::Query,
+    ) -> Result<dadl_data::Page<Record>, DataError> {
+        self.inner.lock().await.query(entity, query).await
+    }
+}
+
+const BASE_MODEL: &str = r#"
+version: 1
+application:
+  id: sync
+  name: Sync
+entities:
+  note:
+    fields:
+      title:
+        type: string
+        required: true
+      summary:
+        type: string
+        computed: 'title'
+"#;
+
+#[tokio::test]
+async fn startup_schema_sync_skips_identical_and_upgrades_model() {
+    let shared = SharedStorage::new();
+    let model_v1 = load_model_str(BASE_MODEL, DocumentFormat::Yaml).unwrap();
+    let runtime1 = Runtime::new(
+        Box::new(shared.clone()),
+        model_v1,
+        RuntimeOptions::default(),
+    )
+    .await
+    .expect("initial start");
+    assert_eq!(runtime1.model().version, 1);
+    let state = runtime1.schema_state().await.unwrap();
+    assert_eq!(state.migrations.len(), 1);
+    assert_eq!(state.active_model.as_ref().unwrap().version, 1);
+    let app1 = runtime1.router();
+    let (status, created) = call(
+        &app1,
+        Method::POST,
+        "/api/entities/note",
+        Some(json!({"fields": {"title": "Hello"}})),
+    )
+    .await;
+    assert_eq!(status, StatusCode::CREATED);
+    assert_eq!(created["computed"]["summary"], "Hello");
+    let note_id = created["id"].as_str().unwrap().to_string();
+
+    let runtime2 = Runtime::new(
+        Box::new(shared.clone()),
+        load_model_str(BASE_MODEL, DocumentFormat::Yaml).unwrap(),
+        RuntimeOptions::default(),
+    )
+    .await
+    .expect("identical restart");
+    assert_eq!(runtime2.model().version, 1);
+    let state = runtime2.schema_state().await.unwrap();
+    assert_eq!(state.migrations.len(), 1);
+    let app2 = runtime2.router();
+    let (status, persisted) = call(
+        &app2,
+        Method::GET,
+        &format!("/api/entities/note/{note_id}"),
+        None,
+    )
+    .await;
+    assert_eq!(status, StatusCode::OK);
+    assert_eq!(persisted["computed"]["summary"], "Hello");
+
+    let upgraded_source = BASE_MODEL
+        .replace("computed: 'title'", "computed: 'concat(title, \"!\")'")
+        .replace(
+            "      summary:",
+            "      tag:\n        type: string\n      summary:",
+        );
+    let runtime3 = Runtime::new(
+        Box::new(shared.clone()),
+        load_model_str(&upgraded_source, DocumentFormat::Yaml).unwrap(),
+        RuntimeOptions::default(),
+    )
+    .await
+    .expect("upgrade start");
+    assert_eq!(runtime3.model().version, 2);
+    let state = runtime3.schema_state().await.unwrap();
+    assert_eq!(state.migrations.len(), 2);
+    assert_eq!(state.active_model.as_ref().unwrap().version, 2);
+    let app3 = runtime3.router();
+    let (status, upgraded) = call(
+        &app3,
+        Method::GET,
+        &format!("/api/entities/note/{note_id}"),
+        None,
+    )
+    .await;
+    assert_eq!(status, StatusCode::OK);
+    assert_eq!(upgraded["computed"]["summary"], "Hello!");
+    assert_eq!(upgraded["fields"]["tag"], Value::Null);
+
+    let invalid_source = r#"
+version: 1
+application:
+  id: bad
+  name: Bad
+entities:
+  note:
+    fields:
+      summary:
+        type: string
+        computed: 'missing + 1'
+"#;
+    let invalid = load_model_str(invalid_source, DocumentFormat::Yaml).unwrap_err();
+    assert!(matches!(invalid, RuntimeError::InvalidModel(_)));
+}
+
+#[tokio::test]
+async fn startup_migration_failure_aborts_and_backfills_can_be_configured() {
+    let shared = SharedStorage::new();
+    let model_v1 = load_model_str(BASE_MODEL, DocumentFormat::Yaml).unwrap();
+    let runtime = Runtime::new(
+        Box::new(shared.clone()),
+        model_v1,
+        RuntimeOptions::default(),
+    )
+    .await
+    .expect("initial start");
+    let app = runtime.router();
+    let (status, _) = call(
+        &app,
+        Method::POST,
+        "/api/entities/note",
+        Some(json!({"fields": {"title": "Existing"}})),
+    )
+    .await;
+    assert_eq!(status, StatusCode::CREATED);
+
+    let failing_source = BASE_MODEL.replace(
+        "      summary:",
+        "      code:\n        type: string\n        required: true\n      summary:",
+    );
+    let failing_model = load_model_str(&failing_source, DocumentFormat::Yaml).unwrap();
+    let result = Runtime::new(
+        Box::new(shared.clone()),
+        failing_model.clone(),
+        RuntimeOptions::default(),
+    )
+    .await;
+    assert!(matches!(
+        result,
+        Err(RuntimeError::Storage(DataError::ConstraintViolation {
+            kind: ConstraintKind::NotNull,
+            ..
+        }))
+    ));
+    let state = shared.schema_state().await.unwrap();
+    assert_eq!(state.active_model.as_ref().unwrap().version, 1);
+    assert_eq!(state.migrations.len(), 2);
+    assert_eq!(
+        state.migrations.last().unwrap().status,
+        dadl_data::MigrationStatus::Failed
+    );
+
+    let mut backfills = std::collections::BTreeMap::new();
+    backfills.insert(
+        "note.code".to_string(),
+        dadl_data::DataValue::String("C1".to_string()),
+    );
+    let runtime_backfilled = Runtime::new(
+        Box::new(shared.clone()),
+        failing_model,
+        RuntimeOptions {
+            allow_destructive: false,
+            backfills,
+        },
+    )
+    .await
+    .expect("backfilled start");
+    assert_eq!(runtime_backfilled.model().version, 2);
+    let app_backfilled = runtime_backfilled.router();
+    let (status, listed) = call(
+        &app_backfilled,
+        Method::GET,
+        "/api/entities/note?limit=10&offset=0",
+        None,
+    )
+    .await;
+    assert_eq!(status, StatusCode::OK);
+    assert_eq!(listed["total"], 1);
+    assert_eq!(listed["items"][0]["fields"]["code"], "C1");
+}

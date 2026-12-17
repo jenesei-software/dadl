@@ -3,9 +3,11 @@
 DADL (Declarative Application Definition Language) is a declarative language and
 platform for describing, validating, and executing applications from one model.
 
-The repository currently implements the first vertical slice of the language
-toolchain: parsing restricted YAML/JSON, building a typed normalized Application
-Model, static semantic validation, and the `dadl check` CLI.
+The repository currently implements the language toolchain (parsing restricted
+YAML/JSON, a typed normalized Application Model, static semantic validation, computed
+fields, and the `dadl check` CLI), the Data Engine with in-memory and PostgreSQL
+adapters, and the first HTTP Runtime API (`dadl-runtime`) over an Issue Tracker
+vertical slice.
 
 High-level concept and roadmap: [`docs/concept.md`](docs/concept.md).
 
@@ -22,6 +24,15 @@ cargo run -p dadl-cli -- check examples/issue-tracker/dadl.yaml
 cargo run -p dadl-cli -- check examples/issue-tracker/dadl.json
 cargo run -p dadl-cli -- check examples/issue-tracker/dadl.yaml --print-model
 cargo run -p dadl-cli -- check examples/issue-tracker/dadl.yaml --format json
+```
+
+Run the HTTP Runtime API against PostgreSQL:
+
+```bash
+cargo run -p dadl-runtime -- \
+  --model examples/issue-tracker/dadl.yaml \
+  --database-url postgres://postgres:postgres@localhost:55432/dadl_test \
+  --bind 127.0.0.1:3000
 ```
 
 Invalid examples live under `examples/invalid/`.
@@ -68,4 +79,6 @@ npx --yes @fission-ai/openspec@1.15.0 validate --all --strict --no-interactive
   contract.
 - [`docs/concept.md`](docs/concept.md) — preliminary platform concept and long-term
   plan.
+- [`docs/runtime.md`](docs/runtime.md) - Runtime HTTP API, schema synchronization,
+  computed-field evaluation, error mapping, and Issue Tracker walkthrough.
 - [`openspec/`](openspec/) — SDD specs, changes, and the `sdd-loop` schema.

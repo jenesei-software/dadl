@@ -338,9 +338,10 @@ analysis time (expression compilation/type matching, dependency cycles; see
 declared non-computed fields plus platform columns, and `_dadl.schema_objects` omits
 computed fields. A standalone typed Expression Engine is implemented in
 `crates/dadl-expressions` (see `docs/expressions.md`) and the Dependency Engine is
-implemented in `crates/dadl-dependencies` (see `docs/dependencies.md`); attaching
-evaluated computed values to Data Engine reads and storage materialization remain
-follow-up components.
+implemented in `crates/dadl-dependencies` (see `docs/dependencies.md`). Evaluating
+computed fields on runtime API read responses is implemented in `crates/dadl-runtime`
+(see `docs/runtime.md`); storage materialization and query pushdown remain follow-up
+components.
 
 ### 8.2 No filter, sort, or pagination on computed fields
 
@@ -373,6 +374,11 @@ The logical port and adapters implemented so far:
   safe schema-plan application with migration history/model activation, transactional
   CRUD/queries, PostgreSQL SQLSTATE error mapping, and env-gated conformance tests
   against real PostgreSQL (`DADL_TEST_DATABASE_URL`).
+- **`crates/dadl-runtime`** — `Runtime` startup schema synchronization, computed-field
+  evaluation on API reads (dependency chains and nested reference paths with
+  null-object/cycle/depth guards), axum CRUD/list/query endpoints with transactional
+  mutations, typed JSON mapping, structured errors, and Issue Tracker vertical-slice
+  tests against in-memory and PostgreSQL storage (`docs/runtime.md`).
 
 Planned/remaining follow-ups:
 
@@ -389,10 +395,13 @@ Planned/remaining follow-ups:
    `crates/dadl-expressions`; **`add-dependency-engine`** — dependency graph/order and
    incremental recomputation implemented in `crates/dadl-dependencies`;
    **`add-computed-fields`** — computed-field syntax/validation and virtual storage
-   policy implemented; record-level computed evaluation and materialization remain
-   follow-ups.
+   policy implemented; **`implement-runtime-api`** — record-level computed evaluation
+   on API reads implemented in `crates/dadl-runtime`; computed filter/sort
+   pushdown and storage materialization remain follow-ups.
 5. **`add-permissions`** — authorization policy and query-level filtering.
-6. **Runtime API / Issue Tracker vertical slice** — HTTP API and end-to-end demo.
+6. **Runtime API / Issue Tracker vertical slice** — implemented in `crates/dadl-runtime`
+   with PostgreSQL and in-memory integration tests and `docs/runtime.md`; auth, CORS,
+   TLS, pooling/reconnect, workflows, and UI/Studio remain follow-ups.
 
 ## 10. Adapter conformance checklist
 

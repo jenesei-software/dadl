@@ -8,6 +8,7 @@ members = [
   "crates/dadl-data-postgres",
   "crates/dadl-expressions",
   "crates/dadl-dependencies",
+  "crates/dadl-runtime",
   "crates/dadl-cli",
 ]
 
@@ -17,9 +18,11 @@ edition = "2024"
 
 [workspace.dependencies]
 async-trait = "0.1"
+axum = "0.8"
 clap = { version = "4", features = ["derive"] }
 dadl-analyzer = { path = "crates/dadl-analyzer" }
 dadl-data = { path = "crates/dadl-data" }
+dadl-data-postgres = { path = "crates/dadl-data-postgres" }
 dadl-dependencies = { path = "crates/dadl-dependencies" }
 dadl-expressions = { path = "crates/dadl-expressions" }
 dadl-model = { path = "crates/dadl-model" }

@@ -1,0 +1,204 @@
+# DADL Runtime API
+
+`dadl-runtime` is the HTTP runtime over the DADL Data Engine. It loads and analyzes a
+DADL model, synchronizes its schema to a `StoragePort`, exposes CRUD/list/query
+endpoints, and attaches evaluated computed fields to record responses.
+
+## Crates and wiring
+
+- Library crate `dadl-runtime` (`Runtime`, `RuntimeOptions`, `RuntimeError`, `router`)
+  works with any `StoragePort` (in-memory for tests, PostgreSQL for real runs).
+- Binary `dadl-runtime` connects to PostgreSQL through `dadl-data-postgres` and serves
+  the axum router.
+- `Runtime` owns `Arc<tokio::sync::Mutex<Box<dyn StoragePort>>>`; mutating endpoints
+  run inside `begin_transaction`/`commit_transaction` (rollback on error) and all
+  storage access is serialized by the runtime mutex.
+- Per-entity computed expressions are compiled with `dadl-expressions` and ordered
+  with a `dadl-dependencies` `DependencyGraph` at startup.
+
+## Binary usage
+
+```bash
+cargo run -p dadl-runtime -- \
+  --model examples/issue-tracker/dadl.yaml \
+  --database-url postgres://postgres:postgres@localhost:55432/dadl_test \
+  --bind 127.0.0.1:3000
+```
+
+Flags:
+
+| Flag | Meaning |
+|---|---|
+| `--model <path>` | Required `.yaml`, `.yml`, or `.json` DADL model |
+| `--database-url <url>` | Required PostgreSQL connection URL |
+| `--app-id <id>` | Storage app id; defaults to `model.application.id` and must match it |
+| `--bind <addr>` | HTTP bind address, default `127.0.0.1:3000` |
+| `--allow-destructive` | Opt in to destructive schema changes at startup |
+
+The binary has no backfill-value CLI flag; library users can supply
+`RuntimeOptions.backfills` (`BTreeMap<String, DataValue>`, keyed by
+`"<entity>.<field>"`).
+
+## Startup and schema synchronization
+
+1. Load and analyze the model (`load_model` / `load_model_str`) with
+   `dadl-analyzer`. Invalid documents abort startup with `RuntimeError::InvalidModel`
+   containing diagnostics.
+2. Read `storage.schema_state()`.
+3. Compare the parsed model with the active model after normalizing `version` to `0`
+   (`canonical_without_version`). Identical content skips migration and reuses the
+   active model (its stored version is kept).
+4. When the model is new or changed, the runtime sets target `version` to
+   `active.version + 1` (or keeps the parsed version for initial bootstrap), plans with
+   `SchemaPlanner::plan_with_backfills(current, target, &options.backfills)`, and
+   applies the plan with `ApplyOptions { allow_destructive }`.
+5. Schema or migration failures abort startup (`RuntimeError::Storage`); the runtime
+   does not serve requests when startup fails.
+6. Build per-entity computed runtimes for the effective model.
+
+`Runtime::schema_state()` exposes the active model and migration history for
+operational checks and tests.
+
+## HTTP endpoints
+
+| Method | Path | Purpose | Success |
+|---|---|---|---|
+| `GET` | `/health` | Liveness | `200 {"status":"ok"}` |
+| `GET` | `/api/model` | Effective active `ApplicationModel` | `200` model JSON |
+| `GET` | `/api/entities/{entity}` | List with `?limit=&offset=` (defaults 50/0) | `200` page |
+| `POST` | `/api/entities/{entity}` | Insert record | `201` record |
+| `POST` | `/api/entities/{entity}/query` | Typed filtered/sorted page | `200` page |
+| `GET` | `/api/entities/{entity}/{id}` | Read record | `200` record |
+| `PATCH` | `/api/entities/{entity}/{id}` | Optimistic update | `200` record |
+| `DELETE` | `/api/entities/{entity}/{id}?version=n` | Optimistic delete | `204` |
+
+### Record JSON
+
+Responses use:
+
+```json
+{
+  "id": "uuid",
+  "version": 1,
+  "extra": {"tag": "vip"},
+  "fields": {"title": "Fix bug", "status": "open"},
+  "computed": {"display": "Fix bug [open]", "assignee_label": "Unassigned"}
+}
+```
+
+- Create body: `{ "fields": { ... }, "extra": { ... } }` (`extra` defaults to `{}`).
+- Patch body: `{ "version": n, "fields": { ... }, "extra": { ... } }` (`fields`
+  optional; `extra` when present replaces the stored extra JSON).
+- Delete requires the `version` query parameter.
+- List returns `{ "items": [...], "total": n, "limit": l, "offset": o }` with computed
+  fields on each item.
+
+### Typed query body
+
+`POST /api/entities/{entity}/query` accepts:
+
+```json
+{
+  "filters": [
+    {"field": "status", "op": "eq", "value": "in_progress"},
+    {"field": "assignee", "op": "isnull", "value": true}
+  ],
+  "sort": [{"field": "title", "direction": "asc"}],
+  "limit": 50,
+  "offset": 0
+}
+```
+
+- Filters are ANDed; operators are `eq`, `ne`, `lt`, `lte`, `gt`, `gte`, `in`
+  (array value), and `isnull` (boolean, default `true`).
+- `sort` entries accept `asc` (default) or `desc`.
+- `limit`/`offset` must be non-negative integers in `u32` range.
+- Unknown fields, computed fields, unknown operators, wrong literal types, or bad
+  pagination return `400 INVALID_QUERY`.
+
+## JSON type mapping
+
+| DADL type | Response JSON | Request JSON |
+|---|---|---|
+| `string`, `email`, `text`, `enum` | string | string |
+| `integer` | number | number |
+| `decimal` | string (precision preserved) | string or number |
+| `boolean` | boolean | boolean |
+| `date` | string | string |
+| `datetime` | string | string |
+| `reference` | UUID string | UUID string |
+| null | `null` | `null` |
+
+`extra` is opaque JSON and is returned as stored (default `{}`). Unknown fields and
+computed fields are rejected on writes with `400 SCHEMA_CONFLICT`. Missing required
+fields and constraint violations map to structured 422 errors.
+
+## Computed-field evaluation
+
+- Computed expressions are compiled per entity at startup; dependency chains among
+  computed fields are evaluated in topological order.
+- Stored fields become evaluation context values. Reference fields are resolved by
+  reading the target record from storage recursively (depth limit 8).
+- Null, missing, or cyclic references evaluate to a null-shaped object for the target
+  entity, so nested paths like `assignee.name` yield `null` and `coalesce` can apply
+  fallbacks. Cycles are guarded per `(entity, id)` path.
+- Results are attached under `computed` in create/read/update/list/query responses;
+  they are never stored or materialized.
+- Writes containing computed fields are rejected (`400 SCHEMA_CONFLICT`); filters or
+  sorts on computed fields are rejected (`400 INVALID_QUERY`).
+
+## Error responses
+
+All errors use:
+
+```json
+{"error": {"code": "INVALID_QUERY", "message": "unknown query field `nope`"}}
+```
+
+| Status | Codes |
+|---|---|
+| `400` | `INVALID_QUERY`, `SCHEMA_CONFLICT`, `INVALID_BODY`, `INVALID_JSON`, `INVALID_ID` |
+| `404` | `NOT_FOUND` |
+| `409` | `UNIQUE_VIOLATION`, `FOREIGN_KEY_VIOLATION`, `CONCURRENCY_CONFLICT`, `MIGRATION_REQUIRED` |
+| `422` | `NOT_NULL_VIOLATION`, `CHECK_VIOLATION` |
+| `501` | `UNSUPPORTED_CAPABILITY` |
+| `500` | `ADAPTER_FAILURE`, `COMPUTED_EVALUATION_ERROR`, `RUNTIME_ERROR` |
+
+## Issue Tracker vertical slice
+
+`examples/issue-tracker/dadl.yaml` and `.json` declare two computed fields on `issue`:
+
+```yaml
+display:
+  type: string
+  computed: 'concat(title, " [", coalesce(status, "open"), "]")'
+assignee_label:
+  type: string
+  computed: 'coalesce(assignee.name, "Unassigned")'
+```
+
+Quick HTTP walkthrough against a running server:
+
+```bash
+curl -s localhost:3000/api/model
+curl -s -X POST localhost:3000/api/entities/role -H 'content-type: application/json' \
+  -d '{"fields":{"name":"developer"}}'
+curl -s -X POST localhost:3000/api/entities/user -H 'content-type: application/json' \
+  -d '{"fields":{"name":"Alice","email":"alice@example.com"}}'
+curl -s -X POST localhost:3000/api/entities/issue -H 'content-type: application/json' \
+  -d '{"fields":{"title":"Fix bug"}}'
+```
+
+The integration tests (`crates/dadl-runtime/tests/runtime_api.rs` and
+`postgres_runtime.rs`) cover role/user/issue creation, computed values, update with
+version checks, filtered/sorted queries, delete, identical restart skipping migration,
+model upgrade bumping revision, and PostgreSQL startup failure rollback.
+
+## Known limitations and follow-ups
+
+- No authentication, permissions, CORS, TLS, rate limiting, workflows, or UI/Studio.
+- Computed filter/sort/materialization/pushdown is not implemented; the API rejects
+  computed fields in queries and writes.
+- One mutex-serialized storage connection; no connection pooling or reconnect logic.
+- Backfill values and destructive opt-in are configured at library startup; no
+  workflow-driven schema migration UI.
