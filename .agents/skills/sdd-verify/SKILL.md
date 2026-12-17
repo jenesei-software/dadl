@@ -19,8 +19,10 @@ evidence collection, not a confidence statement.
    `npx --yes @fission-ai/openspec@1.15.0 status --change "<change-name>" --json`
    and confirm its schema is `sdd-loop`.
 3. Read every planning artifact, the relevant implementation, and the tests. Confirm
-   that `tasks.md` exists and contains no open `- [ ]` checkbox. If implementation or
-   tasks are incomplete, stop and recommend `$openspec-apply-change <change-name>`.
+   that `tasks.md` exists and contains no open `- [ ]` checkbox, including the
+   `Documentation` section when the plan lists documentation impact. If implementation,
+   documentation, or tasks are incomplete, stop and recommend
+   `$openspec-apply-change <change-name>`.
 4. Get the current verification template and rules:
 
    ```bash

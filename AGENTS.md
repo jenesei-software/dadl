@@ -8,6 +8,8 @@ DADL (Declarative Application Definition Language). The repository is new and it
 
 Specify behavior with the OpenSpec `sdd-loop` loop before implementing it. Start a change with `$sdd-start`, return findings to the loop with `$sdd-rework`, and verify with `$sdd-verify` only after tasks are complete. Artifacts live under `openspec/`; the SDD state guard is `scripts/sdd-state.mjs`.
 
+Documentation is part of implementation: record documentation impact in `plan.md` by naming affected files (`README.md`, `AGENTS.md`, `.agents/rules/`, docs, diagrams) or stating `None.`, cover required updates in the `Documentation` section of `tasks.md`, and close those tasks before verification.
+
 SDD tooling runs on Node.js only:
 
 - OpenSpec CLI: `npx --yes @fission-ai/openspec@1.15.0 <command>` (pinned version, no global install required).

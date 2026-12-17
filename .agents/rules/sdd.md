@@ -19,9 +19,19 @@ Follow the phases in order:
 3. `plan` - create `plan.md` from the actual project structure.
 4. `tasks` - create `tasks.md` with small, verifiable steps.
 5. `implement` - change code strictly according to the plan.
-6. `verify` - create `verify.md` with evidence for every criterion.
+6. `documentation` - update the docs affected by the change as a task in `tasks.md`.
+7. `verify` - create `verify.md` with evidence for every criterion.
 
 Do not guess material requirements. Return a question to `clarify.md` whenever its answer affects behavior, architecture, compatibility, or implementation scope.
+
+## Documentation
+
+Documentation is part of implementation, not a separate artifact or verification gate:
+
+- `plan.md` declares a `Documentation impact` section naming the files to update (README, `AGENTS.md`, `.agents/rules/`, wiki, diagrams) or explicitly stating `None.`;
+- `tasks.md` includes a `Documentation` section with verifiable checkboxes whenever the impact is non-empty; omit the section only for `None.`;
+- implementation is complete only after the documentation tasks are closed, and the SDD state guard blocks `verify.md` while any task remains open;
+- documentation changes that alter the code or workflow are verified with the same evidence rules as code (command output, rendered page, or explicit review note).
 
 ## Change budget
 

@@ -23,4 +23,5 @@ operations:
   apply:
     guidance:
       - Run the SDD state check before declaring implementation complete
+      - Update the documentation listed in plan.md and tasks.md before verification
       - Add a regression scenario before fixing a discovered bug

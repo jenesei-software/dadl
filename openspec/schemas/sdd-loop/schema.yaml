@@ -50,9 +50,10 @@ artifacts:
     instruction: |
       Plan phase. First confirm that clarify.md contains no open BLOCKER questions.
       Describe the smallest viable technical approach grounded in the actual project,
-      affected files, key decisions and alternatives, compatibility, risks and
-      mitigations, rollback, and exact verification steps. Return new material
-      decision points to clarify instead of resolving them silently.
+      affected files, documentation impact, key decisions and alternatives,
+      compatibility, risks and mitigations, rollback, and exact verification steps.
+      Name the documentation files the change must update, or explicitly state "None."
+      Return new material decision points to clarify instead of resolving them silently.
     requires:
       - clarify
 
@@ -63,6 +64,8 @@ artifacts:
     instruction: |
       Tasks phase. Break plan.md into small verifiable steps in dependency order.
       Every step must be a checkbox in the form - [ ] X.Y and name its verification.
+      Include a Documentation section covering updates required by plan.md; omit it
+      only when plan.md explicitly declares no documentation impact.
       Do not introduce design decisions that are absent from plan.md.
     requires:
       - specs
@@ -73,8 +76,9 @@ artifacts:
     description: Evidence-based comparison of implementation and specification
     template: verify.md
     instruction: |
-      Verify phase. Create this artifact only after implementation and after all
-      tasks.md checkboxes are complete. For every acceptance criterion and OpenSpec
+      Verify phase. Create this artifact only after implementation and documentation
+      updates are complete and all tasks.md checkboxes are closed. For every
+      acceptance criterion and OpenSpec
       scenario, record the result and verifiable evidence: a test, command, log,
       or observation. Record CURRENT status, the verification cycle, and the
       planning and implementation fingerprints printed by the project command.
@@ -89,6 +93,7 @@ apply:
   instruction: |
     Implement phase. Read proposal, specs, clarify, plan, and tasks.
     Complete tasks in order and check each box only after verification.
+    Update the documentation listed in plan.md and tasks.md together with the code.
     If a new material uncertainty appears, stop and return to clarify or plan.
     Add a regression scenario before fixing a discovered bug. Do not create
-    verify.md until code implementation is complete.
+    verify.md until code implementation and documentation updates are complete.

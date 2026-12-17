@@ -8,6 +8,10 @@
 
 - <!-- ... -->
 
+## Documentation impact
+
+- <!-- Files to update (README, AGENTS.md, rules, wiki, diagrams) and what changes, or "None." -->
+
 ## Decisions and alternatives
 
 - <!-- Decision → why this option was selected. -->
