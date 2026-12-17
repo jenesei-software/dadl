@@ -327,18 +327,25 @@ Until then, any request or model implication to materialize a computed field ret
 
 ## 9. Follow-up changes and implementation status
 
-The logical port and in-memory conformance adapter are implemented in
-`crates/dadl-data`: `StoragePort`, `InMemoryStorage`, logical DTOs, capability and
-error types, query/schema-plan types, and conformance tests. No PostgreSQL or SQL
-driver dependency is present yet. Planned/remaining follow-ups:
+The logical port and adapters implemented so far:
+
+- **`crates/dadl-data`** — `StoragePort`, logical DTOs, capability/error types,
+  query/schema-plan types, and `InMemoryStorage` conformance adapter (no provider
+  dependency).
+- **`crates/dadl-data-postgres`** — `PostgresStorage` over `tokio-postgres` + `tokio`
+  (`NoTls`), `_dadl` bootstrap and app schema isolation, PostgreSQL DDL mapping,
+  safe schema-plan application with migration history/model activation, transactional
+  CRUD/queries, PostgreSQL SQLSTATE error mapping, and env-gated conformance tests
+  against real PostgreSQL (`DADL_TEST_DATABASE_URL`).
+
+Planned/remaining follow-ups:
 
 1. **`add-rename-stable-identifiers`** (language/Application Model) — explicit stable
    ids independent of entity/field names so renames are lossless.
-2. **`implement-data-engine-port`** — implemented in `crates/dadl-data`: logical DTOs,
-   `StoragePort`, capability/error types, query/schema-plan types, and
-   `InMemoryStorage` conformance adapter.
-3. **`implement-postgres-data-adapter`** — PostgreSQL adapter, `_dadl` bootstrap,
-   schema planner/executor, DDL mapping, query translation, and conformance tests.
+2. **`implement-data-engine-port`** — implemented in `crates/dadl-data`.
+3. **`implement-postgres-data-adapter`** — implemented in `crates/dadl-data-postgres`;
+   connection pooling/reconnect/TLS, automatic schema planner diff engine, and
+   backfill transformation execution remain follow-ups.
 4. **`add-expression-engine`** and **`add-dependency-engine`** — expression evaluation
    and dependency graph; later materialization design.
 5. **`add-permissions`** — authorization policy and query-level filtering.

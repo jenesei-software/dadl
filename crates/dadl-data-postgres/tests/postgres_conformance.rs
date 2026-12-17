@@ -1,0 +1,749 @@
+use dadl_data::{
+    ApplyOptions, ChangeClass, ComparisonOperator, ConstraintKind, DataError, DataValue, Filter,
+    NewRecord, PageRequest, Query, RecordPatch, SchemaChange, SchemaChangeKind, SchemaPlan, Sort,
+    StoragePort,
+};
+use dadl_data_postgres::PostgresStorage;
+use dadl_model::{
+    ApplicationMeta, ApplicationModel, DefaultValue, EntityModel, FieldModel, FieldType,
+};
+use serde_json::json;
+use std::collections::BTreeMap;
+use uuid::Uuid;
+
+fn field(id: &str, field_type: FieldType) -> FieldModel {
+    FieldModel::new(id, field_type)
+}
+
+fn entity(name: &str, fields: Vec<(&str, FieldModel)>) -> EntityModel {
+    let fields = fields
+        .into_iter()
+        .map(|(field_name, model)| (field_name.to_string(), model))
+        .collect();
+    EntityModel {
+        id: format!("entity:{name}"),
+        fields,
+    }
+}
+
+fn base_model(app_id: &str) -> ApplicationModel {
+    let mut role_name = field("field:role.name", FieldType::String);
+    role_name.required = true;
+
+    let mut user_name = field("field:user.name", FieldType::String);
+    user_name.required = true;
+    let mut user_email = field("field:user.email", FieldType::Email);
+    user_email.required = true;
+    user_email.unique = true;
+    let mut user_role = field("field:user.role", FieldType::Reference);
+    user_role.target = Some("role".to_string());
+    let mut user_status = field("field:user.status", FieldType::Enum);
+    user_status.values = Some(vec!["active".to_string(), "inactive".to_string()]);
+    user_status.default = Some(DefaultValue::String("active".to_string()));
+
+    let mut issue_title = field("field:issue.title", FieldType::String);
+    issue_title.required = true;
+    let mut issue_priority = field("field:issue.priority", FieldType::Integer);
+    issue_priority.default = Some(DefaultValue::Integer(1));
+    let mut issue_assignee = field("field:issue.assignee", FieldType::Reference);
+    issue_assignee.target = Some("user".to_string());
+
+    let mut entities = BTreeMap::new();
+    entities.insert(
+        "role".to_string(),
+        entity("role", vec![("name", role_name)]),
+    );
+    entities.insert(
+        "user".to_string(),
+        entity(
+            "user",
+            vec![
+                ("name", user_name),
+                ("email", user_email),
+                ("role", user_role),
+                ("status", user_status),
+            ],
+        ),
+    );
+    entities.insert(
+        "issue".to_string(),
+        entity(
+            "issue",
+            vec![
+                ("title", issue_title),
+                ("priority", issue_priority),
+                ("assignee", issue_assignee),
+            ],
+        ),
+    );
+    ApplicationModel {
+        version: 1,
+        application: ApplicationMeta {
+            id: app_id.to_string(),
+            name: "Postgres Conformance".to_string(),
+        },
+        entities,
+    }
+}
+
+fn fields(entries: Vec<(&str, DataValue)>) -> BTreeMap<String, DataValue> {
+    entries
+        .into_iter()
+        .map(|(name, value)| (name.to_string(), value))
+        .collect()
+}
+
+async fn raw_client(url: &str) -> tokio_postgres::Client {
+    let (client, connection) = tokio_postgres::connect(url, tokio_postgres::NoTls)
+        .await
+        .expect("raw postgres connection");
+    tokio::spawn(async move {
+        let _ = connection.await;
+    });
+    client
+}
+
+#[tokio::test]
+async fn postgres_adapter_conformance() {
+    let url = match std::env::var("DADL_TEST_DATABASE_URL") {
+        Ok(value) if !value.trim().is_empty() => value,
+        _ => {
+            eprintln!("skipping postgres conformance: DADL_TEST_DATABASE_URL is not set");
+            return;
+        }
+    };
+    let app_id = format!("pt-{}", Uuid::new_v4().simple());
+    let mut storage = PostgresStorage::connect(&url, &app_id)
+        .await
+        .expect("connect postgres adapter");
+    let schema = storage.schema_name().to_string();
+    let raw = raw_client(&url).await;
+
+    let capabilities = storage.capabilities();
+    assert!(capabilities.transactions);
+    assert!(capabilities.transactional_ddl);
+    assert!(capabilities.json_extension);
+    assert!(capabilities.sort);
+    assert!(capabilities.pagination);
+    assert!(capabilities.optimistic_concurrency);
+    assert!(
+        capabilities
+            .schema_change_classes
+            .contains(&ChangeClass::Additive)
+    );
+    assert!(
+        capabilities
+            .schema_change_classes
+            .contains(&ChangeClass::Destructive)
+    );
+    assert!(
+        !capabilities
+            .schema_change_classes
+            .contains(&ChangeClass::Backfill)
+    );
+
+    // `_dadl` bootstrap and isolation.
+    let dadl_tables: Vec<String> = raw
+        .query(
+            "SELECT table_name::text FROM information_schema.tables \
+             WHERE table_schema = '_dadl' ORDER BY table_name",
+            &[],
+        )
+        .await
+        .unwrap()
+        .into_iter()
+        .map(|row| row.get(0))
+        .collect();
+    assert_eq!(
+        dadl_tables,
+        vec![
+            "applications",
+            "model_versions",
+            "schema_migrations",
+            "schema_objects"
+        ]
+    );
+    let registered_schema: String = raw
+        .query_one(
+            "SELECT schema_name::text FROM _dadl.applications WHERE app_id = $1::text",
+            &[&app_id],
+        )
+        .await
+        .unwrap()
+        .get(0);
+    assert_eq!(registered_schema, schema);
+
+    // Initial schema plan + DDL mapping.
+    let initial = SchemaPlan::initial(base_model(&app_id));
+    let record = storage
+        .apply_schema_plan(initial, ApplyOptions::default())
+        .await
+        .unwrap();
+    assert_eq!(record.status, dadl_data::MigrationStatus::Applied);
+    assert_eq!(record.plan_hash.len(), 64);
+
+    let columns: Vec<(String, String)> = raw
+        .query(
+            "SELECT column_name::text, data_type::text FROM information_schema.columns \
+             WHERE table_schema = $1::text AND table_name = 'issue' ORDER BY column_name",
+            &[&schema],
+        )
+        .await
+        .unwrap()
+        .into_iter()
+        .map(|row| (row.get(0), row.get(1)))
+        .collect();
+    let column_map: BTreeMap<String, String> = columns.into_iter().collect();
+    assert_eq!(column_map.get("_id").map(String::as_str), Some("uuid"));
+    assert_eq!(
+        column_map.get("_version").map(String::as_str),
+        Some("bigint")
+    );
+    assert_eq!(column_map.get("_extra").map(String::as_str), Some("jsonb"));
+    assert_eq!(column_map.get("title").map(String::as_str), Some("text"));
+    assert_eq!(
+        column_map.get("priority").map(String::as_str),
+        Some("bigint")
+    );
+    assert_eq!(column_map.get("assignee").map(String::as_str), Some("uuid"));
+
+    let fk_restrict: String = raw
+        .query_one(
+            "SELECT confdeltype::text FROM pg_constraint c \
+             JOIN pg_class t ON t.oid = c.conrelid \
+             JOIN pg_namespace n ON n.oid = t.relnamespace \
+             WHERE n.nspname = $1::text AND t.relname = 'issue' AND c.contype = 'f'",
+            &[&schema],
+        )
+        .await
+        .unwrap()
+        .get(0);
+    assert_eq!(fk_restrict, "r");
+    let check_count: i64 = raw
+        .query_one(
+            "SELECT count(*) FROM pg_constraint c \
+             JOIN pg_class t ON t.oid = c.conrelid \
+             JOIN pg_namespace n ON n.oid = t.relnamespace \
+             WHERE n.nspname = $1::text AND t.relname = 'user' AND c.contype = 'c'",
+            &[&schema],
+        )
+        .await
+        .unwrap()
+        .get(0);
+    assert!(check_count >= 1);
+
+    let logical_mappings: Vec<(String, String)> = raw
+        .query(
+            "SELECT logical_id::text, physical_name::text FROM _dadl.schema_objects \
+             WHERE app_id = $1::text AND dropped_version IS NULL ORDER BY logical_id",
+            &[&app_id],
+        )
+        .await
+        .unwrap()
+        .into_iter()
+        .map(|row| (row.get(0), row.get(1)))
+        .collect();
+    assert!(logical_mappings.contains(&("entity:issue".to_string(), "issue".to_string())));
+    assert!(logical_mappings.contains(&("field:issue.title".to_string(), "title".to_string())));
+
+    // CRUD, defaults, transaction commit/rollback, outside-transaction failure.
+    let outside_error = storage
+        .insert(
+            "role",
+            NewRecord::new(fields(vec![(
+                "name",
+                DataValue::String("Nope".to_string()),
+            )])),
+        )
+        .await
+        .unwrap_err();
+    assert!(matches!(outside_error, DataError::AdapterFailure { .. }));
+
+    storage.begin_transaction().await.unwrap();
+    let admin = storage
+        .insert(
+            "role",
+            NewRecord::new(fields(vec![(
+                "name",
+                DataValue::String("Admin".to_string()),
+            )])),
+        )
+        .await
+        .unwrap();
+    let alice = storage
+        .insert(
+            "user",
+            NewRecord::new(fields(vec![
+                ("name", DataValue::String("Alice".to_string())),
+                ("email", DataValue::String("alice@example.com".to_string())),
+                ("role", DataValue::Uuid(admin.id)),
+            ])),
+        )
+        .await
+        .unwrap();
+    let issue = storage
+        .insert(
+            "issue",
+            NewRecord::new(fields(vec![(
+                "title",
+                DataValue::String("First".to_string()),
+            )]))
+            .with_extra(json!({"source": "import"})),
+        )
+        .await
+        .unwrap();
+    assert_eq!(
+        alice.fields.get("status"),
+        Some(&DataValue::String("active".to_string()))
+    );
+    assert_eq!(issue.fields.get("priority"), Some(&DataValue::Integer(1)));
+    assert_eq!(issue.extra, json!({"source": "import"}));
+    storage.commit_transaction().await.unwrap();
+
+    storage.begin_transaction().await.unwrap();
+    storage
+        .insert(
+            "role",
+            NewRecord::new(fields(vec![(
+                "name",
+                DataValue::String("Temp".to_string()),
+            )])),
+        )
+        .await
+        .unwrap();
+    storage.rollback_transaction().await.unwrap();
+    let roles = storage
+        .query("role", &Query::new(PageRequest::new(10, 0)))
+        .await
+        .unwrap();
+    assert_eq!(roles.total, 1);
+
+    // Optimistic concurrency + extra/version increments.
+    storage.begin_transaction().await.unwrap();
+    let updated = storage
+        .update(
+            "role",
+            admin.id,
+            1,
+            RecordPatch::new(fields(vec![(
+                "name",
+                DataValue::String("Owner".to_string()),
+            )])),
+        )
+        .await
+        .unwrap();
+    assert_eq!(updated.version, 2);
+    storage.commit_transaction().await.unwrap();
+
+    storage.begin_transaction().await.unwrap();
+    let stale = storage
+        .update(
+            "role",
+            admin.id,
+            1,
+            RecordPatch::new(fields(vec![(
+                "name",
+                DataValue::String("Stale".to_string()),
+            )])),
+        )
+        .await
+        .unwrap_err();
+    assert!(matches!(stale, DataError::ConcurrencyConflict { .. }));
+    storage.rollback_transaction().await.unwrap();
+    let stored_role = storage.get("role", admin.id).await.unwrap().unwrap();
+    assert_eq!(stored_role.version, 2);
+    assert_eq!(
+        stored_role.fields.get("name"),
+        Some(&DataValue::String("Owner".to_string()))
+    );
+
+    // Local validation: required, type, enum.
+    storage.begin_transaction().await.unwrap();
+    let missing_name = storage
+        .insert(
+            "user",
+            NewRecord::new(fields(vec![(
+                "email",
+                DataValue::String("noname@example.com".to_string()),
+            )])),
+        )
+        .await
+        .unwrap_err();
+    assert!(matches!(
+        missing_name,
+        DataError::ConstraintViolation {
+            kind: ConstraintKind::NotNull,
+            ..
+        }
+    ));
+    let wrong_type = storage
+        .insert(
+            "issue",
+            NewRecord::new(fields(vec![
+                ("title", DataValue::String("Bad".to_string())),
+                ("priority", DataValue::String("high".to_string())),
+            ])),
+        )
+        .await
+        .unwrap_err();
+    assert!(matches!(
+        wrong_type,
+        DataError::ConstraintViolation {
+            kind: ConstraintKind::Check,
+            ..
+        }
+    ));
+    let bad_enum = storage
+        .insert(
+            "user",
+            NewRecord::new(fields(vec![
+                ("name", DataValue::String("Bob".to_string())),
+                ("email", DataValue::String("bob@example.com".to_string())),
+                ("status", DataValue::String("blocked".to_string())),
+            ])),
+        )
+        .await
+        .unwrap_err();
+    assert!(matches!(
+        bad_enum,
+        DataError::ConstraintViolation {
+            kind: ConstraintKind::Check,
+            ..
+        }
+    ));
+    storage.rollback_transaction().await.unwrap();
+
+    // PostgreSQL constraint mapping: unique, FK, delete restrict.
+    storage.begin_transaction().await.unwrap();
+    let duplicate = storage
+        .insert(
+            "user",
+            NewRecord::new(fields(vec![
+                ("name", DataValue::String("Alice 2".to_string())),
+                ("email", DataValue::String("alice@example.com".to_string())),
+            ])),
+        )
+        .await
+        .unwrap_err();
+    assert!(matches!(
+        duplicate,
+        DataError::ConstraintViolation {
+            kind: ConstraintKind::Unique,
+            ..
+        }
+    ));
+    storage.rollback_transaction().await.unwrap();
+
+    storage.begin_transaction().await.unwrap();
+    let missing_ref = storage
+        .insert(
+            "user",
+            NewRecord::new(fields(vec![
+                ("name", DataValue::String("Ghost".to_string())),
+                ("email", DataValue::String("ghost@example.com".to_string())),
+                ("role", DataValue::Uuid(Uuid::new_v4())),
+            ])),
+        )
+        .await
+        .unwrap_err();
+    assert!(matches!(
+        missing_ref,
+        DataError::ConstraintViolation {
+            kind: ConstraintKind::ForeignKey,
+            ..
+        }
+    ));
+    storage.rollback_transaction().await.unwrap();
+
+    storage.begin_transaction().await.unwrap();
+    let delete_blocked = storage.delete("role", admin.id, 2).await.unwrap_err();
+    assert!(matches!(
+        delete_blocked,
+        DataError::ConstraintViolation {
+            kind: ConstraintKind::ForeignKey,
+            ..
+        }
+    ));
+    storage.rollback_transaction().await.unwrap();
+
+    // Unknown entity/field.
+    storage.begin_transaction().await.unwrap();
+    let unknown_entity = storage
+        .insert("ghost", NewRecord::new(BTreeMap::new()))
+        .await
+        .unwrap_err();
+    assert!(matches!(
+        unknown_entity,
+        DataError::NotFound { id: None, .. }
+    ));
+    let unknown_field = storage
+        .insert(
+            "role",
+            NewRecord::new(fields(vec![
+                ("name", DataValue::String("X".to_string())),
+                ("ghost", DataValue::String("x".to_string())),
+            ])),
+        )
+        .await
+        .unwrap_err();
+    assert!(matches!(unknown_field, DataError::SchemaConflict { .. }));
+    storage.rollback_transaction().await.unwrap();
+
+    // Queries.
+    storage.begin_transaction().await.unwrap();
+    for (title, priority) in [("b", 2), ("c", 1), ("a", 1)] {
+        storage
+            .insert(
+                "issue",
+                NewRecord::new(fields(vec![
+                    ("title", DataValue::String(title.to_string())),
+                    ("priority", DataValue::Integer(priority)),
+                ])),
+            )
+            .await
+            .unwrap();
+    }
+    storage.commit_transaction().await.unwrap();
+
+    let query = Query::new(PageRequest::new(2, 0))
+        .with_filter(Filter::And(vec![
+            Filter::Compare {
+                field: "priority".to_string(),
+                operator: ComparisonOperator::Gte,
+                value: DataValue::Integer(1),
+            },
+            Filter::In {
+                field: "title".to_string(),
+                values: vec![
+                    DataValue::String("a".to_string()),
+                    DataValue::String("b".to_string()),
+                    DataValue::String("c".to_string()),
+                ],
+            },
+            Filter::IsNull {
+                field: "assignee".to_string(),
+                is_null: true,
+            },
+        ]))
+        .with_sort(vec![Sort::asc("priority"), Sort::asc("title")]);
+    let page = storage.query("issue", &query).await.unwrap();
+    assert_eq!(page.total, 3);
+    assert_eq!(page.limit, 2);
+    assert_eq!(page.offset, 0);
+    let titles: Vec<&str> = page
+        .items
+        .iter()
+        .map(|record| match record.fields.get("title") {
+            Some(DataValue::String(value)) => value.as_str(),
+            _ => panic!("title missing"),
+        })
+        .collect();
+    assert_eq!(titles, vec!["a", "c"]);
+
+    let second_page = storage
+        .query(
+            "issue",
+            &Query::new(PageRequest::new(2, 2))
+                .with_filter(Filter::Compare {
+                    field: "priority".to_string(),
+                    operator: ComparisonOperator::Gte,
+                    value: DataValue::Integer(1),
+                })
+                .with_sort(vec![Sort::asc("priority"), Sort::asc("title")]),
+        )
+        .await
+        .unwrap();
+    assert_eq!(second_page.total, 4);
+    assert_eq!(second_page.items.len(), 2);
+
+    for invalid in [
+        Query::new(PageRequest::new(10, 0)).with_filter(Filter::Compare {
+            field: "ghost".to_string(),
+            operator: ComparisonOperator::Eq,
+            value: DataValue::String("x".to_string()),
+        }),
+        Query::new(PageRequest::new(0, 0)),
+        Query::new(PageRequest::new(PageRequest::MAX_LIMIT + 1, 0)),
+        Query::new(PageRequest::new(10, 0)).with_filter(Filter::Compare {
+            field: "priority".to_string(),
+            operator: ComparisonOperator::Eq,
+            value: DataValue::String("one".to_string()),
+        }),
+        Query::new(PageRequest::new(10, 0)).with_sort(vec![Sort::asc("ghost")]),
+    ] {
+        let error = storage.query("issue", &invalid).await.unwrap_err();
+        assert!(matches!(error, DataError::InvalidQuery { .. }));
+    }
+    assert!(matches!(
+        storage
+            .query("ghost", &Query::new(PageRequest::new(10, 0)))
+            .await,
+        Err(DataError::InvalidQuery { .. })
+    ));
+
+    // Additive schema plan v2.
+    let mut target_v2 = base_model(&app_id);
+    target_v2.version = 2;
+    let mut severity = field("field:issue.severity", FieldType::String);
+    severity.default = Some(DefaultValue::String("normal".to_string()));
+    target_v2
+        .entities
+        .get_mut("issue")
+        .unwrap()
+        .fields
+        .insert("severity".to_string(), severity);
+    let plan_v2 = SchemaPlan::new(
+        Some(1),
+        2,
+        vec![SchemaChange::new(
+            ChangeClass::Additive,
+            SchemaChangeKind::AddField {
+                entity: "issue".to_string(),
+                field: "severity".to_string(),
+            },
+        )],
+        target_v2,
+    );
+    let migration_v2 = storage
+        .apply_schema_plan(plan_v2, ApplyOptions::default())
+        .await
+        .unwrap();
+    assert_eq!(migration_v2.status, dadl_data::MigrationStatus::Applied);
+    let stored_issue = storage.get("issue", issue.id).await.unwrap().unwrap();
+    assert_eq!(
+        stored_issue.fields.get("severity"),
+        Some(&DataValue::String("normal".to_string()))
+    );
+    let state = storage.schema_state().await.unwrap();
+    assert_eq!(state.active_model.as_ref().unwrap().version, 2);
+    assert_eq!(state.migrations.len(), 2);
+
+    // Destructive v3 blocked then applied with opt-in.
+    let mut target_v3 = base_model(&app_id);
+    target_v3.version = 3;
+    target_v3
+        .entities
+        .get_mut("issue")
+        .unwrap()
+        .fields
+        .remove("priority");
+    let plan_v3 = SchemaPlan::new(
+        Some(2),
+        3,
+        vec![SchemaChange::new(
+            ChangeClass::Destructive,
+            SchemaChangeKind::DropField {
+                entity: "issue".to_string(),
+                field: "priority".to_string(),
+            },
+        )],
+        target_v3,
+    );
+    let blocked = storage
+        .apply_schema_plan(plan_v3.clone(), ApplyOptions::default())
+        .await
+        .unwrap_err();
+    assert!(matches!(blocked, DataError::MigrationRequired { .. }));
+    let state = storage.schema_state().await.unwrap();
+    assert_eq!(state.active_model.as_ref().unwrap().version, 2);
+    assert_eq!(
+        state.migrations.last().unwrap().status,
+        dadl_data::MigrationStatus::Failed
+    );
+    let priority_column_count: i64 = raw
+        .query_one(
+            "SELECT count(*) FROM information_schema.columns \
+             WHERE table_schema = $1::text AND table_name = 'issue' AND column_name = 'priority'",
+            &[&schema],
+        )
+        .await
+        .unwrap()
+        .get(0);
+    assert_eq!(priority_column_count, 1);
+
+    storage
+        .apply_schema_plan(
+            plan_v3,
+            ApplyOptions {
+                allow_destructive: true,
+            },
+        )
+        .await
+        .unwrap();
+    let state = storage.schema_state().await.unwrap();
+    assert_eq!(state.active_model.as_ref().unwrap().version, 3);
+    let priority_column_count: i64 = raw
+        .query_one(
+            "SELECT count(*) FROM information_schema.columns \
+             WHERE table_schema = $1::text AND table_name = 'issue' AND column_name = 'priority'",
+            &[&schema],
+        )
+        .await
+        .unwrap()
+        .get(0);
+    assert_eq!(priority_column_count, 0);
+
+    // Backfill unsupported, version mismatch, open transaction conflict.
+    let mut target_v4 = base_model(&app_id);
+    target_v4.version = 4;
+    let mut notes = field("field:issue.notes", FieldType::Text);
+    notes.required = true;
+    target_v4
+        .entities
+        .get_mut("issue")
+        .unwrap()
+        .fields
+        .insert("notes".to_string(), notes);
+    let backfill_plan = SchemaPlan::new(
+        Some(3),
+        4,
+        vec![SchemaChange::new(
+            ChangeClass::Backfill,
+            SchemaChangeKind::AddField {
+                entity: "issue".to_string(),
+                field: "notes".to_string(),
+            },
+        )],
+        target_v4.clone(),
+    );
+    let error = storage
+        .apply_schema_plan(backfill_plan, ApplyOptions::default())
+        .await
+        .unwrap_err();
+    assert!(matches!(error, DataError::UnsupportedCapability { .. }));
+
+    let mismatch_plan = SchemaPlan::new(
+        Some(99),
+        4,
+        vec![SchemaChange::new(
+            ChangeClass::Additive,
+            SchemaChangeKind::AddField {
+                entity: "issue".to_string(),
+                field: "notes".to_string(),
+            },
+        )],
+        target_v4,
+    );
+    let error = storage
+        .apply_schema_plan(mismatch_plan, ApplyOptions::default())
+        .await
+        .unwrap_err();
+    assert!(matches!(error, DataError::MigrationRequired { .. }));
+    let state = storage.schema_state().await.unwrap();
+    assert_eq!(state.active_model.as_ref().unwrap().version, 3);
+    assert!(
+        state
+            .migrations
+            .iter()
+            .any(|migration| migration.status == dadl_data::MigrationStatus::Failed)
+    );
+
+    storage.begin_transaction().await.unwrap();
+    let open_tx_plan = SchemaPlan::initial(base_model(&app_id));
+    let error = storage
+        .apply_schema_plan(open_tx_plan, ApplyOptions::default())
+        .await
+        .unwrap_err();
+    assert!(matches!(error, DataError::SchemaConflict { .. }));
+    storage.rollback_transaction().await.unwrap();
+}

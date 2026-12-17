@@ -1,0 +1,1311 @@
+use crate::ddl::{
+    add_column_sql, add_foreign_key_sql, create_table_sql, drop_column_sql, drop_table_sql,
+    pg_type, quote_ident, schema_name_for_app,
+};
+use crate::sql::{build_query, decode_value, encode_parameter, select_columns};
+use dadl_data::{
+    ApplyOptions, ChangeClass, ComparisonOperator, ConstraintKind, DataError, DataValue, Filter,
+    FilterOperator, IsolationLevel, MigrationRecord, MigrationStatus, NewRecord, Page, PageRequest,
+    Query, Record, RecordId, RecordPatch, SchemaChange, SchemaChangeKind, SchemaPlan, SchemaState,
+    StorageCapabilities, StoragePort,
+};
+use dadl_model::{ApplicationModel, DefaultValue, EntityModel, FieldModel, FieldType};
+use serde_json::Value;
+use sha2::{Digest, Sha256};
+use std::collections::{BTreeMap, BTreeSet};
+use tokio_postgres::Row;
+use tokio_postgres::types::ToSql;
+use uuid::Uuid;
+
+const BOOTSTRAP_SQL: &str = r#"
+CREATE SCHEMA IF NOT EXISTS _dadl;
+CREATE TABLE IF NOT EXISTS _dadl.applications (
+    app_id text PRIMARY KEY,
+    schema_name text NOT NULL UNIQUE,
+    created_at timestamptz NOT NULL DEFAULT now()
+);
+CREATE TABLE IF NOT EXISTS _dadl.model_versions (
+    app_id text NOT NULL REFERENCES _dadl.applications(app_id) ON DELETE CASCADE,
+    version integer NOT NULL,
+    model_hash text NOT NULL,
+    model_json jsonb NOT NULL,
+    status text NOT NULL,
+    is_active boolean NOT NULL DEFAULT FALSE,
+    created_at timestamptz NOT NULL DEFAULT now(),
+    activated_at timestamptz,
+    PRIMARY KEY (app_id, version)
+);
+CREATE UNIQUE INDEX IF NOT EXISTS model_versions_one_active
+    ON _dadl.model_versions (app_id) WHERE is_active;
+CREATE TABLE IF NOT EXISTS _dadl.schema_objects (
+    app_id text NOT NULL REFERENCES _dadl.applications(app_id) ON DELETE CASCADE,
+    logical_id text NOT NULL,
+    kind text NOT NULL,
+    physical_name text NOT NULL,
+    physical_type text NOT NULL,
+    created_version integer NOT NULL,
+    dropped_version integer,
+    PRIMARY KEY (app_id, logical_id)
+);
+CREATE TABLE IF NOT EXISTS _dadl.schema_migrations (
+    id bigserial PRIMARY KEY,
+    app_id text NOT NULL REFERENCES _dadl.applications(app_id) ON DELETE CASCADE,
+    from_version integer,
+    to_version integer NOT NULL,
+    plan_hash text NOT NULL,
+    status text NOT NULL,
+    applied_at timestamptz NOT NULL DEFAULT now(),
+    details text
+);
+"#;
+
+/// PostgreSQL implementation of the logical DADL storage port.
+pub struct PostgresStorage {
+    client: tokio_postgres::Client,
+    app_id: String,
+    schema_name: String,
+    active_model: Option<ApplicationModel>,
+    in_transaction: bool,
+}
+
+impl PostgresStorage {
+    /// Connect to PostgreSQL, bootstrap `_dadl`, register the app schema, and load
+    /// the active Application Model if one exists.
+    pub async fn connect(database_url: &str, app_id: impl Into<String>) -> Result<Self, DataError> {
+        let app_id = app_id.into();
+        let (client, connection) = tokio_postgres::connect(database_url, tokio_postgres::NoTls)
+            .await
+            .map_err(map_pg_error)?;
+        tokio::spawn(async move {
+            let _ = connection.await;
+        });
+        let mut storage = Self {
+            client,
+            app_id,
+            schema_name: String::new(),
+            active_model: None,
+            in_transaction: false,
+        };
+        storage.bootstrap_dadl().await?;
+        storage.schema_name = storage.ensure_application().await?;
+        storage.active_model = storage.load_active_model().await?;
+        Ok(storage)
+    }
+
+    pub fn app_id(&self) -> &str {
+        &self.app_id
+    }
+
+    pub fn schema_name(&self) -> &str {
+        &self.schema_name
+    }
+
+    async fn bootstrap_dadl(&self) -> Result<(), DataError> {
+        self.client
+            .batch_execute(BOOTSTRAP_SQL)
+            .await
+            .map_err(map_pg_error)
+    }
+
+    async fn ensure_application(&self) -> Result<String, DataError> {
+        let schema_name = schema_name_for_app(&self.app_id);
+        let row = self
+            .client
+            .query_one(
+                "INSERT INTO _dadl.applications (app_id, schema_name) VALUES ($1, $2) \
+                 ON CONFLICT (app_id) DO UPDATE SET app_id = EXCLUDED.app_id RETURNING schema_name",
+                &[&self.app_id, &schema_name],
+            )
+            .await
+            .map_err(map_pg_error)?;
+        row.try_get::<_, String>(0).map_err(map_pg_error)
+    }
+
+    async fn load_active_model(&self) -> Result<Option<ApplicationModel>, DataError> {
+        let rows = self
+            .client
+            .query(
+                "SELECT model_json::text FROM _dadl.model_versions WHERE app_id = $1 AND is_active",
+                &[&self.app_id],
+            )
+            .await
+            .map_err(map_pg_error)?;
+        let Some(row) = rows.first() else {
+            return Ok(None);
+        };
+        let json = row.try_get::<_, String>(0).map_err(map_pg_error)?;
+        serde_json::from_str(&json)
+            .map(Some)
+            .map_err(|error| DataError::AdapterFailure {
+                message: format!("stored model_json is invalid: {error}"),
+            })
+    }
+
+    async fn record_failed_migration(&self, plan: &SchemaPlan, message: &str) {
+        let from_version = plan.from_version.map(|version| version as i32);
+        let to_version = plan.to_version as i32;
+        let _ = self
+            .client
+            .execute(
+                "INSERT INTO _dadl.schema_migrations \
+                 (app_id, from_version, to_version, plan_hash, status, details) \
+                 VALUES ($1, $2, $3, $4, 'failed', $5)",
+                &[
+                    &self.app_id,
+                    &from_version,
+                    &to_version,
+                    &plan.plan_hash,
+                    &message,
+                ],
+            )
+            .await;
+    }
+
+    async fn apply_plan_inner(
+        &mut self,
+        plan: &SchemaPlan,
+        options: ApplyOptions,
+    ) -> Result<MigrationRecord, DataError> {
+        let current_version = self.load_active_model().await?.map(|model| model.version);
+        if plan.from_version != current_version {
+            return Err(DataError::MigrationRequired {
+                message: format!(
+                    "plan from_version {:?} does not match active version {:?}",
+                    plan.from_version, current_version
+                ),
+            });
+        }
+        if plan.to_version != plan.target_model.version {
+            return Err(DataError::SchemaConflict {
+                message: "plan to_version must match target model version".to_string(),
+            });
+        }
+        if plan
+            .changes
+            .iter()
+            .any(|change| change.class == ChangeClass::Backfill)
+        {
+            return Err(DataError::UnsupportedCapability {
+                capability: "schema change class backfill".to_string(),
+            });
+        }
+        let has_destructive = plan
+            .changes
+            .iter()
+            .any(|change| change.class == ChangeClass::Destructive);
+        if has_destructive && !options.allow_destructive {
+            return Err(DataError::MigrationRequired {
+                message: "destructive schema changes require explicit opt-in".to_string(),
+            });
+        }
+        for change in &plan.changes {
+            if !class_matches_change(change) {
+                return Err(DataError::SchemaConflict {
+                    message: format!(
+                        "change class {:?} does not match {:?}",
+                        change.class, change.kind
+                    ),
+                });
+            }
+        }
+
+        self.client
+            .batch_execute("BEGIN")
+            .await
+            .map_err(map_pg_error)?;
+        match self.apply_plan_ddl_and_metadata(plan).await {
+            Ok(()) => {
+                if let Err(error) = self.client.batch_execute("COMMIT").await {
+                    let _ = self.client.batch_execute("ROLLBACK").await;
+                    return Err(map_pg_error(error));
+                }
+            }
+            Err(error) => {
+                let _ = self.client.batch_execute("ROLLBACK").await;
+                return Err(error);
+            }
+        }
+
+        self.active_model = Some(plan.target_model.clone());
+        Ok(MigrationRecord {
+            from_version: plan.from_version,
+            to_version: plan.to_version,
+            plan_hash: plan.plan_hash.clone(),
+            status: MigrationStatus::Applied,
+            message: None,
+        })
+    }
+
+    async fn apply_plan_ddl_and_metadata(&self, plan: &SchemaPlan) -> Result<(), DataError> {
+        let schema = &self.schema_name;
+        self.client
+            .batch_execute(&format!(
+                "CREATE SCHEMA IF NOT EXISTS {}",
+                quote_ident(schema)
+            ))
+            .await
+            .map_err(map_pg_error)?;
+
+        let mut deferred_foreign_keys: Vec<(String, String, FieldModel)> = Vec::new();
+        for change in &plan.changes {
+            match &change.kind {
+                SchemaChangeKind::CreateEntity { entity } => {
+                    let entity_model = plan.target_model.entities.get(entity).ok_or_else(|| {
+                        DataError::SchemaConflict {
+                            message: format!("target model does not declare entity `{entity}`"),
+                        }
+                    })?;
+                    let sql = create_table_sql(schema, entity, entity_model);
+                    self.client
+                        .batch_execute(&sql)
+                        .await
+                        .map_err(map_pg_error)?;
+                    for (field_name, field) in &entity_model.fields {
+                        if field.field_type == FieldType::Reference && field.target.is_some() {
+                            deferred_foreign_keys.push((
+                                entity.clone(),
+                                field_name.clone(),
+                                field.clone(),
+                            ));
+                        }
+                    }
+                }
+                SchemaChangeKind::AddField { entity, field } => {
+                    let field_model = plan
+                        .target_model
+                        .entities
+                        .get(entity)
+                        .and_then(|entity_model| entity_model.fields.get(field))
+                        .ok_or_else(|| DataError::SchemaConflict {
+                            message: format!(
+                                "target model does not declare field `{entity}.{field}`"
+                            ),
+                        })?;
+                    let sql = add_column_sql(schema, entity, field, field_model);
+                    self.client
+                        .batch_execute(&sql)
+                        .await
+                        .map_err(map_pg_error)?;
+                    if field_model.field_type == FieldType::Reference
+                        && field_model.target.is_some()
+                    {
+                        deferred_foreign_keys.push((
+                            entity.clone(),
+                            field.clone(),
+                            field_model.clone(),
+                        ));
+                    }
+                }
+                SchemaChangeKind::DropField { entity, field } => {
+                    let sql = drop_column_sql(schema, entity, field);
+                    self.client
+                        .batch_execute(&sql)
+                        .await
+                        .map_err(map_pg_error)?;
+                }
+                SchemaChangeKind::DropEntity { entity } => {
+                    let sql = drop_table_sql(schema, entity);
+                    self.client
+                        .batch_execute(&sql)
+                        .await
+                        .map_err(map_pg_error)?;
+                }
+            }
+        }
+        for (entity, field_name, field_model) in deferred_foreign_keys {
+            if let Some(sql) = add_foreign_key_sql(schema, &entity, &field_name, &field_model) {
+                self.client
+                    .batch_execute(&sql)
+                    .await
+                    .map_err(map_pg_error)?;
+            }
+        }
+
+        let model_json = plan.target_model.to_canonical_json();
+        let model_hash = hex_sha256(model_json.as_bytes());
+        let version = plan.to_version as i32;
+        self.client
+            .execute(
+                "INSERT INTO _dadl.model_versions \
+                 (app_id, version, model_hash, model_json, status, is_active) \
+                 VALUES ($1, $2, $3, $4::text::jsonb, 'applied', FALSE)",
+                &[&self.app_id, &version, &model_hash, &model_json],
+            )
+            .await
+            .map_err(map_pg_error)?;
+
+        let existing_ids: BTreeSet<String> = self
+            .client
+            .query(
+                "SELECT logical_id FROM _dadl.schema_objects \
+                 WHERE app_id = $1 AND dropped_version IS NULL",
+                &[&self.app_id],
+            )
+            .await
+            .map_err(map_pg_error)?
+            .into_iter()
+            .map(|row| row.try_get::<_, String>(0))
+            .collect::<Result<_, _>>()
+            .map_err(map_pg_error)?;
+
+        let mut target_ids = BTreeSet::new();
+        for (entity_name, entity_model) in &plan.target_model.entities {
+            target_ids.insert(entity_model.id.clone());
+            self.upsert_schema_object(&entity_model.id, "entity", entity_name, "table", version)
+                .await?;
+            for (field_name, field_model) in &entity_model.fields {
+                target_ids.insert(field_model.id.clone());
+                self.upsert_schema_object(
+                    &field_model.id,
+                    "field",
+                    field_name,
+                    pg_type(field_model.field_type),
+                    version,
+                )
+                .await?;
+            }
+        }
+        for logical_id in existing_ids.difference(&target_ids) {
+            self.client
+                .execute(
+                    "UPDATE _dadl.schema_objects SET dropped_version = $1 \
+                     WHERE app_id = $2 AND logical_id = $3",
+                    &[&version, &self.app_id, logical_id],
+                )
+                .await
+                .map_err(map_pg_error)?;
+        }
+
+        self.client
+            .execute(
+                "UPDATE _dadl.model_versions SET is_active = FALSE \
+                 WHERE app_id = $1 AND is_active = TRUE",
+                &[&self.app_id],
+            )
+            .await
+            .map_err(map_pg_error)?;
+        self.client
+            .execute(
+                "UPDATE _dadl.model_versions SET is_active = TRUE, status = 'applied', \
+                 activated_at = now() WHERE app_id = $1 AND version = $2",
+                &[&self.app_id, &version],
+            )
+            .await
+            .map_err(map_pg_error)?;
+
+        let from_version = plan.from_version.map(|version| version as i32);
+        let to_version = plan.to_version as i32;
+        self.client
+            .execute(
+                "INSERT INTO _dadl.schema_migrations \
+                 (app_id, from_version, to_version, plan_hash, status) \
+                 VALUES ($1, $2, $3, $4, 'applied')",
+                &[&self.app_id, &from_version, &to_version, &plan.plan_hash],
+            )
+            .await
+            .map_err(map_pg_error)?;
+        Ok(())
+    }
+
+    async fn upsert_schema_object(
+        &self,
+        logical_id: &str,
+        kind: &str,
+        physical_name: &str,
+        physical_type: &str,
+        version: i32,
+    ) -> Result<(), DataError> {
+        self.client
+            .execute(
+                "INSERT INTO _dadl.schema_objects \
+                 (app_id, logical_id, kind, physical_name, physical_type, created_version, dropped_version) \
+                 VALUES ($1, $2, $3, $4, $5, $6, NULL) \
+                 ON CONFLICT (app_id, logical_id) DO UPDATE \
+                 SET kind = EXCLUDED.kind, physical_name = EXCLUDED.physical_name, \
+                     physical_type = EXCLUDED.physical_type, dropped_version = NULL",
+                &[
+                    &self.app_id,
+                    &logical_id,
+                    &kind,
+                    &physical_name,
+                    &physical_type,
+                    &version,
+                ],
+            )
+            .await
+            .map_err(map_pg_error)?;
+        Ok(())
+    }
+
+    fn require_transaction(&self) -> Result<(), DataError> {
+        if self.in_transaction {
+            Ok(())
+        } else {
+            Err(DataError::AdapterFailure {
+                message: "mutations require an active transaction".to_string(),
+            })
+        }
+    }
+
+    fn active_entity_model(
+        &self,
+        entity: &str,
+        id: Option<Uuid>,
+    ) -> Result<EntityModel, DataError> {
+        let model = self
+            .active_model
+            .as_ref()
+            .ok_or_else(|| DataError::SchemaConflict {
+                message: "no active schema".to_string(),
+            })?;
+        model
+            .entities
+            .get(entity)
+            .cloned()
+            .ok_or_else(|| DataError::NotFound {
+                entity: entity.to_string(),
+                id,
+            })
+    }
+
+    async fn get_existing(
+        &self,
+        entity: &str,
+        entity_model: &EntityModel,
+        id: Uuid,
+    ) -> Result<Option<Record>, DataError> {
+        let sql = format!(
+            "SELECT {} FROM {}.{} WHERE {} = $1::text::uuid",
+            select_columns(entity_model),
+            quote_ident(&self.schema_name),
+            quote_ident(entity),
+            quote_ident("_id")
+        );
+        let id_text = id.to_string();
+        let row = self
+            .client
+            .query_opt(&sql, &[&id_text])
+            .await
+            .map_err(map_pg_error)?;
+        row.as_ref()
+            .map(|row| row_to_record(row, entity_model))
+            .transpose()
+    }
+}
+
+#[async_trait::async_trait]
+impl StoragePort for PostgresStorage {
+    fn capabilities(&self) -> StorageCapabilities {
+        let filter_operators = BTreeSet::from([
+            FilterOperator::Eq,
+            FilterOperator::Ne,
+            FilterOperator::Lt,
+            FilterOperator::Lte,
+            FilterOperator::Gt,
+            FilterOperator::Gte,
+            FilterOperator::In,
+            FilterOperator::IsNull,
+        ]);
+        let isolation_levels = BTreeSet::from([
+            IsolationLevel::ReadCommitted,
+            IsolationLevel::RepeatableRead,
+            IsolationLevel::Serializable,
+        ]);
+        let schema_change_classes =
+            BTreeSet::from([ChangeClass::Additive, ChangeClass::Destructive]);
+        StorageCapabilities {
+            transactions: true,
+            isolation_levels,
+            transactional_ddl: true,
+            json_extension: true,
+            filter_operators,
+            sort: true,
+            pagination: true,
+            optimistic_concurrency: true,
+            schema_change_classes,
+        }
+    }
+
+    async fn schema_state(&self) -> Result<SchemaState, DataError> {
+        let active_model = self.load_active_model().await?;
+        let rows = self
+            .client
+            .query(
+                "SELECT from_version, to_version, plan_hash, status, details \
+                 FROM _dadl.schema_migrations WHERE app_id = $1 ORDER BY id ASC",
+                &[&self.app_id],
+            )
+            .await
+            .map_err(map_pg_error)?;
+        let mut migrations = Vec::new();
+        for row in rows {
+            let from_version: Option<i32> = row.try_get(0).map_err(map_pg_error)?;
+            let to_version: i32 = row.try_get(1).map_err(map_pg_error)?;
+            let plan_hash: String = row.try_get(2).map_err(map_pg_error)?;
+            let status: String = row.try_get(3).map_err(map_pg_error)?;
+            let details: Option<String> = row.try_get(4).map_err(map_pg_error)?;
+            let from_version = from_version
+                .map(|value| {
+                    u32::try_from(value).map_err(|_| DataError::AdapterFailure {
+                        message: format!("negative from_version {value}"),
+                    })
+                })
+                .transpose()?;
+            let to_version = u32::try_from(to_version).map_err(|_| DataError::AdapterFailure {
+                message: format!("negative to_version {to_version}"),
+            })?;
+            let status = match status.as_str() {
+                "applied" => MigrationStatus::Applied,
+                "failed" => MigrationStatus::Failed,
+                other => {
+                    return Err(DataError::AdapterFailure {
+                        message: format!("unknown migration status `{other}`"),
+                    });
+                }
+            };
+            migrations.push(MigrationRecord {
+                from_version,
+                to_version,
+                plan_hash,
+                status,
+                message: details,
+            });
+        }
+        Ok(SchemaState {
+            active_model,
+            migrations,
+        })
+    }
+
+    async fn apply_schema_plan(
+        &mut self,
+        plan: SchemaPlan,
+        options: ApplyOptions,
+    ) -> Result<MigrationRecord, DataError> {
+        if self.in_transaction {
+            return Err(DataError::SchemaConflict {
+                message: "schema cannot change while a transaction is open".to_string(),
+            });
+        }
+        if plan.target_model.application.id != self.app_id {
+            let error = DataError::SchemaConflict {
+                message: format!(
+                    "plan application id `{}` does not match adapter app id `{}`",
+                    plan.target_model.application.id, self.app_id
+                ),
+            };
+            self.record_failed_migration(&plan, &error.to_string())
+                .await;
+            return Err(error);
+        }
+        match self.apply_plan_inner(&plan, options).await {
+            Ok(record) => Ok(record),
+            Err(error) => {
+                self.record_failed_migration(&plan, &error.to_string())
+                    .await;
+                Err(error)
+            }
+        }
+    }
+
+    async fn begin_transaction(&mut self) -> Result<(), DataError> {
+        if self.in_transaction {
+            return Err(DataError::UnsupportedCapability {
+                capability: "nested transactions".to_string(),
+            });
+        }
+        self.client
+            .batch_execute("BEGIN")
+            .await
+            .map_err(map_pg_error)?;
+        self.in_transaction = true;
+        Ok(())
+    }
+
+    async fn commit_transaction(&mut self) -> Result<(), DataError> {
+        if !self.in_transaction {
+            return Err(DataError::AdapterFailure {
+                message: "no active transaction to commit".to_string(),
+            });
+        }
+        self.client
+            .batch_execute("COMMIT")
+            .await
+            .map_err(map_pg_error)?;
+        self.in_transaction = false;
+        Ok(())
+    }
+
+    async fn rollback_transaction(&mut self) -> Result<(), DataError> {
+        if !self.in_transaction {
+            return Err(DataError::AdapterFailure {
+                message: "no active transaction to roll back".to_string(),
+            });
+        }
+        self.client
+            .batch_execute("ROLLBACK")
+            .await
+            .map_err(map_pg_error)?;
+        self.in_transaction = false;
+        Ok(())
+    }
+
+    async fn insert(&mut self, entity: &str, record: NewRecord) -> Result<Record, DataError> {
+        self.require_transaction()?;
+        let entity_model = self.active_entity_model(entity, None)?;
+        reject_unknown_fields(entity, &entity_model, &record.fields)?;
+        let mut fields = BTreeMap::new();
+        for (name, field_model) in &entity_model.fields {
+            let value = match record.fields.get(name) {
+                Some(value) => value.clone(),
+                None => {
+                    default_value_for_field(entity, name, field_model)?.unwrap_or(DataValue::Null)
+                }
+            };
+            fields.insert(name.clone(), value);
+        }
+        validate_record_fields(entity, &entity_model, &fields)?;
+
+        let id = Uuid::new_v4();
+        let version = 1i64;
+        let extra = record.extra;
+
+        let mut columns = vec![
+            quote_ident("_id"),
+            quote_ident("_version"),
+            quote_ident("_extra"),
+        ];
+        let mut placeholders = vec![
+            "$1::text::uuid".to_string(),
+            "$2::text::bigint".to_string(),
+            "$3::text::jsonb".to_string(),
+        ];
+        let mut params: Vec<Option<String>> = vec![
+            Some(id.to_string()),
+            Some(version.to_string()),
+            Some(extra.to_string()),
+        ];
+        for name in entity_model.fields.keys() {
+            let field_model = &entity_model.fields[name];
+            let index = params.len() + 1;
+            columns.push(quote_ident(name));
+            placeholders.push(format!(
+                "${index}::text::{}",
+                crate::sql::pg_cast(field_model.field_type)
+            ));
+            params.push(encode_parameter(
+                fields.get(name).unwrap_or(&DataValue::Null),
+            ));
+        }
+        let sql = format!(
+            "INSERT INTO {}.{} ({}) VALUES ({})",
+            quote_ident(&self.schema_name),
+            quote_ident(entity),
+            columns.join(", "),
+            placeholders.join(", ")
+        );
+        let param_refs: Vec<&(dyn ToSql + Sync)> = params
+            .iter()
+            .map(|value| value as &(dyn ToSql + Sync))
+            .collect();
+        self.client
+            .execute(&sql, &param_refs)
+            .await
+            .map_err(map_pg_error)?;
+
+        Ok(Record {
+            id,
+            version,
+            extra,
+            fields,
+        })
+    }
+
+    async fn get(&mut self, entity: &str, id: RecordId) -> Result<Option<Record>, DataError> {
+        let entity_model = self.active_entity_model(entity, Some(id))?;
+        self.get_existing(entity, &entity_model, id).await
+    }
+
+    async fn update(
+        &mut self,
+        entity: &str,
+        id: RecordId,
+        expected_version: i64,
+        patch: RecordPatch,
+    ) -> Result<Record, DataError> {
+        self.require_transaction()?;
+        let entity_model = self.active_entity_model(entity, Some(id))?;
+        reject_unknown_fields(entity, &entity_model, &patch.fields)?;
+        let existing = self
+            .get_existing(entity, &entity_model, id)
+            .await?
+            .ok_or_else(|| DataError::NotFound {
+                entity: entity.to_string(),
+                id: Some(id),
+            })?;
+        if existing.version != expected_version {
+            return Err(DataError::ConcurrencyConflict {
+                entity: entity.to_string(),
+                id,
+                expected_version,
+                actual_version: Some(existing.version),
+            });
+        }
+
+        let mut fields = existing.fields.clone();
+        for (name, value) in patch.fields {
+            fields.insert(name, value);
+        }
+        for name in entity_model.fields.keys() {
+            fields.entry(name.clone()).or_insert(DataValue::Null);
+        }
+        validate_record_fields(entity, &entity_model, &fields)?;
+        let extra = patch.extra.unwrap_or(existing.extra);
+
+        let mut set_clauses = Vec::new();
+        let mut params: Vec<Option<String>> = Vec::new();
+        for (name, field_model) in &entity_model.fields {
+            params.push(encode_parameter(
+                fields.get(name).unwrap_or(&DataValue::Null),
+            ));
+            let index = params.len();
+            set_clauses.push(format!(
+                "{} = ${index}::text::{}",
+                quote_ident(name),
+                crate::sql::pg_cast(field_model.field_type)
+            ));
+        }
+        params.push(Some(extra.to_string()));
+        let extra_index = params.len();
+        set_clauses.push(format!(
+            "{} = ${extra_index}::text::jsonb",
+            quote_ident("_extra")
+        ));
+        set_clauses.push(format!(
+            "{} = {} + 1",
+            quote_ident("_version"),
+            quote_ident("_version")
+        ));
+
+        params.push(Some(id.to_string()));
+        let id_index = params.len();
+        params.push(Some(expected_version.to_string()));
+        let version_index = params.len();
+        let sql = format!(
+            "UPDATE {}.{} SET {} WHERE {} = ${id_index}::text::uuid AND {} = ${version_index}::text::bigint",
+            quote_ident(&self.schema_name),
+            quote_ident(entity),
+            set_clauses.join(", "),
+            quote_ident("_id"),
+            quote_ident("_version")
+        );
+        let param_refs: Vec<&(dyn ToSql + Sync)> = params
+            .iter()
+            .map(|value| value as &(dyn ToSql + Sync))
+            .collect();
+        let affected = self
+            .client
+            .execute(&sql, &param_refs)
+            .await
+            .map_err(map_pg_error)?;
+        if affected == 0 {
+            return Err(DataError::ConcurrencyConflict {
+                entity: entity.to_string(),
+                id,
+                expected_version,
+                actual_version: None,
+            });
+        }
+        Ok(Record {
+            id,
+            version: existing.version + 1,
+            extra,
+            fields,
+        })
+    }
+
+    async fn delete(
+        &mut self,
+        entity: &str,
+        id: RecordId,
+        expected_version: i64,
+    ) -> Result<(), DataError> {
+        self.require_transaction()?;
+        let entity_model = self.active_entity_model(entity, Some(id))?;
+        let existing = self
+            .get_existing(entity, &entity_model, id)
+            .await?
+            .ok_or_else(|| DataError::NotFound {
+                entity: entity.to_string(),
+                id: Some(id),
+            })?;
+        if existing.version != expected_version {
+            return Err(DataError::ConcurrencyConflict {
+                entity: entity.to_string(),
+                id,
+                expected_version,
+                actual_version: Some(existing.version),
+            });
+        }
+        let sql = format!(
+            "DELETE FROM {}.{} WHERE {} = $1::text::uuid AND {} = $2::text::bigint",
+            quote_ident(&self.schema_name),
+            quote_ident(entity),
+            quote_ident("_id"),
+            quote_ident("_version")
+        );
+        let id_text = id.to_string();
+        let version_text = expected_version.to_string();
+        let affected = self
+            .client
+            .execute(&sql, &[&id_text, &version_text])
+            .await
+            .map_err(map_pg_error)?;
+        if affected == 0 {
+            return Err(DataError::ConcurrencyConflict {
+                entity: entity.to_string(),
+                id,
+                expected_version,
+                actual_version: None,
+            });
+        }
+        Ok(())
+    }
+
+    async fn query(&mut self, entity: &str, query: &Query) -> Result<Page<Record>, DataError> {
+        let model = self
+            .active_model
+            .as_ref()
+            .ok_or_else(|| DataError::SchemaConflict {
+                message: "no active schema".to_string(),
+            })?;
+        let entity_model = model
+            .entities
+            .get(entity)
+            .ok_or_else(|| DataError::InvalidQuery {
+                message: format!("unknown entity `{entity}`"),
+            })?;
+        let capabilities = self.capabilities();
+        validate_query(entity_model, query, &capabilities)?;
+        let built = build_query(&self.schema_name, entity, entity_model, query)?;
+        let param_refs: Vec<&(dyn ToSql + Sync)> = built
+            .params
+            .iter()
+            .map(|value| value as &(dyn ToSql + Sync))
+            .collect();
+        let count_row = self
+            .client
+            .query_one(&built.count_sql, &param_refs)
+            .await
+            .map_err(map_pg_error)?;
+        let total_text: String = count_row.try_get(0).map_err(map_pg_error)?;
+        let total = total_text
+            .parse::<usize>()
+            .map_err(|error| DataError::AdapterFailure {
+                message: format!("invalid count `{total_text}`: {error}"),
+            })?;
+        let rows = self
+            .client
+            .query(&built.page_sql, &param_refs)
+            .await
+            .map_err(map_pg_error)?;
+        let items = rows
+            .iter()
+            .map(|row| row_to_record(row, entity_model))
+            .collect::<Result<Vec<_>, _>>()?;
+        Ok(Page {
+            items,
+            total,
+            limit: query.page.limit,
+            offset: query.page.offset,
+        })
+    }
+}
+
+fn class_matches_change(change: &SchemaChange) -> bool {
+    match change.kind {
+        SchemaChangeKind::CreateEntity { .. } | SchemaChangeKind::AddField { .. } => {
+            change.class == ChangeClass::Additive
+        }
+        SchemaChangeKind::DropField { .. } | SchemaChangeKind::DropEntity { .. } => {
+            change.class == ChangeClass::Destructive
+        }
+    }
+}
+
+fn hex_sha256(bytes: &[u8]) -> String {
+    let digest = Sha256::digest(bytes);
+    digest.iter().map(|byte| format!("{byte:02x}")).collect()
+}
+
+fn map_pg_error(error: tokio_postgres::Error) -> DataError {
+    if let Some(db_error) = error.as_db_error() {
+        let code = db_error.code().code();
+        let message = db_error.message().to_string();
+        return match code {
+            "23505" => DataError::ConstraintViolation {
+                kind: ConstraintKind::Unique,
+                message,
+            },
+            "23503" => DataError::ConstraintViolation {
+                kind: ConstraintKind::ForeignKey,
+                message,
+            },
+            "23502" => DataError::ConstraintViolation {
+                kind: ConstraintKind::NotNull,
+                message,
+            },
+            "23514" | "22P02" | "22007" | "22008" => DataError::ConstraintViolation {
+                kind: ConstraintKind::Check,
+                message,
+            },
+            "42P01" | "42703" | "42P07" | "42701" | "42601" | "42883" => {
+                DataError::SchemaConflict { message }
+            }
+            other => DataError::AdapterFailure {
+                message: format!("{other}: {message}"),
+            },
+        };
+    }
+    DataError::AdapterFailure {
+        message: error.to_string(),
+    }
+}
+
+fn row_to_record(row: &Row, entity_model: &EntityModel) -> Result<Record, DataError> {
+    let id_text: String = row.try_get(0).map_err(map_pg_error)?;
+    let version_text: String = row.try_get(1).map_err(map_pg_error)?;
+    let extra_text: String = row.try_get(2).map_err(map_pg_error)?;
+    let id = Uuid::parse_str(&id_text).map_err(|error| DataError::AdapterFailure {
+        message: format!("invalid uuid `{id_text}`: {error}"),
+    })?;
+    let version = version_text
+        .parse::<i64>()
+        .map_err(|error| DataError::AdapterFailure {
+            message: format!("invalid version `{version_text}`: {error}"),
+        })?;
+    let extra: Value =
+        serde_json::from_str(&extra_text).map_err(|error| DataError::AdapterFailure {
+            message: format!("invalid extra json: {error}"),
+        })?;
+    let mut fields = BTreeMap::new();
+    for (index, (name, field_model)) in entity_model.fields.iter().enumerate() {
+        let text: Option<String> = row.try_get(3 + index).map_err(map_pg_error)?;
+        fields.insert(name.clone(), decode_value(field_model.field_type, text)?);
+    }
+    Ok(Record {
+        id,
+        version,
+        extra,
+        fields,
+    })
+}
+
+fn reject_unknown_fields(
+    entity: &str,
+    entity_model: &EntityModel,
+    fields: &BTreeMap<String, DataValue>,
+) -> Result<(), DataError> {
+    for field in fields.keys() {
+        if !entity_model.fields.contains_key(field) {
+            return Err(DataError::SchemaConflict {
+                message: format!("unknown field `{field}` for entity `{entity}`"),
+            });
+        }
+    }
+    Ok(())
+}
+
+fn default_value_for_field(
+    entity: &str,
+    field: &str,
+    field_model: &FieldModel,
+) -> Result<Option<DataValue>, DataError> {
+    let Some(default) = &field_model.default else {
+        return Ok(None);
+    };
+    let value =
+        match default {
+            DefaultValue::Boolean(value) => DataValue::Boolean(*value),
+            DefaultValue::Integer(value) => DataValue::Integer(*value),
+            DefaultValue::String(value)
+            | DefaultValue::Decimal(value)
+            | DefaultValue::Date(value)
+            | DefaultValue::DateTime(value) => match field_model.field_type {
+                FieldType::Decimal => DataValue::Decimal(value.clone()),
+                FieldType::Date => DataValue::Date(value.clone()),
+                FieldType::Datetime => DataValue::DateTime(value.clone()),
+                FieldType::Reference => DataValue::Uuid(Uuid::parse_str(value).map_err(|_| {
+                    DataError::SchemaConflict {
+                        message: format!("reference default for `{entity}.{field}` is not a UUID"),
+                    }
+                })?),
+                FieldType::Integer => {
+                    DataValue::Integer(value.parse().map_err(|_| DataError::SchemaConflict {
+                        message: format!("integer default for `{entity}.{field}` is invalid"),
+                    })?)
+                }
+                FieldType::Boolean => DataValue::Boolean(matches!(value.as_str(), "true" | "TRUE")),
+                _ => DataValue::String(value.clone()),
+            },
+        };
+    Ok(Some(value))
+}
+
+fn validate_record_fields(
+    entity: &str,
+    entity_model: &EntityModel,
+    fields: &BTreeMap<String, DataValue>,
+) -> Result<(), DataError> {
+    for field in fields.keys() {
+        if !entity_model.fields.contains_key(field) {
+            return Err(DataError::SchemaConflict {
+                message: format!("unknown field `{field}` for entity `{entity}`"),
+            });
+        }
+    }
+    for (name, field_model) in &entity_model.fields {
+        let value = fields.get(name).unwrap_or(&DataValue::Null);
+        if field_model.required && value.is_null() {
+            return Err(DataError::ConstraintViolation {
+                kind: ConstraintKind::NotNull,
+                message: format!("field `{entity}.{name}` is required"),
+            });
+        }
+        validate_field_value(entity, name, field_model, value)?;
+    }
+    Ok(())
+}
+
+fn validate_field_value(
+    entity: &str,
+    field: &str,
+    field_model: &FieldModel,
+    value: &DataValue,
+) -> Result<(), DataError> {
+    if value.is_null() {
+        return Ok(());
+    }
+    let type_ok = match field_model.field_type {
+        FieldType::String | FieldType::Email | FieldType::Text => {
+            matches!(value, DataValue::String(_))
+        }
+        FieldType::Enum => match value {
+            DataValue::String(actual) => field_model
+                .values
+                .as_ref()
+                .is_some_and(|values| values.contains(actual)),
+            _ => false,
+        },
+        FieldType::Integer => matches!(value, DataValue::Integer(_)),
+        FieldType::Decimal => {
+            matches!(value, DataValue::Decimal(actual) if is_valid_decimal_literal(actual))
+        }
+        FieldType::Boolean => matches!(value, DataValue::Boolean(_)),
+        FieldType::Date => matches!(value, DataValue::Date(_)),
+        FieldType::Datetime => matches!(value, DataValue::DateTime(_)),
+        FieldType::Reference => matches!(value, DataValue::Uuid(_)),
+    };
+    if !type_ok {
+        let message =
+            if field_model.field_type == FieldType::Enum && matches!(value, DataValue::String(_)) {
+                format!("field `{entity}.{field}` has an undeclared enum value")
+            } else {
+                format!(
+                    "field `{entity}.{field}` expected {:?}, got {}",
+                    field_model.field_type,
+                    value.kind_name()
+                )
+            };
+        return Err(DataError::ConstraintViolation {
+            kind: ConstraintKind::Check,
+            message,
+        });
+    }
+    Ok(())
+}
+
+fn is_valid_decimal_literal(value: &str) -> bool {
+    let rest = value.strip_prefix(['+', '-']).unwrap_or(value);
+    if rest.is_empty() {
+        return false;
+    }
+    let mut parts = rest.split('.');
+    let integer = parts.next().unwrap_or("");
+    let fraction = parts.next();
+    if parts.next().is_some() {
+        return false;
+    }
+    if integer.is_empty() && fraction.is_none() {
+        return false;
+    }
+    if !integer.bytes().all(|byte| byte.is_ascii_digit()) {
+        return false;
+    }
+    match fraction {
+        Some(fraction) => {
+            !fraction.is_empty() && fraction.bytes().all(|byte| byte.is_ascii_digit())
+        }
+        None => !integer.is_empty(),
+    }
+}
+
+fn validate_query(
+    entity_model: &EntityModel,
+    query: &Query,
+    capabilities: &StorageCapabilities,
+) -> Result<(), DataError> {
+    if query.page.limit == 0 || query.page.limit > PageRequest::MAX_LIMIT {
+        return Err(DataError::InvalidQuery {
+            message: format!(
+                "page limit must be between 1 and {}",
+                PageRequest::MAX_LIMIT
+            ),
+        });
+    }
+    if let Some(filter) = &query.filter {
+        validate_filter(entity_model, filter, capabilities)?;
+    }
+    for sort in &query.sort {
+        if !entity_model.fields.contains_key(&sort.field) {
+            return Err(DataError::InvalidQuery {
+                message: format!("unknown sort field `{}`", sort.field),
+            });
+        }
+    }
+    Ok(())
+}
+
+fn validate_filter(
+    entity_model: &EntityModel,
+    filter: &Filter,
+    capabilities: &StorageCapabilities,
+) -> Result<(), DataError> {
+    match filter {
+        Filter::Compare {
+            field,
+            operator,
+            value,
+        } => {
+            let field_model =
+                entity_model
+                    .fields
+                    .get(field)
+                    .ok_or_else(|| DataError::InvalidQuery {
+                        message: format!("unknown filter field `{field}`"),
+                    })?;
+            let filter_operator = filter_operator_for(*operator);
+            if !capabilities.filter_operators.contains(&filter_operator) {
+                return Err(DataError::InvalidQuery {
+                    message: format!("unsupported filter operator {filter_operator:?}"),
+                });
+            }
+            if is_ordering_operator(*operator)
+                && matches!(
+                    field_model.field_type,
+                    FieldType::Boolean | FieldType::Reference
+                )
+            {
+                return Err(DataError::InvalidQuery {
+                    message: format!("ordering operator is not supported for field `{field}`"),
+                });
+            }
+            validate_literal(field, field_model, value)?;
+        }
+        Filter::In { field, values } => {
+            let field_model =
+                entity_model
+                    .fields
+                    .get(field)
+                    .ok_or_else(|| DataError::InvalidQuery {
+                        message: format!("unknown filter field `{field}`"),
+                    })?;
+            if !capabilities.filter_operators.contains(&FilterOperator::In) {
+                return Err(DataError::InvalidQuery {
+                    message: "unsupported filter operator In".to_string(),
+                });
+            }
+            for value in values {
+                validate_literal(field, field_model, value)?;
+            }
+        }
+        Filter::IsNull { field, .. } => {
+            if !entity_model.fields.contains_key(field) {
+                return Err(DataError::InvalidQuery {
+                    message: format!("unknown filter field `{field}`"),
+                });
+            }
+            if !capabilities
+                .filter_operators
+                .contains(&FilterOperator::IsNull)
+            {
+                return Err(DataError::InvalidQuery {
+                    message: "unsupported filter operator IsNull".to_string(),
+                });
+            }
+        }
+        Filter::And(filters) | Filter::Or(filters) => {
+            for filter in filters {
+                validate_filter(entity_model, filter, capabilities)?;
+            }
+        }
+        Filter::Not(filter) => validate_filter(entity_model, filter, capabilities)?,
+    }
+    Ok(())
+}
+
+fn filter_operator_for(operator: ComparisonOperator) -> FilterOperator {
+    match operator {
+        ComparisonOperator::Eq => FilterOperator::Eq,
+        ComparisonOperator::Ne => FilterOperator::Ne,
+        ComparisonOperator::Lt => FilterOperator::Lt,
+        ComparisonOperator::Lte => FilterOperator::Lte,
+        ComparisonOperator::Gt => FilterOperator::Gt,
+        ComparisonOperator::Gte => FilterOperator::Gte,
+    }
+}
+
+fn is_ordering_operator(operator: ComparisonOperator) -> bool {
+    !matches!(operator, ComparisonOperator::Eq | ComparisonOperator::Ne)
+}
+
+fn validate_literal(
+    field: &str,
+    field_model: &FieldModel,
+    value: &DataValue,
+) -> Result<(), DataError> {
+    if value.is_null() {
+        return Err(DataError::InvalidQuery {
+            message: format!("null filter value for `{field}` must use IsNull"),
+        });
+    }
+    validate_field_value("filter", field, field_model, value).map_err(|error| {
+        DataError::InvalidQuery {
+            message: error.to_string(),
+        }
+    })
+}
+
+trait DataValueExt {
+    fn is_null(&self) -> bool;
+    fn kind_name(&self) -> &'static str;
+}
+
+impl DataValueExt for DataValue {
+    fn is_null(&self) -> bool {
+        matches!(self, DataValue::Null)
+    }
+
+    fn kind_name(&self) -> &'static str {
+        match self {
+            DataValue::Null => "null",
+            DataValue::Boolean(_) => "boolean",
+            DataValue::Integer(_) => "integer",
+            DataValue::Decimal(_) => "decimal",
+            DataValue::String(_) => "string",
+            DataValue::Date(_) => "date",
+            DataValue::DateTime(_) => "datetime",
+            DataValue::Uuid(_) => "uuid",
+        }
+    }
+}

@@ -5,6 +5,7 @@ members = [
   "crates/dadl-parser",
   "crates/dadl-analyzer",
   "crates/dadl-data",
+  "crates/dadl-data-postgres",
   "crates/dadl-cli",
 ]
 
@@ -16,11 +17,14 @@ edition = "2024"
 async-trait = "0.1"
 clap = { version = "4", features = ["derive"] }
 dadl-analyzer = { path = "crates/dadl-analyzer" }
+dadl-data = { path = "crates/dadl-data" }
 dadl-model = { path = "crates/dadl-model" }
 dadl-parser = { path = "crates/dadl-parser" }
 pollster = "1.0"
 serde = { version = "1", features = ["derive"] }
 serde_json = { version = "1", features = ["arbitrary_precision"] }
 sha2 = "0.11"
+tokio = { version = "1", features = ["rt"] }
+tokio-postgres = "0.7"
 uuid = { version = "1", features = ["v4"] }
 yaml-rust2 = "0.13"

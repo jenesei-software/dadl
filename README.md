@@ -38,6 +38,14 @@ Documentation is part of SDD implementation: `plan.md` records the documentation
 impact (or `None.`), `tasks.md` lists required updates in its `Documentation` section,
 and `verify.md` cannot become `CURRENT` while any such task remains open.
 
+PostgreSQL adapter integration tests run against a real database when
+`DADL_TEST_DATABASE_URL` is set (they skip gracefully when it is unset):
+
+```powershell
+$env:DADL_TEST_DATABASE_URL = "postgres://postgres:postgres@localhost:55432/dadl_test"
+cargo test -p dadl-data-postgres
+```
+
 SDD checks:
 
 ```bash

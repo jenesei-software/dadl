@@ -1,10 +1,10 @@
 //! Typed Application Model and diagnostics for DADL.
 
-use serde::Serialize;
+use serde::{Deserialize, Serialize};
 use std::collections::BTreeMap;
 
 /// A normalized DADL application description.
-#[derive(Debug, Clone, PartialEq, Eq, Serialize)]
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 pub struct ApplicationModel {
     pub version: u32,
     pub application: ApplicationMeta,
@@ -19,21 +19,21 @@ impl ApplicationModel {
 }
 
 /// Application-level metadata.
-#[derive(Debug, Clone, PartialEq, Eq, Serialize)]
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 pub struct ApplicationMeta {
     pub id: String,
     pub name: String,
 }
 
 /// A normalized entity declaration.
-#[derive(Debug, Clone, PartialEq, Eq, Serialize)]
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 pub struct EntityModel {
     pub id: String,
     pub fields: BTreeMap<String, FieldModel>,
 }
 
 /// A normalized field declaration.
-#[derive(Debug, Clone, PartialEq, Eq, Serialize)]
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 pub struct FieldModel {
     pub id: String,
     #[serde(rename = "type")]
@@ -64,7 +64,7 @@ impl FieldModel {
 }
 
 /// Supported MVP field types.
-#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize)]
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "lowercase")]
 pub enum FieldType {
     String,
@@ -99,15 +99,15 @@ impl FieldType {
 }
 
 /// A typed default value carried by the normalized model.
-#[derive(Debug, Clone, PartialEq, Eq, Serialize)]
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(untagged)]
 pub enum DefaultValue {
     Boolean(bool),
     Integer(i64),
+    String(String),
     Decimal(String),
     Date(String),
     DateTime(String),
-    String(String),
 }
 
 /// Severity of a diagnostic.
