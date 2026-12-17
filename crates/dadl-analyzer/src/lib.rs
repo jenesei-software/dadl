@@ -3,8 +3,8 @@
 use dadl_dependencies::{DependencyError, DependencyGraph};
 use dadl_expressions::{ExpressionEngine, TypeEnvironment, ValueType};
 use dadl_model::{
-    ApplicationMeta, ApplicationModel, DefaultValue, Diagnostic, EntityModel, FieldModel,
-    FieldType, sort_diagnostics,
+    ApplicationMeta, ApplicationModel, DefaultValue, Diagnostic, EntityModel, EntityPolicyModel,
+    FieldModel, FieldType, PermissionAction, PermissionsModel, sort_diagnostics,
 };
 use dadl_parser::{DocumentFormat, RawValue, StringStyle, parse_document};
 use std::collections::{BTreeMap, BTreeSet};
@@ -753,6 +753,276 @@ impl Analyzer {
         }
     }
 
+    fn validate_permissions(
+        &mut self,
+        value: Option<&RawValue>,
+        entities: &BTreeMap<String, EntityModel>,
+    ) -> Option<PermissionsModel> {
+        let value = value?;
+        let permissions_path = "permissions";
+        let Some(entries) = value.as_mapping() else {
+            self.error(
+                "DADL_INVALID_PERMISSIONS",
+                permissions_path,
+                "`permissions` must be a mapping",
+            );
+            return None;
+        };
+        for (key, _) in entries {
+            if !matches!(
+                key.as_str(),
+                "user_entity" | "role_field" | "role_name_field" | "policies"
+            ) {
+                self.error(
+                    "DADL_INVALID_PERMISSIONS",
+                    child_path(permissions_path, key),
+                    format!("unknown permissions property `{key}`"),
+                );
+            }
+        }
+
+        let user_entity = self.required_permissions_string(
+            value.get("user_entity"),
+            &child_path(permissions_path, "user_entity"),
+            "user_entity",
+        );
+        let user_entity_model = user_entity
+            .as_ref()
+            .and_then(|name| entities.get(name))
+            .or_else(|| {
+                if let Some(name) = &user_entity {
+                    self.error(
+                        "DADL_INVALID_PERMISSIONS",
+                        child_path(permissions_path, "user_entity"),
+                        format!("`user_entity` references unknown entity `{name}`"),
+                    );
+                }
+                None
+            });
+
+        let role_field = self.required_permissions_string(
+            value.get("role_field"),
+            &child_path(permissions_path, "role_field"),
+            "role_field",
+        );
+        let mut role_entity: Option<String> = None;
+        if let (Some(user_name), Some(field_name), Some(entity_model)) =
+            (&user_entity, &role_field, user_entity_model)
+        {
+            let field_path = child_path(permissions_path, "role_field");
+            match entity_model.fields.get(field_name) {
+                Some(field_model) if field_model.is_computed() => self.error(
+                    "DADL_INVALID_PERMISSIONS",
+                    &field_path,
+                    format!("`role_field` `{user_name}.{field_name}` must not be computed"),
+                ),
+                Some(field_model) if field_model.field_type != FieldType::Reference => self.error(
+                    "DADL_INVALID_PERMISSIONS",
+                    &field_path,
+                    format!("`role_field` `{user_name}.{field_name}` must be a reference field"),
+                ),
+                Some(field_model) => match field_model.target.clone() {
+                    Some(target) if entities.contains_key(&target) => role_entity = Some(target),
+                    Some(target) => self.error(
+                        "DADL_INVALID_PERMISSIONS",
+                        &field_path,
+                        format!("`role_field` targets unknown role entity `{target}`"),
+                    ),
+                    None => self.error(
+                        "DADL_INVALID_PERMISSIONS",
+                        &field_path,
+                        format!("`role_field` `{user_name}.{field_name}` has no target"),
+                    ),
+                },
+                None => self.error(
+                    "DADL_INVALID_PERMISSIONS",
+                    &field_path,
+                    format!("`role_field` `{user_name}.{field_name}` is not declared"),
+                ),
+            }
+        }
+
+        let role_name_field = self.required_permissions_string(
+            value.get("role_name_field"),
+            &child_path(permissions_path, "role_name_field"),
+            "role_name_field",
+        );
+        if let (Some(role_name), Some(field_name)) = (&role_entity, &role_name_field) {
+            let field_path = child_path(permissions_path, "role_name_field");
+            match entities
+                .get(role_name)
+                .and_then(|entity| entity.fields.get(field_name))
+            {
+                Some(field_model) if field_model.is_computed() => self.error(
+                    "DADL_INVALID_PERMISSIONS",
+                    &field_path,
+                    format!("`role_name_field` `{role_name}.{field_name}` must not be computed"),
+                ),
+                Some(field_model)
+                    if !matches!(
+                        field_model.field_type,
+                        FieldType::String | FieldType::Email | FieldType::Text | FieldType::Enum
+                    ) =>
+                {
+                    self.error(
+                        "DADL_INVALID_PERMISSIONS",
+                        &field_path,
+                        format!(
+                            "`role_name_field` `{role_name}.{field_name}` must be a string-like field"
+                        ),
+                    );
+                }
+                Some(_) => {}
+                None => self.error(
+                    "DADL_INVALID_PERMISSIONS",
+                    &field_path,
+                    format!("`role_name_field` `{role_name}.{field_name}` is not declared"),
+                ),
+            }
+        }
+
+        let policies_path = child_path(permissions_path, "policies");
+        let mut policies = BTreeMap::new();
+        match value.get("policies") {
+            None => self.error(
+                "DADL_INVALID_PERMISSIONS",
+                &policies_path,
+                "missing required property `policies`",
+            ),
+            Some(raw_policies) => match raw_policies.as_mapping() {
+                None => self.error(
+                    "DADL_INVALID_PERMISSIONS",
+                    &policies_path,
+                    "`policies` must be a mapping",
+                ),
+                Some(policy_entries) => {
+                    for (entity_name, policy_value) in policy_entries {
+                        let policy_path = child_path(&policies_path, entity_name);
+                        if !entities.contains_key(entity_name) {
+                            self.error(
+                                "DADL_INVALID_PERMISSIONS",
+                                &policy_path,
+                                format!("policy references unknown entity `{entity_name}`"),
+                            );
+                        }
+                        let Some(action_entries) = policy_value.as_mapping() else {
+                            self.error(
+                                "DADL_INVALID_PERMISSIONS",
+                                &policy_path,
+                                "entity policy must be a mapping of actions to role lists",
+                            );
+                            continue;
+                        };
+                        let mut actions = BTreeMap::new();
+                        for (action_name, roles_value) in action_entries {
+                            let action_path = child_path(&policy_path, action_name);
+                            let action = PermissionAction::from_name(action_name);
+                            if action.is_none() {
+                                self.error(
+                                    "DADL_INVALID_PERMISSIONS",
+                                    &action_path,
+                                    format!("unknown permission action `{action_name}`"),
+                                );
+                            }
+                            let Some(role_items) = roles_value.as_sequence() else {
+                                self.error(
+                                    "DADL_INVALID_PERMISSIONS",
+                                    &action_path,
+                                    "permission action must be a role-name list",
+                                );
+                                continue;
+                            };
+                            if role_items.is_empty() {
+                                self.error(
+                                    "DADL_INVALID_PERMISSIONS",
+                                    &action_path,
+                                    "permission role list must not be empty",
+                                );
+                            }
+                            let mut roles = Vec::new();
+                            let mut seen = BTreeSet::new();
+                            let mut duplicate = false;
+                            for (index, item) in role_items.iter().enumerate() {
+                                let item_path = index_path(&action_path, index);
+                                match item {
+                                    RawValue::String { value, .. } if !value.trim().is_empty() => {
+                                        if !seen.insert(value.clone()) {
+                                            duplicate = true;
+                                        }
+                                        roles.push(value.clone());
+                                    }
+                                    RawValue::String { .. } => self.error(
+                                        "DADL_INVALID_PERMISSIONS",
+                                        &item_path,
+                                        "role name must not be empty",
+                                    ),
+                                    _ => self.error(
+                                        "DADL_INVALID_PERMISSIONS",
+                                        &item_path,
+                                        "role name must be a string",
+                                    ),
+                                }
+                            }
+                            if duplicate {
+                                self.error(
+                                    "DADL_INVALID_PERMISSIONS",
+                                    &action_path,
+                                    "permission role names must be unique",
+                                );
+                            }
+                            if let Some(action) = action {
+                                actions.insert(action, roles);
+                            }
+                        }
+                        policies.insert(entity_name.clone(), EntityPolicyModel { actions });
+                    }
+                }
+            },
+        }
+
+        Some(PermissionsModel {
+            user_entity: user_entity.unwrap_or_default(),
+            role_field: role_field.unwrap_or_default(),
+            role_name_field: role_name_field.unwrap_or_default(),
+            policies,
+        })
+    }
+
+    fn required_permissions_string(
+        &mut self,
+        value: Option<&RawValue>,
+        path: &str,
+        property: &str,
+    ) -> Option<String> {
+        match value {
+            None => {
+                self.error(
+                    "DADL_INVALID_PERMISSIONS",
+                    path,
+                    format!("missing required property `{property}`"),
+                );
+                None
+            }
+            Some(RawValue::String { value, .. }) if !value.trim().is_empty() => Some(value.clone()),
+            Some(RawValue::String { .. }) => {
+                self.error(
+                    "DADL_INVALID_PERMISSIONS",
+                    path,
+                    format!("`{property}` must not be empty"),
+                );
+                None
+            }
+            Some(_) => {
+                self.error(
+                    "DADL_INVALID_PERMISSIONS",
+                    path,
+                    format!("`{property}` must be a string"),
+                );
+                None
+            }
+        }
+    }
+
     fn validate_computed_fields(&mut self, model: &ApplicationModel) {
         for (entity_name, entity) in &model.entities {
             let has_computed = entity.fields.values().any(|field| field.computed.is_some());
@@ -988,7 +1258,10 @@ fn analyze_root(root: &RawValue) -> (Option<ApplicationModel>, Vec<Diagnostic>) 
     };
 
     for (key, _) in entries {
-        if !matches!(key.as_str(), "version" | "application" | "entities") {
+        if !matches!(
+            key.as_str(),
+            "version" | "application" | "entities" | "permissions"
+        ) {
             analyzer.error(
                 "DADL_UNKNOWN_PROPERTY",
                 key,
@@ -1027,11 +1300,13 @@ fn analyze_root(root: &RawValue) -> (Option<ApplicationModel>, Vec<Diagnostic>) 
         }
     }
     let entities = analyzer.validate_entities(root.get("entities"), &declared_entities);
+    let permissions = analyzer.validate_permissions(root.get("permissions"), &entities);
 
     let model = ApplicationModel {
         version,
         application,
         entities,
+        permissions,
     };
     analyzer.validate_computed_fields(&model);
     (Some(model), analyzer.diagnostics)
@@ -1792,6 +2067,232 @@ entities:
             &self_diagnostics,
             "DADL_DEPENDENCY_CYCLE",
             "entities.issue"
+        ));
+    }
+
+    #[test]
+    fn validates_and_normalizes_permissions() {
+        let source = r#"
+version: 1
+application:
+  id: permissions-demo
+  name: Permissions Demo
+entities:
+  role:
+    fields:
+      name:
+        type: string
+        required: true
+  user:
+    fields:
+      name:
+        type: string
+        required: true
+      role:
+        type: reference
+        target: role
+  issue:
+    fields:
+      title:
+        type: string
+        required: true
+permissions:
+  user_entity: user
+  role_field: role
+  role_name_field: name
+  policies:
+    issue:
+      read:
+        - admin
+        - member
+      create: [admin, member]
+      update: [admin, member]
+      delete: [admin]
+"#;
+        let result = check_document(source, DocumentFormat::Yaml);
+        assert!(result.valid, "{:?}", result.diagnostics);
+        let model = result.model.unwrap();
+        let permissions = model.permissions.expect("permissions normalized");
+        assert_eq!(permissions.user_entity, "user");
+        assert_eq!(permissions.role_field, "role");
+        assert_eq!(permissions.role_name_field, "name");
+        let issue_policy = &permissions.policies["issue"];
+        assert_eq!(
+            issue_policy.allowed_roles(PermissionAction::Delete),
+            Some(["admin".to_string()].as_slice())
+        );
+        assert_eq!(
+            issue_policy.allowed_roles(PermissionAction::Read),
+            Some(["admin".to_string(), "member".to_string()].as_slice())
+        );
+        assert!(
+            issue_policy
+                .allowed_roles(PermissionAction::Create)
+                .is_some()
+        );
+    }
+
+    #[test]
+    fn rejects_invalid_permissions_references() {
+        let bad_user_field = r#"
+version: 1
+application:
+  id: demo
+  name: Demo
+entities:
+  role:
+    fields:
+      name:
+        type: string
+  user:
+    fields:
+      name:
+        type: string
+permissions:
+  user_entity: user
+  role_field: name
+  role_name_field: name
+  policies:
+    user:
+      read: [admin]
+"#;
+        let field_diagnostics = diagnostics(bad_user_field);
+        assert!(has(
+            &field_diagnostics,
+            "DADL_INVALID_PERMISSIONS",
+            "permissions.role_field"
+        ));
+
+        let bad_role_name = r#"
+version: 1
+application:
+  id: demo
+  name: Demo
+entities:
+  role:
+    fields:
+      code:
+        type: integer
+      name:
+        type: string
+  user:
+    fields:
+      role:
+        type: reference
+        target: role
+  issue:
+    fields:
+      title:
+        type: string
+permissions:
+  user_entity: user
+  role_field: role
+  role_name_field: code
+  policies:
+    issue:
+      read: [admin]
+"#;
+        let role_diagnostics = diagnostics(bad_role_name);
+        assert!(has(
+            &role_diagnostics,
+            "DADL_INVALID_PERMISSIONS",
+            "permissions.role_name_field"
+        ));
+
+        let unknown_entity = r#"
+version: 1
+application:
+  id: demo
+  name: Demo
+entities:
+  role:
+    fields:
+      name:
+        type: string
+  user:
+    fields:
+      role:
+        type: reference
+        target: role
+permissions:
+  user_entity: ghost
+  role_field: role
+  role_name_field: name
+  policies:
+    ghost:
+      read: [admin]
+"#;
+        let entity_diagnostics = diagnostics(unknown_entity);
+        assert!(has(
+            &entity_diagnostics,
+            "DADL_INVALID_PERMISSIONS",
+            "permissions.user_entity"
+        ));
+        assert!(has(
+            &entity_diagnostics,
+            "DADL_INVALID_PERMISSIONS",
+            "permissions.policies.ghost"
+        ));
+    }
+
+    #[test]
+    fn rejects_invalid_permission_policy_entries() {
+        let source = r#"
+version: 1
+application:
+  id: demo
+  name: Demo
+entities:
+  role:
+    fields:
+      name:
+        type: string
+  user:
+    fields:
+      role:
+        type: reference
+        target: role
+  issue:
+    fields:
+      title:
+        type: string
+permissions:
+  user_entity: user
+  role_field: role
+  role_name_field: name
+  unknown_key: true
+  policies:
+    issue:
+      read: []
+      update: [admin, admin]
+      delete: [admin, ""]
+      publish: [admin]
+"#;
+        let diagnostics = diagnostics(source);
+        assert!(has(
+            &diagnostics,
+            "DADL_INVALID_PERMISSIONS",
+            "permissions.unknown_key"
+        ));
+        assert!(has(
+            &diagnostics,
+            "DADL_INVALID_PERMISSIONS",
+            "permissions.policies.issue.read"
+        ));
+        assert!(has(
+            &diagnostics,
+            "DADL_INVALID_PERMISSIONS",
+            "permissions.policies.issue.update"
+        ));
+        assert!(has(
+            &diagnostics,
+            "DADL_INVALID_PERMISSIONS",
+            "permissions.policies.issue.delete.1"
+        ));
+        assert!(has(
+            &diagnostics,
+            "DADL_INVALID_PERMISSIONS",
+            "permissions.policies.issue.publish"
         ));
     }
 }

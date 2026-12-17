@@ -1,3 +1,4 @@
+use crate::access::authorize;
 use crate::computed::evaluate_record;
 use crate::error::ApiError;
 use crate::json::{parse_fields, parse_query_body, record_to_json};
@@ -6,11 +7,11 @@ use axum::Json;
 use axum::Router;
 use axum::body::Bytes;
 use axum::extract::{Path, Query as AxumQuery, State};
-use axum::http::StatusCode;
+use axum::http::{HeaderMap, StatusCode};
 use axum::response::{IntoResponse, Response};
 use axum::routing::{get, post};
 use dadl_data::{NewRecord, PageRequest, Query, Record, RecordPatch, StoragePort};
-use dadl_model::{ApplicationModel, EntityModel};
+use dadl_model::{ApplicationModel, EntityModel, PermissionAction};
 use serde_json::{Value, json};
 use std::collections::HashMap;
 use uuid::Uuid;
@@ -173,9 +174,19 @@ async fn delete_transaction(
 async fn create_entity(
     State(runtime): State<Runtime>,
     Path(entity): Path<String>,
+    headers: HeaderMap,
     body: Bytes,
 ) -> Result<Response, ApiError> {
     let entity_model = entity_model(&runtime, &entity)?;
+    let mut guard = runtime.inner.storage.lock().await;
+    let _ = authorize(
+        &runtime,
+        &mut **guard,
+        &headers,
+        &entity,
+        PermissionAction::Create,
+    )
+    .await?;
     let body = parse_json_body(&body, false)?;
     let fields_value = body
         .get("fields")
@@ -183,7 +194,6 @@ async fn create_entity(
     let fields = parse_fields(&entity_model, fields_value)?;
     let extra = body.get("extra").cloned().unwrap_or_else(|| json!({}));
     let new_record = NewRecord::new(fields).with_extra(extra);
-    let mut guard = runtime.inner.storage.lock().await;
     let record = insert_transaction(&mut **guard, &entity, new_record).await?;
     let evaluated = evaluate_record(
         &mut **guard,
@@ -203,10 +213,19 @@ async fn create_entity(
 async fn read_entity(
     State(runtime): State<Runtime>,
     Path((entity, id)): Path<(String, String)>,
+    headers: HeaderMap,
 ) -> Result<Response, ApiError> {
     let _ = entity_model(&runtime, &entity)?;
     let id = parse_id(&id)?;
     let mut guard = runtime.inner.storage.lock().await;
+    let _ = authorize(
+        &runtime,
+        &mut **guard,
+        &headers,
+        &entity,
+        PermissionAction::Read,
+    )
+    .await?;
     let record = guard
         .get(&entity, id)
         .await
@@ -226,10 +245,20 @@ async fn read_entity(
 async fn update_entity(
     State(runtime): State<Runtime>,
     Path((entity, id)): Path<(String, String)>,
+    headers: HeaderMap,
     body: Bytes,
 ) -> Result<Response, ApiError> {
     let entity_model = entity_model(&runtime, &entity)?;
     let id = parse_id(&id)?;
+    let mut guard = runtime.inner.storage.lock().await;
+    let _ = authorize(
+        &runtime,
+        &mut **guard,
+        &headers,
+        &entity,
+        PermissionAction::Update,
+    )
+    .await?;
     let body = parse_json_body(&body, false)?;
     let Some(object) = body.as_object() else {
         return Err(ApiError::bad_request(
@@ -249,7 +278,6 @@ async fn update_entity(
     if let Some(extra) = object.get("extra") {
         patch = patch.with_extra(extra.clone());
     }
-    let mut guard = runtime.inner.storage.lock().await;
     let record = update_transaction(&mut **guard, &entity, id, version, patch).await?;
     let evaluated = evaluate_record(
         &mut **guard,
@@ -265,12 +293,21 @@ async fn update_entity(
 async fn delete_entity(
     State(runtime): State<Runtime>,
     Path((entity, id)): Path<(String, String)>,
+    headers: HeaderMap,
     AxumQuery(params): AxumQuery<HashMap<String, String>>,
 ) -> Result<Response, ApiError> {
     let _ = entity_model(&runtime, &entity)?;
     let id = parse_id(&id)?;
     let version = parse_version_param(&params)?;
     let mut guard = runtime.inner.storage.lock().await;
+    let _ = authorize(
+        &runtime,
+        &mut **guard,
+        &headers,
+        &entity,
+        PermissionAction::Delete,
+    )
+    .await?;
     delete_transaction(&mut **guard, &entity, id, version).await?;
     Ok(StatusCode::NO_CONTENT.into_response())
 }
@@ -278,23 +315,25 @@ async fn delete_entity(
 async fn list_entity(
     State(runtime): State<Runtime>,
     Path(entity): Path<String>,
+    headers: HeaderMap,
     AxumQuery(params): AxumQuery<HashMap<String, String>>,
 ) -> Result<Response, ApiError> {
     let entity_model = entity_model(&runtime, &entity)?;
     let page = parse_page_params(&params)?;
     let query = Query::new(page);
-    execute_query(&runtime, &entity, &entity_model, &query).await
+    execute_query(&runtime, &entity, &entity_model, &query, &headers).await
 }
 
 async fn query_entity(
     State(runtime): State<Runtime>,
     Path(entity): Path<String>,
+    headers: HeaderMap,
     body: Bytes,
 ) -> Result<Response, ApiError> {
     let entity_model = entity_model(&runtime, &entity)?;
     let body = parse_json_body(&body, true)?;
     let query = parse_query_body(&entity_model, &body)?;
-    execute_query(&runtime, &entity, &entity_model, &query).await
+    execute_query(&runtime, &entity, &entity_model, &query, &headers).await
 }
 
 async fn execute_query(
@@ -302,8 +341,17 @@ async fn execute_query(
     entity: &str,
     _entity_model: &EntityModel,
     query: &Query,
+    headers: &HeaderMap,
 ) -> Result<Response, ApiError> {
     let mut guard = runtime.inner.storage.lock().await;
+    let _ = authorize(
+        runtime,
+        &mut **guard,
+        headers,
+        entity,
+        PermissionAction::Read,
+    )
+    .await?;
     let page = guard
         .query(entity, query)
         .await

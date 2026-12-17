@@ -65,6 +65,7 @@ fn stable_model(version: u32) -> ApplicationModel {
             name: "Planner Demo".to_string(),
         },
         entities,
+        permissions: None,
     }
 }
 

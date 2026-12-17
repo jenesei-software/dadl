@@ -36,6 +36,7 @@ fn order_model(version: u32, subtotal_computed: bool) -> ApplicationModel {
                 fields,
             },
         )]),
+        permissions: None,
     }
 }
 

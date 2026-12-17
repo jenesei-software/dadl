@@ -9,6 +9,8 @@ pub struct ApplicationModel {
     pub version: u32,
     pub application: ApplicationMeta,
     pub entities: BTreeMap<String, EntityModel>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub permissions: Option<PermissionsModel>,
 }
 
 impl ApplicationModel {
@@ -23,6 +25,62 @@ impl ApplicationModel {
 pub struct ApplicationMeta {
     pub id: String,
     pub name: String,
+}
+
+/// Role-based authorization configuration declared at the document root.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct PermissionsModel {
+    pub user_entity: String,
+    pub role_field: String,
+    pub role_name_field: String,
+    pub policies: BTreeMap<String, EntityPolicyModel>,
+}
+
+/// Policy actions and permitted role names for one entity.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct EntityPolicyModel {
+    #[serde(default)]
+    pub actions: BTreeMap<PermissionAction, Vec<String>>,
+}
+
+impl EntityPolicyModel {
+    /// Return the roles allowed to perform an action, if a policy exists.
+    pub fn allowed_roles(&self, action: PermissionAction) -> Option<&[String]> {
+        self.actions.get(&action).map(Vec::as_slice)
+    }
+}
+
+/// Supported entity action names in permission policies.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord, Serialize, Deserialize)]
+#[serde(rename_all = "lowercase")]
+pub enum PermissionAction {
+    Create,
+    Delete,
+    Read,
+    Update,
+}
+
+impl PermissionAction {
+    /// Parse a policy action name from a document.
+    pub fn from_name(name: &str) -> Option<Self> {
+        Some(match name {
+            "read" => Self::Read,
+            "create" => Self::Create,
+            "update" => Self::Update,
+            "delete" => Self::Delete,
+            _ => return None,
+        })
+    }
+
+    /// Return the canonical document name of the action.
+    pub fn as_name(self) -> &'static str {
+        match self {
+            Self::Read => "read",
+            Self::Create => "create",
+            Self::Update => "update",
+            Self::Delete => "delete",
+        }
+    }
 }
 
 /// A normalized entity declaration.
@@ -209,6 +267,7 @@ mod tests {
                 name: "App".to_string(),
             },
             entities,
+            permissions: None,
         };
 
         let json: Value = serde_json::from_str(&model.to_canonical_json()).unwrap();

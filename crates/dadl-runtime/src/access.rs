@@ -1,0 +1,84 @@
+use crate::error::ApiError;
+use crate::runtime::Runtime;
+use axum::http::HeaderMap;
+use dadl_data::{DataValue, StoragePort};
+use dadl_model::{ApplicationModel, PermissionAction, PermissionsModel};
+use uuid::Uuid;
+
+pub(crate) const ACTOR_HEADER: &str = "x-dadl-actor";
+
+#[derive(Debug, Clone)]
+pub(crate) struct Actor {
+    pub(crate) role: String,
+}
+
+/// Enforce the active model's permissions for one entity action.
+///
+/// Returns `Ok(None)` when the model does not declare permissions.
+pub(crate) async fn authorize(
+    runtime: &Runtime,
+    storage: &mut dyn StoragePort,
+    headers: &HeaderMap,
+    entity: &str,
+    action: PermissionAction,
+) -> Result<Option<Actor>, ApiError> {
+    let Some(permissions) = runtime.model().permissions.as_ref() else {
+        return Ok(None);
+    };
+    let actor = resolve_actor(storage, runtime.model(), permissions, headers).await?;
+    let allowed = permissions
+        .policies
+        .get(entity)
+        .and_then(|policy| policy.allowed_roles(action))
+        .is_some_and(|roles| roles.iter().any(|role| role == "*" || role == &actor.role));
+    if !allowed {
+        return Err(ApiError::forbidden(format!(
+            "role `{}` is not allowed to {} `{entity}`",
+            actor.role,
+            action.as_name()
+        )));
+    }
+    Ok(Some(actor))
+}
+
+async fn resolve_actor(
+    storage: &mut dyn StoragePort,
+    model: &ApplicationModel,
+    permissions: &PermissionsModel,
+    headers: &HeaderMap,
+) -> Result<Actor, ApiError> {
+    let Some(raw) = headers.get(ACTOR_HEADER) else {
+        return Err(ApiError::unauthenticated("missing `X-DADL-Actor` header"));
+    };
+    let text = raw
+        .to_str()
+        .map_err(|_| ApiError::unauthenticated("`X-DADL-Actor` header is not valid UTF-8"))?;
+    let actor_id = Uuid::parse_str(text.trim())
+        .map_err(|_| ApiError::unauthenticated("`X-DADL-Actor` must be a UUID"))?;
+
+    let user = storage
+        .get(&permissions.user_entity, actor_id)
+        .await
+        .map_err(ApiError::from_data_error)?
+        .ok_or_else(|| ApiError::unauthenticated(format!("actor `{actor_id}` was not found")))?;
+    let role_id = match user.fields.get(&permissions.role_field) {
+        Some(DataValue::Uuid(id)) => *id,
+        _ => return Err(ApiError::forbidden("actor has no role reference")),
+    };
+    let role_entity = model
+        .entities
+        .get(&permissions.user_entity)
+        .and_then(|entity| entity.fields.get(&permissions.role_field))
+        .and_then(|field| field.target.clone())
+        .ok_or_else(|| ApiError::forbidden("permissions role field has no target entity"))?;
+    let role = storage
+        .get(&role_entity, role_id)
+        .await
+        .map_err(ApiError::from_data_error)?
+        .ok_or_else(|| ApiError::forbidden(format!("role `{role_id}` was not found")))?;
+    let role_name = match role.fields.get(&permissions.role_name_field) {
+        Some(DataValue::String(name)) if !name.is_empty() => name.clone(),
+        _ => return Err(ApiError::forbidden("actor role has no name")),
+    };
+    Ok(Actor { role: role_name })
+}

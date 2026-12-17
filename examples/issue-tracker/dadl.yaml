@@ -43,3 +43,42 @@ entities:
       assignee_label:
         type: string
         computed: 'coalesce(assignee.name, "Unassigned")'
+
+permissions:
+  user_entity: user
+  role_field: role
+  role_name_field: name
+  policies:
+    role:
+      read:
+        - admin
+        - member
+      create:
+        - admin
+      update:
+        - admin
+      delete:
+        - admin
+    user:
+      read:
+        - admin
+        - member
+      create:
+        - admin
+      update:
+        - admin
+        - member
+      delete:
+        - admin
+    issue:
+      read:
+        - admin
+        - member
+      create:
+        - admin
+        - member
+      update:
+        - admin
+        - member
+      delete:
+        - admin

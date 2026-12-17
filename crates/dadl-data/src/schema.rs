@@ -224,6 +224,7 @@ mod tests {
                 name: "Demo".to_string(),
             },
             entities,
+            permissions: None,
         }
     }
 

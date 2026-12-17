@@ -59,6 +59,31 @@ The binary has no backfill-value CLI flag; library users can supply
 `Runtime::schema_state()` exposes the active model and migration history for
 operational checks and tests.
 
+## Authentication and permissions
+
+When the active model declares a root `permissions` section, every entity endpoint
+enforces role-based policies:
+
+- The client sends `X-DADL-Actor: <uuid>` identifying a record in
+  `permissions.user_entity`.
+- The runtime resolves the actor record through `StoragePort`, follows `role_field`
+  (a reference) to the role entity, reads `role_name_field`, and compares that role
+  name with the entity/action policy role list. `*` matches any authenticated actor
+  with a resolvable role.
+- Action mapping: list/read/query require `read`; create requires `create`; patch
+  requires `update`; delete requires `delete`. `/health` and `/api/model` stay open.
+- If `permissions` is present, actions or entities omitted from `policies` are denied
+  by default. If `permissions` is absent, entity endpoints keep the existing open
+  behavior and ignore `X-DADL-Actor`.
+- Missing, malformed, or unknown actor returns `401 UNAUTHENTICATED`; missing policy,
+  missing role, or role mismatch returns `403 FORBIDDEN`. Denied requests do not mutate
+  data.
+- Actor and role records must be seeded before serving with permissions enabled (for
+  example directly through the storage adapter or SQL); the runtime does not expose an
+  unauthenticated bootstrap endpoint.
+- Changing permissions changes model content: runtime startup bumps the active model
+  revision and applies a schema plan with no entity/field changes.
+
 ## HTTP endpoints
 
 | Method | Path | Purpose | Success |
@@ -158,6 +183,8 @@ All errors use:
 | Status | Codes |
 |---|---|
 | `400` | `INVALID_QUERY`, `SCHEMA_CONFLICT`, `INVALID_BODY`, `INVALID_JSON`, `INVALID_ID` |
+| `401` | `UNAUTHENTICATED` |
+| `403` | `FORBIDDEN` |
 | `404` | `NOT_FOUND` |
 | `409` | `UNIQUE_VIOLATION`, `FOREIGN_KEY_VIOLATION`, `CONCURRENCY_CONFLICT`, `MIGRATION_REQUIRED` |
 | `422` | `NOT_NULL_VIOLATION`, `CHECK_VIOLATION` |
@@ -177,26 +204,31 @@ assignee_label:
   computed: 'coalesce(assignee.name, "Unassigned")'
 ```
 
-Quick HTTP walkthrough against a running server:
+They also declare role-based `permissions` (`admin`/`member` policies for `role`,
+`user`, and `issue`). Seed an `admin`/`member` role and a user assigned to a role
+before calling entity endpoints, then send its UUID in `X-DADL-Actor`. Health and model
+reads stay open:
 
 ```bash
+curl -s localhost:3000/health
 curl -s localhost:3000/api/model
-curl -s -X POST localhost:3000/api/entities/role -H 'content-type: application/json' \
-  -d '{"fields":{"name":"developer"}}'
-curl -s -X POST localhost:3000/api/entities/user -H 'content-type: application/json' \
-  -d '{"fields":{"name":"Alice","email":"alice@example.com"}}'
-curl -s -X POST localhost:3000/api/entities/issue -H 'content-type: application/json' \
+curl -s -X POST localhost:3000/api/entities/issue \
+  -H 'content-type: application/json' \
+  -H 'X-DADL-Actor: 00000000-0000-0000-0000-000000000000' \
   -d '{"fields":{"title":"Fix bug"}}'
 ```
 
 The integration tests (`crates/dadl-runtime/tests/runtime_api.rs` and
-`postgres_runtime.rs`) cover role/user/issue creation, computed values, update with
-version checks, filtered/sorted queries, delete, identical restart skipping migration,
-model upgrade bumping revision, and PostgreSQL startup failure rollback.
+`postgres_runtime.rs`) seed actor/role records and cover role/user/issue creation,
+computed values, update with version checks, filtered/sorted queries, delete,
+permission 401/403 enforcement with unchanged data, identical restart skipping
+migration, model upgrade bumping revision, and PostgreSQL startup failure rollback.
 
 ## Known limitations and follow-ups
 
-- No authentication, permissions, CORS, TLS, rate limiting, workflows, or UI/Studio.
+- No token/JWT/OIDC authentication, record/field-level filtering, CORS, TLS, rate
+  limiting, workflows, or UI/Studio. Permissions use the trusted `X-DADL-Actor` header
+  in this slice.
 - Computed filter/sort/materialization/pushdown is not implemented; the API rejects
   computed fields in queries and writes.
 - One mutex-serialized storage connection; no connection pooling or reconnect logic.

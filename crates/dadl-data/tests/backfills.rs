@@ -70,6 +70,7 @@ fn model(version: u32) -> ApplicationModel {
             name: "Backfill Demo".to_string(),
         },
         entities,
+        permissions: None,
     }
 }
 

@@ -398,7 +398,9 @@ Planned/remaining follow-ups:
    policy implemented; **`implement-runtime-api`** — record-level computed evaluation
    on API reads implemented in `crates/dadl-runtime`; computed filter/sort
    pushdown and storage materialization remain follow-ups.
-5. **`add-permissions`** — authorization policy and query-level filtering.
+5. **`add-permissions`** — role-based entity/action policies implemented in the model,
+   analyzer, and runtime HTTP endpoints (`docs/language.md`, `docs/runtime.md`);
+   record/field-level filtering and token/session authentication remain follow-ups.
 6. **Runtime API / Issue Tracker vertical slice** — implemented in `crates/dadl-runtime`
    with PostgreSQL and in-memory integration tests and `docs/runtime.md`; auth, CORS,
    TLS, pooling/reconnect, workflows, and UI/Studio remain follow-ups.

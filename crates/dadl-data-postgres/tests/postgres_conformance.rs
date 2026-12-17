@@ -83,6 +83,7 @@ fn base_model(app_id: &str) -> ApplicationModel {
             name: "Postgres Conformance".to_string(),
         },
         entities,
+        permissions: None,
     }
 }
 
@@ -781,6 +782,7 @@ fn planner_model(app_id: &str, version: u32) -> ApplicationModel {
             name: "Planner Postgres".to_string(),
         },
         entities,
+        permissions: None,
     }
 }
 
@@ -1029,6 +1031,7 @@ async fn postgres_computed_field_policy() {
                 ],
             ),
         )]),
+        permissions: None,
     };
     storage
         .apply_schema_plan(SchemaPlanner::plan(None, &model), ApplyOptions::default())
@@ -1157,6 +1160,7 @@ fn backfill_model(app_id: &str, version: u32) -> ApplicationModel {
                 ),
             ),
         ]),
+        permissions: None,
     }
 }
 

@@ -1,5 +1,6 @@
 //! DADL HTTP Runtime API over the Data Engine.
 
+mod access;
 mod api;
 mod computed;
 mod error;

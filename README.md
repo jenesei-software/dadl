@@ -6,8 +6,8 @@ platform for describing, validating, and executing applications from one model.
 The repository currently implements the language toolchain (parsing restricted
 YAML/JSON, a typed normalized Application Model, static semantic validation, computed
 fields, and the `dadl check` CLI), the Data Engine with in-memory and PostgreSQL
-adapters, and the first HTTP Runtime API (`dadl-runtime`) over an Issue Tracker
-vertical slice.
+adapters, and the HTTP Runtime API (`dadl-runtime`) with declarative role-based
+permissions over an Issue Tracker vertical slice.
 
 ## How DADL works
 
@@ -64,14 +64,16 @@ flowchart TD
 
     subgraph API["HTTP API - <code>axum</code>"]
         direction TB
+        AUTH["Role-based permissions<br/><code>X-DADL-Actor</code> policy checks"]
         ENDPOINTS["<code>/health</code> - <code>/api/model</code><br/>CRUD - list - typed query"]
         EVAL["Evaluate computed fields on reads<br/>chains + nested references"]
         ERR["Typed JSON errors<br/>stable status mapping"]
+        AUTH --> ENDPOINTS
         ENDPOINTS --> EVAL
         ENDPOINTS --> ERR
     end
 
-    CLIENT(["HTTP client"]) --> ENDPOINTS
+    CLIENT(["HTTP client"]) -->|"X-DADL-Actor"| AUTH
     ENDPOINTS -->|"read / write"| PORT
     POSTGRES --> POSTGRES_DB[("PostgreSQL<br/><code>_dadl</code> metadata + app schema")]
 
@@ -85,7 +87,7 @@ flowchart TD
     class PARSER,ANALYZER,EXPR,DEPS,CLI toolchain
     class LOAD,COMPARE,PLAN,APPLY,SKIP,COMPUTED runtime
     class PORT,MEMORY,POSTGRES data
-    class ENDPOINTS,EVAL,ERR,CLIENT api
+    class AUTH,ENDPOINTS,EVAL,ERR,CLIENT api
 ```
 
 A single DADL model is validated by the language toolchain, synchronized into storage

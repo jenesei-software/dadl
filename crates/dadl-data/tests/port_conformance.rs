@@ -81,6 +81,7 @@ fn base_model() -> ApplicationModel {
             name: "Demo".to_string(),
         },
         entities,
+        permissions: None,
     }
 }
 

@@ -23,8 +23,9 @@ entities:
 - `application` is required and has only `id` and `name`.
 - `entities` is required, non-empty, and each entity has `fields` and optional `id`.
 - Unknown keys at the root, in `application`, in an entity, or in a field are rejected.
-- Out-of-scope concepts such as computed fields, permissions, workflows, and storage
-  settings are not part of the MVP language and are rejected as unknown properties.
+- Out-of-scope concepts such as workflows and storage settings are not part of the MVP
+  language and are rejected as unknown properties. Optional `permissions` is supported
+  as described below.
 
 ## Entity and field names
 
@@ -139,6 +140,49 @@ Rules:
   and sorts by computed fields are rejected with `InvalidQuery` in v1; evaluation of
   computed values on reads and materialization are follow-up work.
 
+## Permissions
+
+A document MAY declare an optional root `permissions` mapping for role-based access
+control:
+
+```yaml
+permissions:
+  user_entity: user
+  role_field: role
+  role_name_field: name
+  policies:
+    issue:
+      read:
+        - admin
+        - member
+      create:
+        - admin
+        - member
+      update:
+        - admin
+        - member
+      delete:
+        - admin
+```
+
+Rules:
+
+- `permissions` requires `user_entity`, `role_field`, `role_name_field`, and
+  `policies`; unknown properties are rejected.
+- `user_entity` MUST name a declared entity.
+- `role_field` MUST name a non-computed `reference` field on `user_entity`; its target
+  entity is the role entity.
+- `role_name_field` MUST name a non-computed string-like field (`string`, `email`,
+  `text`, or `enum`) on the role entity.
+- `policies` maps existing entity names to a mapping of actions (`read`, `create`,
+  `update`, `delete`) to non-empty unique role-name lists; `*` is allowed as a wildcard
+  matching any authenticated actor with a resolvable role.
+- Policy violations produce path-scoped `DADL_INVALID_PERMISSIONS` diagnostics.
+- When `permissions` is present runtime entity endpoints require an actor identified by
+  `X-DADL-Actor` and default to denying unmapped actions. Models without `permissions`
+  keep the open behavior.
+- Normalized canonical JSON includes `permissions` only when declared.
+
 ## Restricted YAML and JSON profile
 
 YAML input uses YAML 1.2 with the following restrictions:
@@ -171,7 +215,9 @@ The CLI normalizes a valid document into a typed model:
 - `type` names are lowercase strings;
 - defaults are serialized as their typed values (booleans, integers, strings);
 - computed fields include their `computed` expression string in canonical JSON; stored
-  fields omit `computed`.
+  fields omit `computed`;
+- optional `permissions` is serialized with `user_entity`, `role_field`,
+  `role_name_field`, and normalized `policies` action role lists.
 
 Example:
 

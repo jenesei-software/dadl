@@ -1,11 +1,14 @@
 use axum::Router;
 use axum::body::Body;
 use axum::http::{Method, Request, StatusCode};
-use dadl_data::{ConstraintKind, DataError, StoragePort};
+use dadl_data::{
+    ApplyOptions, ConstraintKind, DataError, DataValue, NewRecord, SchemaPlanner, StoragePort,
+};
 use dadl_data_postgres::PostgresStorage;
 use dadl_parser::DocumentFormat;
 use dadl_runtime::{Runtime, RuntimeError, RuntimeOptions, load_model, load_model_str};
 use serde_json::{Value, json};
+use std::collections::BTreeMap;
 use std::path::Path;
 use tower::ServiceExt;
 use uuid::Uuid;
@@ -14,8 +17,17 @@ fn example_path() -> std::path::PathBuf {
     Path::new(env!("CARGO_MANIFEST_DIR")).join("../../examples/issue-tracker/dadl.yaml")
 }
 
-async fn call(app: &Router, method: Method, uri: &str, body: Option<Value>) -> (StatusCode, Value) {
+async fn call_as(
+    app: &Router,
+    actor: Option<&str>,
+    method: Method,
+    uri: &str,
+    body: Option<Value>,
+) -> (StatusCode, Value) {
     let mut builder = Request::builder().method(method).uri(uri);
+    if let Some(actor) = actor {
+        builder = builder.header("x-dadl-actor", actor);
+    }
     let body = match body {
         Some(value) => {
             builder = builder.header("content-type", "application/json");
@@ -40,6 +52,16 @@ async fn call(app: &Router, method: Method, uri: &str, body: Option<Value>) -> (
     (status, body)
 }
 
+async fn call_as_actor(
+    app: &Router,
+    actor: &str,
+    method: Method,
+    uri: &str,
+    body: Option<Value>,
+) -> (StatusCode, Value) {
+    call_as(app, Some(actor), method, uri, body).await
+}
+
 #[tokio::test]
 async fn postgres_issue_tracker_vertical_slice_and_restarts() {
     let url = match std::env::var("DADL_TEST_DATABASE_URL") {
@@ -50,11 +72,67 @@ async fn postgres_issue_tracker_vertical_slice_and_restarts() {
         }
     };
     let app_id = format!("rt-{}", Uuid::new_v4().simple());
-    let storage = PostgresStorage::connect(&url, &app_id)
+    let mut storage = PostgresStorage::connect(&url, &app_id)
         .await
         .expect("connect postgres adapter");
     let mut model = load_model(&example_path()).expect("load issue tracker model");
     model.application.id = app_id.clone();
+    storage
+        .apply_schema_plan(SchemaPlanner::plan(None, &model), ApplyOptions::default())
+        .await
+        .expect("bootstrap schema");
+    storage.begin_transaction().await.unwrap();
+    let admin_role = storage
+        .insert(
+            "role",
+            NewRecord::new(BTreeMap::from([(
+                "name".to_string(),
+                DataValue::String("admin".to_string()),
+            )])),
+        )
+        .await
+        .unwrap();
+    let member_role = storage
+        .insert(
+            "role",
+            NewRecord::new(BTreeMap::from([(
+                "name".to_string(),
+                DataValue::String("member".to_string()),
+            )])),
+        )
+        .await
+        .unwrap();
+    let admin_user = storage
+        .insert(
+            "user",
+            NewRecord::new(BTreeMap::from([
+                ("name".to_string(), DataValue::String("Root".to_string())),
+                (
+                    "email".to_string(),
+                    DataValue::String("root@example.com".to_string()),
+                ),
+                ("role".to_string(), DataValue::Uuid(admin_role.id)),
+            ])),
+        )
+        .await
+        .unwrap();
+    let member_user = storage
+        .insert(
+            "user",
+            NewRecord::new(BTreeMap::from([
+                ("name".to_string(), DataValue::String("Bob".to_string())),
+                (
+                    "email".to_string(),
+                    DataValue::String("bob@example.com".to_string()),
+                ),
+                ("role".to_string(), DataValue::Uuid(member_role.id)),
+            ])),
+        )
+        .await
+        .unwrap();
+    storage.commit_transaction().await.unwrap();
+    let admin_id = admin_user.id.to_string();
+    let member_id = member_user.id.to_string();
     let runtime = Runtime::new(Box::new(storage), model, RuntimeOptions::default())
         .await
         .expect("start postgres runtime");
@@ -62,9 +140,11 @@ async fn postgres_issue_tracker_vertical_slice_and_restarts() {
     let state = runtime.schema_state().await.unwrap();
     assert_eq!(state.migrations.len(), 1);
     let app = runtime.router();
+    let admin = admin_id.as_str();
 
-    let (status, role) = call(
+    let (status, role) = call_as_actor(
         &app,
+        admin,
         Method::POST,
         "/api/entities/role",
         Some(json!({"fields": {"name": "developer"}})),
@@ -72,8 +152,9 @@ async fn postgres_issue_tracker_vertical_slice_and_restarts() {
     .await;
     assert_eq!(status, StatusCode::CREATED);
     let role_id = role["id"].as_str().unwrap().to_string();
-    let (status, user) = call(
+    let (status, user) = call_as_actor(
         &app,
+        admin,
         Method::POST,
         "/api/entities/user",
         Some(json!({
@@ -87,8 +168,9 @@ async fn postgres_issue_tracker_vertical_slice_and_restarts() {
     .await;
     assert_eq!(status, StatusCode::CREATED);
     let user_id = user["id"].as_str().unwrap().to_string();
-    let (status, issue) = call(
+    let (status, issue) = call_as_actor(
         &app,
+        admin,
         Method::POST,
         "/api/entities/issue",
         Some(json!({
@@ -102,8 +184,9 @@ async fn postgres_issue_tracker_vertical_slice_and_restarts() {
     let issue_id = issue["id"].as_str().unwrap().to_string();
 
     let issue_uri = format!("/api/entities/issue/{issue_id}");
-    let (status, patched) = call(
+    let (status, patched) = call_as_actor(
         &app,
+        admin,
         Method::PATCH,
         &issue_uri,
         Some(json!({"version": 1, "fields": {"status": "done"}})),
@@ -113,8 +196,9 @@ async fn postgres_issue_tracker_vertical_slice_and_restarts() {
     assert_eq!(patched["version"], 2);
     assert_eq!(patched["computed"]["display"], "Fix bug [done]");
 
-    let (status, page) = call(
+    let (status, page) = call_as_actor(
         &app,
+        admin,
         Method::POST,
         "/api/entities/issue/query",
         Some(json!({
@@ -126,6 +210,20 @@ async fn postgres_issue_tracker_vertical_slice_and_restarts() {
     assert_eq!(status, StatusCode::OK);
     assert_eq!(page["total"], 1);
     assert_eq!(page["items"][0]["computed"]["display"], "Fix bug [done]");
+
+    let (status, denied_missing) = call_as(&app, None, Method::GET, &issue_uri, None).await;
+    assert_eq!(status, StatusCode::UNAUTHORIZED);
+    assert_eq!(denied_missing["error"]["code"], "UNAUTHENTICATED");
+    let (status, denied_member) = call_as_actor(
+        &app,
+        &member_id,
+        Method::DELETE,
+        &format!("{issue_uri}?version=2"),
+        None,
+    )
+    .await;
+    assert_eq!(status, StatusCode::FORBIDDEN);
+    assert_eq!(denied_member["error"]["code"], "FORBIDDEN");
 
     // Identical restart skips migration and keeps records/computed results.
     let storage2 = PostgresStorage::connect(&url, &app_id)
@@ -139,7 +237,7 @@ async fn postgres_issue_tracker_vertical_slice_and_restarts() {
     assert_eq!(runtime2.model().version, 1);
     assert_eq!(runtime2.schema_state().await.unwrap().migrations.len(), 1);
     let app2 = runtime2.router();
-    let (status, persisted) = call(&app2, Method::GET, &issue_uri, None).await;
+    let (status, persisted) = call_as_actor(&app2, admin, Method::GET, &issue_uri, None).await;
     assert_eq!(status, StatusCode::OK);
     assert_eq!(persisted["version"], 2);
     assert_eq!(persisted["fields"]["status"], "done");
@@ -175,7 +273,7 @@ async fn postgres_issue_tracker_vertical_slice_and_restarts() {
     assert_eq!(state3.migrations.len(), 2);
     assert_eq!(state3.active_model.as_ref().unwrap().version, 2);
     let app3 = runtime3.router();
-    let (status, upgraded) = call(&app3, Method::GET, &issue_uri, None).await;
+    let (status, upgraded) = call_as_actor(&app3, admin, Method::GET, &issue_uri, None).await;
     assert_eq!(status, StatusCode::OK);
     assert_eq!(upgraded["computed"]["assignee_label"], "Alice!");
     assert_eq!(upgraded["computed"]["display"], "Fix bug [done]");

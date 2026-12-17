@@ -3,12 +3,14 @@ use axum::Router;
 use axum::body::Body;
 use axum::http::{Method, Request, StatusCode};
 use dadl_data::{
-    ApplyOptions, ConstraintKind, DataError, InMemoryStorage, MigrationRecord, NewRecord, Record,
-    RecordId, RecordPatch, SchemaPlan, SchemaState, StorageCapabilities, StoragePort,
+    ApplyOptions, ConstraintKind, DataError, DataValue, InMemoryStorage, MigrationRecord,
+    NewRecord, Record, RecordId, RecordPatch, SchemaPlan, SchemaPlanner, SchemaState,
+    StorageCapabilities, StoragePort,
 };
 use dadl_parser::DocumentFormat;
 use dadl_runtime::{Runtime, RuntimeError, RuntimeOptions, load_model, load_model_str};
 use serde_json::{Value, json};
+use std::collections::BTreeMap;
 use std::path::Path;
 use std::sync::Arc;
 use tokio::sync::Mutex;
@@ -32,8 +34,17 @@ async fn setup_issue_tracker() -> Runtime {
     .expect("start runtime")
 }
 
-async fn call(app: &Router, method: Method, uri: &str, body: Option<Value>) -> (StatusCode, Value) {
+async fn call_as(
+    app: &Router,
+    actor: Option<&str>,
+    method: Method,
+    uri: &str,
+    body: Option<Value>,
+) -> (StatusCode, Value) {
     let mut builder = Request::builder().method(method).uri(uri);
+    if let Some(actor) = actor {
+        builder = builder.header("x-dadl-actor", actor);
+    }
     let body = match body {
         Some(value) => {
             builder = builder.header("content-type", "application/json");
@@ -56,6 +67,97 @@ async fn call(app: &Router, method: Method, uri: &str, body: Option<Value>) -> (
         serde_json::from_slice(&bytes).expect("JSON response body")
     };
     (status, body)
+}
+
+async fn call(app: &Router, method: Method, uri: &str, body: Option<Value>) -> (StatusCode, Value) {
+    call_as(app, None, method, uri, body).await
+}
+
+async fn call_as_actor(
+    app: &Router,
+    actor: &str,
+    method: Method,
+    uri: &str,
+    body: Option<Value>,
+) -> (StatusCode, Value) {
+    call_as(app, Some(actor), method, uri, body).await
+}
+
+struct SeededRuntime {
+    runtime: Runtime,
+    admin_id: String,
+    member_id: String,
+}
+
+async fn seeded_issue_tracker() -> SeededRuntime {
+    let model = issue_tracker_model();
+    let storage = SharedStorage::new();
+    let (admin_id, member_id) = {
+        let mut inner = storage.inner.lock().await;
+        inner
+            .apply_schema_plan(SchemaPlanner::plan(None, &model), ApplyOptions::default())
+            .await
+            .unwrap();
+        inner.begin_transaction().await.unwrap();
+        let admin_role = inner
+            .insert(
+                "role",
+                NewRecord::new(BTreeMap::from([(
+                    "name".to_string(),
+                    DataValue::String("admin".to_string()),
+                )])),
+            )
+            .await
+            .unwrap();
+        let member_role = inner
+            .insert(
+                "role",
+                NewRecord::new(BTreeMap::from([(
+                    "name".to_string(),
+                    DataValue::String("member".to_string()),
+                )])),
+            )
+            .await
+            .unwrap();
+        let admin = inner
+            .insert(
+                "user",
+                NewRecord::new(BTreeMap::from([
+                    ("name".to_string(), DataValue::String("Alice".to_string())),
+                    (
+                        "email".to_string(),
+                        DataValue::String("alice@example.com".to_string()),
+                    ),
+                    ("role".to_string(), DataValue::Uuid(admin_role.id)),
+                ])),
+            )
+            .await
+            .unwrap();
+        let member = inner
+            .insert(
+                "user",
+                NewRecord::new(BTreeMap::from([
+                    ("name".to_string(), DataValue::String("Bob".to_string())),
+                    (
+                        "email".to_string(),
+                        DataValue::String("bob@example.com".to_string()),
+                    ),
+                    ("role".to_string(), DataValue::Uuid(member_role.id)),
+                ])),
+            )
+            .await
+            .unwrap();
+        inner.commit_transaction().await.unwrap();
+        (admin.id.to_string(), member.id.to_string())
+    };
+    let runtime = Runtime::new(Box::new(storage), model, RuntimeOptions::default())
+        .await
+        .expect("start seeded runtime");
+    SeededRuntime {
+        runtime,
+        admin_id,
+        member_id,
+    }
 }
 
 #[tokio::test]
@@ -82,11 +184,13 @@ async fn health_and_model_endpoints() {
 
 #[tokio::test]
 async fn issue_tracker_crud_computed_query_lifecycle() {
-    let runtime = setup_issue_tracker().await;
-    let app = runtime.router();
+    let seeded = seeded_issue_tracker().await;
+    let app = seeded.runtime.router();
+    let admin = seeded.admin_id.as_str();
 
-    let (status, role) = call(
+    let (status, role) = call_as_actor(
         &app,
+        admin,
         Method::POST,
         "/api/entities/role",
         Some(json!({"fields": {"name": "developer"}})),
@@ -95,8 +199,9 @@ async fn issue_tracker_crud_computed_query_lifecycle() {
     assert_eq!(status, StatusCode::CREATED);
     let role_id = role["id"].as_str().expect("role id").to_string();
 
-    let (status, user) = call(
+    let (status, user) = call_as_actor(
         &app,
+        admin,
         Method::POST,
         "/api/entities/user",
         Some(json!({
@@ -114,8 +219,9 @@ async fn issue_tracker_crud_computed_query_lifecycle() {
     assert_eq!(user["extra"]["tag"], "vip");
     assert_eq!(user["computed"], json!({}));
 
-    let (status, issue) = call(
+    let (status, issue) = call_as_actor(
         &app,
+        admin,
         Method::POST,
         "/api/entities/issue",
         Some(json!({
@@ -130,8 +236,9 @@ async fn issue_tracker_crud_computed_query_lifecycle() {
     assert_eq!(issue["computed"]["assignee_label"], "Alice");
     let issue_id = issue["id"].as_str().expect("issue id").to_string();
 
-    let (status, lonely) = call(
+    let (status, lonely) = call_as_actor(
         &app,
+        admin,
         Method::POST,
         "/api/entities/issue",
         Some(json!({
@@ -145,12 +252,13 @@ async fn issue_tracker_crud_computed_query_lifecycle() {
     let lonely_id = lonely["id"].as_str().expect("lonely id").to_string();
 
     let read_uri = format!("/api/entities/issue/{issue_id}");
-    let (status, read) = call(&app, Method::GET, &read_uri, None).await;
+    let (status, read) = call_as_actor(&app, admin, Method::GET, &read_uri, None).await;
     assert_eq!(status, StatusCode::OK);
     assert_eq!(read["computed"]["display"], "Fix bug [open]");
 
-    let (status, patched) = call(
+    let (status, patched) = call_as_actor(
         &app,
+        admin,
         Method::PATCH,
         &read_uri,
         Some(json!({
@@ -167,8 +275,9 @@ async fn issue_tracker_crud_computed_query_lifecycle() {
     assert_eq!(patched["computed"]["display"], "Fix bug now [in_progress]");
     assert_eq!(patched["computed"]["assignee_label"], "Alice");
 
-    let (status, stale) = call(
+    let (status, stale) = call_as_actor(
         &app,
+        admin,
         Method::PATCH,
         &read_uri,
         Some(json!({"version": 1, "fields": {"title": "stale"}})),
@@ -177,8 +286,9 @@ async fn issue_tracker_crud_computed_query_lifecycle() {
     assert_eq!(status, StatusCode::CONFLICT);
     assert_eq!(stale["error"]["code"], "CONCURRENCY_CONFLICT");
 
-    let (status, invalid_enum) = call(
+    let (status, invalid_enum) = call_as_actor(
         &app,
+        admin,
         Method::PATCH,
         &read_uri,
         Some(json!({"version": 2, "fields": {"status": "bogus"}})),
@@ -187,8 +297,9 @@ async fn issue_tracker_crud_computed_query_lifecycle() {
     assert_eq!(status, StatusCode::UNPROCESSABLE_ENTITY);
     assert_eq!(invalid_enum["error"]["code"], "CHECK_VIOLATION");
 
-    let (status, computed_write) = call(
+    let (status, computed_write) = call_as_actor(
         &app,
+        admin,
         Method::PATCH,
         &read_uri,
         Some(json!({"version": 2, "fields": {"display": "nope"}})),
@@ -197,14 +308,15 @@ async fn issue_tracker_crud_computed_query_lifecycle() {
     assert_eq!(status, StatusCode::BAD_REQUEST);
     assert_eq!(computed_write["error"]["code"], "SCHEMA_CONFLICT");
 
-    let (status, unchanged) = call(&app, Method::GET, &read_uri, None).await;
+    let (status, unchanged) = call_as_actor(&app, admin, Method::GET, &read_uri, None).await;
     assert_eq!(status, StatusCode::OK);
     assert_eq!(unchanged["version"], 2);
     assert_eq!(unchanged["fields"]["title"], "Fix bug now");
     assert_eq!(unchanged["fields"]["status"], "in_progress");
 
-    let (status, page) = call(
+    let (status, page) = call_as_actor(
         &app,
+        admin,
         Method::POST,
         "/api/entities/issue/query",
         Some(json!({
@@ -223,8 +335,9 @@ async fn issue_tracker_crud_computed_query_lifecycle() {
         "Fix bug now [in_progress]"
     );
 
-    let (status, nulls) = call(
+    let (status, nulls) = call_as_actor(
         &app,
+        admin,
         Method::POST,
         "/api/entities/issue/query",
         Some(json!({
@@ -240,8 +353,9 @@ async fn issue_tracker_crud_computed_query_lifecycle() {
         "Unassigned"
     );
 
-    let (status, in_page) = call(
+    let (status, in_page) = call_as_actor(
         &app,
+        admin,
         Method::POST,
         "/api/entities/issue/query",
         Some(json!({
@@ -268,8 +382,9 @@ async fn issue_tracker_crud_computed_query_lifecycle() {
         json!({"limit": -1}),
         json!({"offset": "zero"}),
     ] {
-        let (status, error) = call(
+        let (status, error) = call_as_actor(
             &app,
+            admin,
             Method::POST,
             "/api/entities/issue/query",
             Some(bad_body),
@@ -279,8 +394,9 @@ async fn issue_tracker_crud_computed_query_lifecycle() {
         assert_eq!(error["error"]["code"], "INVALID_QUERY");
     }
 
-    let (status, list) = call(
+    let (status, list) = call_as_actor(
         &app,
+        admin,
         Method::GET,
         "/api/entities/issue?limit=10&offset=0",
         None,
@@ -291,26 +407,317 @@ async fn issue_tracker_crud_computed_query_lifecycle() {
     assert_eq!(list["items"].as_array().unwrap().len(), 2);
 
     let delete_uri = format!("/api/entities/issue/{lonely_id}");
-    let (status, missing_version) = call(&app, Method::DELETE, &delete_uri, None).await;
+    let (status, missing_version) =
+        call_as_actor(&app, admin, Method::DELETE, &delete_uri, None).await;
     assert_eq!(status, StatusCode::BAD_REQUEST);
     assert_eq!(missing_version["error"]["code"], "INVALID_BODY");
 
-    let (status, _) = call(
+    let (status, _) = call_as_actor(
         &app,
+        admin,
         Method::DELETE,
         &format!("{delete_uri}?version=1"),
         None,
     )
     .await;
     assert_eq!(status, StatusCode::NO_CONTENT);
-    let (status, not_found) = call(&app, Method::GET, &delete_uri, None).await;
+    let (status, not_found) = call_as_actor(&app, admin, Method::GET, &delete_uri, None).await;
     assert_eq!(status, StatusCode::NOT_FOUND);
     assert_eq!(not_found["error"]["code"], "NOT_FOUND");
 
-    let (status, _) = call(&app, Method::DELETE, &format!("{read_uri}?version=1"), None).await;
+    let (status, _) = call_as_actor(
+        &app,
+        admin,
+        Method::DELETE,
+        &format!("{read_uri}?version=1"),
+        None,
+    )
+    .await;
     assert_eq!(status, StatusCode::CONFLICT);
-    let (status, _) = call(&app, Method::DELETE, &format!("{read_uri}?version=2"), None).await;
+    let (status, _) = call_as_actor(
+        &app,
+        admin,
+        Method::DELETE,
+        &format!("{read_uri}?version=2"),
+        None,
+    )
+    .await;
     assert_eq!(status, StatusCode::NO_CONTENT);
+}
+
+#[tokio::test]
+async fn permissions_enforce_issue_tracker_roles() {
+    let seeded = seeded_issue_tracker().await;
+    let app = seeded.runtime.router();
+    let admin = seeded.admin_id.as_str();
+    let member = seeded.member_id.as_str();
+
+    for actor in [
+        None,
+        Some("not-a-uuid"),
+        Some("00000000-0000-0000-0000-000000000000"),
+    ] {
+        let (status, error) = call_as(&app, actor, Method::GET, "/api/entities/issue", None).await;
+        assert_eq!(status, StatusCode::UNAUTHORIZED);
+        assert_eq!(error["error"]["code"], "UNAUTHENTICATED");
+    }
+
+    let (status, empty) =
+        call_as_actor(&app, member, Method::GET, "/api/entities/issue", None).await;
+    assert_eq!(status, StatusCode::OK);
+    assert_eq!(empty["total"], 0);
+
+    let (status, issue) = call_as_actor(
+        &app,
+        member,
+        Method::POST,
+        "/api/entities/issue",
+        Some(json!({"fields": {"title": "Member issue"}})),
+    )
+    .await;
+    assert_eq!(status, StatusCode::CREATED);
+    let issue_id = issue["id"].as_str().unwrap().to_string();
+    let issue_uri = format!("/api/entities/issue/{issue_id}");
+
+    let (status, patched) = call_as_actor(
+        &app,
+        member,
+        Method::PATCH,
+        &issue_uri,
+        Some(json!({"version": 1, "fields": {"title": "Updated"}})),
+    )
+    .await;
+    assert_eq!(status, StatusCode::OK);
+    assert_eq!(patched["version"], 2);
+
+    let (status, denied) = call_as_actor(
+        &app,
+        member,
+        Method::DELETE,
+        &format!("{issue_uri}?version=2"),
+        None,
+    )
+    .await;
+    assert_eq!(status, StatusCode::FORBIDDEN);
+    assert_eq!(denied["error"]["code"], "FORBIDDEN");
+    let (status, still_there) = call_as_actor(&app, member, Method::GET, &issue_uri, None).await;
+    assert_eq!(status, StatusCode::OK);
+    assert_eq!(still_there["fields"]["title"], "Updated");
+
+    let (status, roles_before) =
+        call_as_actor(&app, admin, Method::GET, "/api/entities/role", None).await;
+    assert_eq!(status, StatusCode::OK);
+    assert_eq!(roles_before["total"], 2);
+    let (status, denied_role) = call_as_actor(
+        &app,
+        member,
+        Method::POST,
+        "/api/entities/role",
+        Some(json!({"fields": {"name": "denied"}})),
+    )
+    .await;
+    assert_eq!(status, StatusCode::FORBIDDEN);
+    assert_eq!(denied_role["error"]["code"], "FORBIDDEN");
+    let (_, roles_after) =
+        call_as_actor(&app, admin, Method::GET, "/api/entities/role", None).await;
+    assert_eq!(roles_after["total"], 2);
+
+    let (status, queried) = call_as_actor(
+        &app,
+        member,
+        Method::POST,
+        "/api/entities/issue/query",
+        Some(json!({})),
+    )
+    .await;
+    assert_eq!(status, StatusCode::OK);
+    assert_eq!(queried["total"], 1);
+
+    let (status, _) = call_as_actor(
+        &app,
+        admin,
+        Method::DELETE,
+        &format!("{issue_uri}?version=2"),
+        None,
+    )
+    .await;
+    assert_eq!(status, StatusCode::NO_CONTENT);
+    let (status, _) = call_as_actor(&app, member, Method::GET, &issue_uri, None).await;
+    assert_eq!(status, StatusCode::NOT_FOUND);
+}
+
+#[tokio::test]
+async fn permissions_revision_and_wildcard_policy_apply() {
+    let model_a_source = r#"
+version: 1
+application:
+  id: permissions-sync
+  name: Permissions Sync
+entities:
+  role:
+    fields:
+      name:
+        type: string
+        required: true
+  user:
+    fields:
+      role:
+        type: reference
+        target: role
+  note:
+    fields:
+      title:
+        type: string
+        required: true
+  secret:
+    fields:
+      title:
+        type: string
+permissions:
+  user_entity: user
+  role_field: role
+  role_name_field: name
+  policies:
+    note:
+      read:
+        - "*"
+      create:
+        - admin
+      update:
+        - admin
+      delete:
+        - admin
+"#;
+    let model_b_source = model_a_source.replace(
+        "      create:\n        - admin",
+        "      create:\n        - viewer",
+    );
+    let model_a = load_model_str(model_a_source, DocumentFormat::Yaml).unwrap();
+    let model_b = load_model_str(&model_b_source, DocumentFormat::Yaml).unwrap();
+    let storage = SharedStorage::new();
+    let viewer_id = {
+        let mut inner = storage.inner.lock().await;
+        inner
+            .apply_schema_plan(SchemaPlanner::plan(None, &model_a), ApplyOptions::default())
+            .await
+            .unwrap();
+        inner.begin_transaction().await.unwrap();
+        let role = inner
+            .insert(
+                "role",
+                NewRecord::new(BTreeMap::from([(
+                    "name".to_string(),
+                    DataValue::String("viewer".to_string()),
+                )])),
+            )
+            .await
+            .unwrap();
+        let user = inner
+            .insert(
+                "user",
+                NewRecord::new(BTreeMap::from([(
+                    "role".to_string(),
+                    DataValue::Uuid(role.id),
+                )])),
+            )
+            .await
+            .unwrap();
+        inner.commit_transaction().await.unwrap();
+        user.id.to_string()
+    };
+    let runtime_a = Runtime::new(
+        Box::new(storage.clone()),
+        model_a,
+        RuntimeOptions::default(),
+    )
+    .await
+    .unwrap();
+    assert_eq!(runtime_a.schema_state().await.unwrap().migrations.len(), 1);
+    let app_a = runtime_a.router();
+
+    let (status, listed) =
+        call_as_actor(&app_a, &viewer_id, Method::GET, "/api/entities/note", None).await;
+    assert_eq!(status, StatusCode::OK);
+    assert_eq!(listed["total"], 0);
+    let (status, denied) = call_as_actor(
+        &app_a,
+        &viewer_id,
+        Method::POST,
+        "/api/entities/note",
+        Some(json!({"fields": {"title": "N"}})),
+    )
+    .await;
+    assert_eq!(status, StatusCode::FORBIDDEN);
+    assert_eq!(denied["error"]["code"], "FORBIDDEN");
+    let (status, missing_policy) = call_as_actor(
+        &app_a,
+        &viewer_id,
+        Method::GET,
+        "/api/entities/secret",
+        None,
+    )
+    .await;
+    assert_eq!(status, StatusCode::FORBIDDEN);
+    assert_eq!(missing_policy["error"]["code"], "FORBIDDEN");
+
+    let runtime_b = Runtime::new(
+        Box::new(storage.clone()),
+        model_b,
+        RuntimeOptions::default(),
+    )
+    .await
+    .unwrap();
+    assert_eq!(runtime_b.model().version, 2);
+    let state_b = runtime_b.schema_state().await.unwrap();
+    assert_eq!(state_b.migrations.len(), 2);
+    assert_eq!(state_b.active_model.as_ref().unwrap().version, 2);
+    let app_b = runtime_b.router();
+    let (status, created) = call_as_actor(
+        &app_b,
+        &viewer_id,
+        Method::POST,
+        "/api/entities/note",
+        Some(json!({"fields": {"title": "Now allowed"}})),
+    )
+    .await;
+    assert_eq!(status, StatusCode::CREATED);
+    assert_eq!(created["fields"]["title"], "Now allowed");
+}
+
+#[tokio::test]
+async fn open_model_without_permissions_requires_no_actor() {
+    let source = r#"
+version: 1
+application:
+  id: open
+  name: Open
+entities:
+  note:
+    fields:
+      title:
+        type: string
+        required: true
+"#;
+    let model = load_model_str(source, DocumentFormat::Yaml).unwrap();
+    let runtime = Runtime::new(
+        Box::new(InMemoryStorage::new()),
+        model,
+        RuntimeOptions::default(),
+    )
+    .await
+    .unwrap();
+    let app = runtime.router();
+    let (status, _created) = call(
+        &app,
+        Method::POST,
+        "/api/entities/note",
+        Some(json!({"fields": {"title": "Open"}})),
+    )
+    .await;
+    assert_eq!(status, StatusCode::CREATED);
+    let (status, listed) = call(&app, Method::GET, "/api/entities/note", None).await;
+    assert_eq!(status, StatusCode::OK);
+    assert_eq!(listed["total"], 1);
 }
 
 #[tokio::test]
