@@ -1,5 +1,7 @@
 //! Semantic analyzer and normalizer for DADL documents.
 
+use dadl_dependencies::{DependencyError, DependencyGraph};
+use dadl_expressions::{ExpressionEngine, TypeEnvironment, ValueType};
 use dadl_model::{
     ApplicationMeta, ApplicationModel, DefaultValue, Diagnostic, EntityModel, FieldModel,
     FieldType, sort_diagnostics,
@@ -336,18 +338,6 @@ impl Analyzer {
                 self.error("DADL_INVALID_TYPE", &field_path, "field must be a mapping");
                 continue;
             };
-            for (key, _) in field_entries {
-                if !matches!(
-                    key.as_str(),
-                    "id" | "type" | "required" | "unique" | "values" | "target" | "default"
-                ) {
-                    self.error(
-                        "DADL_UNKNOWN_PROPERTY",
-                        child_path(&field_path, key),
-                        format!("unknown field property `{key}`"),
-                    );
-                }
-            }
             let explicit_id =
                 self.validate_optional_id(field_value.get("id"), &child_path(&field_path, "id"));
             let normalized_id = match &explicit_id {
@@ -367,6 +357,67 @@ impl Analyzer {
                 );
             }
 
+            let type_path = child_path(&field_path, "type");
+            if field_value.get("computed").is_some() {
+                for (key, _) in field_entries {
+                    if !matches!(key.as_str(), "id" | "type" | "computed") {
+                        self.error(
+                            "DADL_INVALID_COMPUTED_FIELD",
+                            child_path(&field_path, key),
+                            format!("property `{key}` is not allowed on computed fields"),
+                        );
+                    }
+                }
+                let field_type = self.validate_field_type(field_value.get("type"), &type_path);
+                if matches!(field_type, Some(FieldType::Enum | FieldType::Reference)) {
+                    self.error(
+                        "DADL_INVALID_COMPUTED_FIELD",
+                        &type_path,
+                        "computed field type must be a scalar type (enum and reference are not supported)",
+                    );
+                }
+                let computed_path = child_path(&field_path, "computed");
+                let expression = match field_value.get("computed") {
+                    Some(RawValue::String { value, .. }) if !value.trim().is_empty() => {
+                        Some(value.clone())
+                    }
+                    Some(RawValue::String { .. }) => {
+                        self.error(
+                            "DADL_INVALID_COMPUTED_FIELD",
+                            &computed_path,
+                            "`computed` must be a non-empty expression string",
+                        );
+                        None
+                    }
+                    _ => {
+                        self.error(
+                            "DADL_INVALID_COMPUTED_FIELD",
+                            &computed_path,
+                            "`computed` must be a string expression",
+                        );
+                        None
+                    }
+                };
+                let effective_type = field_type.unwrap_or(FieldType::String);
+                let mut model = FieldModel::new(normalized_id, effective_type);
+                model.computed = expression;
+                models.insert(field_name.clone(), model);
+                continue;
+            }
+
+            for (key, _) in field_entries {
+                if !matches!(
+                    key.as_str(),
+                    "id" | "type" | "required" | "unique" | "values" | "target" | "default"
+                ) {
+                    self.error(
+                        "DADL_UNKNOWN_PROPERTY",
+                        child_path(&field_path, key),
+                        format!("unknown field property `{key}`"),
+                    );
+                }
+            }
+
             let required = self.validate_bool_property(
                 field_value.get("required"),
                 &child_path(&field_path, "required"),
@@ -378,38 +429,7 @@ impl Analyzer {
                 "unique",
             );
 
-            let type_path = child_path(&field_path, "type");
-            let field_type = match field_value.get("type") {
-                None => {
-                    self.error(
-                        "DADL_MISSING_PROPERTY",
-                        &type_path,
-                        "missing required property `type`",
-                    );
-                    None
-                }
-                Some(value) => match value.as_str() {
-                    Some(type_name) => match FieldType::from_name(type_name) {
-                        Some(field_type) => Some(field_type),
-                        None => {
-                            self.error(
-                                "DADL_INVALID_FIELD_TYPE",
-                                &type_path,
-                                format!("unknown field type `{type_name}`"),
-                            );
-                            None
-                        }
-                    },
-                    None => {
-                        self.error(
-                            "DADL_INVALID_FIELD_TYPE",
-                            &type_path,
-                            "field type must be a string",
-                        );
-                        None
-                    }
-                },
-            };
+            let field_type = self.validate_field_type(field_value.get("type"), &type_path);
 
             let values = self.validate_values(field_value.get("values"), &field_path, field_type);
             let target = self.validate_target(
@@ -439,6 +459,44 @@ impl Analyzer {
             models.insert(field_name.clone(), model);
         }
         models
+    }
+
+    fn validate_field_type(
+        &mut self,
+        value: Option<&RawValue>,
+        type_path: &str,
+    ) -> Option<FieldType> {
+        match value {
+            None => {
+                self.error(
+                    "DADL_MISSING_PROPERTY",
+                    type_path,
+                    "missing required property `type`",
+                );
+                None
+            }
+            Some(value) => match value.as_str() {
+                Some(type_name) => match FieldType::from_name(type_name) {
+                    Some(field_type) => Some(field_type),
+                    None => {
+                        self.error(
+                            "DADL_INVALID_FIELD_TYPE",
+                            type_path,
+                            format!("unknown field type `{type_name}`"),
+                        );
+                        None
+                    }
+                },
+                None => {
+                    self.error(
+                        "DADL_INVALID_FIELD_TYPE",
+                        type_path,
+                        "field type must be a string",
+                    );
+                    None
+                }
+            },
+        }
     }
 
     fn validate_bool_property(
@@ -694,6 +752,133 @@ impl Analyzer {
             },
         }
     }
+
+    fn validate_computed_fields(&mut self, model: &ApplicationModel) {
+        for (entity_name, entity) in &model.entities {
+            let has_computed = entity.fields.values().any(|field| field.computed.is_some());
+            if !has_computed {
+                continue;
+            }
+            let mut environment = TypeEnvironment::new();
+            let mut visiting = BTreeSet::new();
+            visiting.insert(entity_name.clone());
+            for (field_name, field_model) in &entity.fields {
+                environment.insert(
+                    field_name.clone(),
+                    field_env_type(field_model, model, &mut visiting),
+                );
+            }
+
+            let mut compiled_map = BTreeMap::new();
+            let mut all_compiled = true;
+            for (field_name, field_model) in &entity.fields {
+                let Some(expression) = &field_model.computed else {
+                    continue;
+                };
+                let path = format!("entities.{entity_name}.fields.{field_name}.computed");
+                match ExpressionEngine::compile(expression, &environment) {
+                    Ok(compiled) => {
+                        if let Some(expected) = declared_computed_value_type(field_model.field_type)
+                            && *compiled.result_type() != expected
+                        {
+                            self.error(
+                                "DADL_INVALID_EXPRESSION",
+                                &path,
+                                format!(
+                                    "expression result type {} does not match declared type {}",
+                                    value_type_name(compiled.result_type()),
+                                    value_type_name(&expected)
+                                ),
+                            );
+                        }
+                        compiled_map.insert(field_name.clone(), compiled);
+                    }
+                    Err(error) => {
+                        all_compiled = false;
+                        self.error("DADL_INVALID_EXPRESSION", &path, error.to_string());
+                    }
+                }
+            }
+
+            if all_compiled && !compiled_map.is_empty() {
+                match DependencyGraph::build(compiled_map) {
+                    Ok(_) => {}
+                    Err(DependencyError::Cycle { cycle }) => self.error(
+                        "DADL_DEPENDENCY_CYCLE",
+                        format!("entities.{entity_name}"),
+                        format!("computed dependency cycle: {}", cycle.join(" -> ")),
+                    ),
+                    Err(error) => self.error(
+                        "DADL_INVALID_EXPRESSION",
+                        format!("entities.{entity_name}"),
+                        error.to_string(),
+                    ),
+                }
+            }
+        }
+    }
+}
+
+fn field_env_type(
+    field: &FieldModel,
+    model: &ApplicationModel,
+    visiting: &mut BTreeSet<String>,
+) -> ValueType {
+    match field.field_type {
+        FieldType::String | FieldType::Email | FieldType::Text | FieldType::Enum => {
+            ValueType::String
+        }
+        FieldType::Integer => ValueType::Integer,
+        FieldType::Decimal => ValueType::Decimal,
+        FieldType::Boolean => ValueType::Boolean,
+        FieldType::Date => ValueType::Date,
+        FieldType::Datetime => ValueType::DateTime,
+        FieldType::Reference => {
+            let Some(target) = field.target.as_deref() else {
+                return ValueType::Object(BTreeMap::new());
+            };
+            let Some(target_entity) = model.entities.get(target) else {
+                return ValueType::Object(BTreeMap::new());
+            };
+            if !visiting.insert(target.to_string()) {
+                return ValueType::Object(BTreeMap::new());
+            }
+            let fields = target_entity
+                .fields
+                .iter()
+                .map(|(name, field_model)| {
+                    (name.clone(), field_env_type(field_model, model, visiting))
+                })
+                .collect();
+            visiting.remove(target);
+            ValueType::Object(fields)
+        }
+    }
+}
+
+fn declared_computed_value_type(field_type: FieldType) -> Option<ValueType> {
+    Some(match field_type {
+        FieldType::String | FieldType::Email | FieldType::Text => ValueType::String,
+        FieldType::Integer => ValueType::Integer,
+        FieldType::Decimal => ValueType::Decimal,
+        FieldType::Boolean => ValueType::Boolean,
+        FieldType::Date => ValueType::Date,
+        FieldType::Datetime => ValueType::DateTime,
+        FieldType::Enum | FieldType::Reference => return None,
+    })
+}
+
+fn value_type_name(value: &ValueType) -> String {
+    match value {
+        ValueType::Null => "null".to_string(),
+        ValueType::Boolean => "boolean".to_string(),
+        ValueType::Integer => "integer".to_string(),
+        ValueType::Decimal => "decimal".to_string(),
+        ValueType::String => "string".to_string(),
+        ValueType::Date => "date".to_string(),
+        ValueType::DateTime => "datetime".to_string(),
+        ValueType::Object(_) => "object".to_string(),
+    }
 }
 
 fn is_valid_date(value: &str) -> bool {
@@ -848,6 +1033,7 @@ fn analyze_root(root: &RawValue) -> (Option<ApplicationModel>, Vec<Diagnostic>) 
         application,
         entities,
     };
+    analyzer.validate_computed_fields(&model);
     (Some(model), analyzer.diagnostics)
 }
 
@@ -1380,5 +1566,232 @@ entities:
             before_model.entities["issue"].fields["title"].id,
             after_model.entities["work_item"].fields["summary"].id
         );
+    }
+
+    #[test]
+    fn validates_computed_fields_and_chains() {
+        let source = r#"
+version: 1
+application:
+  id: computed-fields
+  name: Computed Fields
+entities:
+  order:
+    fields:
+      price:
+        type: decimal
+        required: true
+      quantity:
+        type: integer
+        required: true
+      customer:
+        type: string
+      subtotal:
+        id: order_subtotal
+        type: decimal
+        computed: "price * quantity"
+      doubled:
+        type: decimal
+        computed: "subtotal * 2"
+      greeting:
+        type: string
+        computed: 'concat("Hello, ", customer)'
+"#;
+        let result = check_document(source, DocumentFormat::Yaml);
+        assert!(result.valid, "{:?}", result.diagnostics);
+        let model = result.model.unwrap();
+        let fields = &model.entities["order"].fields;
+        assert_eq!(fields["subtotal"].id, "field:order_subtotal");
+        assert_eq!(fields["subtotal"].field_type, FieldType::Decimal);
+        assert_eq!(
+            fields["subtotal"].computed.as_deref(),
+            Some("price * quantity")
+        );
+        assert_eq!(fields["doubled"].computed.as_deref(), Some("subtotal * 2"));
+        assert_eq!(
+            fields["greeting"].computed.as_deref(),
+            Some("concat(\"Hello, \", customer)")
+        );
+        let json = model.to_canonical_json();
+        assert!(json.contains("\"computed\":\"price * quantity\""));
+    }
+
+    #[test]
+    fn validates_computed_nested_reference_paths() {
+        let source = r#"
+version: 1
+application:
+  id: demo
+  name: Demo
+entities:
+  user:
+    fields:
+      name:
+        type: string
+  issue:
+    fields:
+      assignee:
+        type: reference
+        target: user
+      assignee_name:
+        type: string
+        computed: "assignee.name"
+"#;
+        let result = check_document(source, DocumentFormat::Yaml);
+        assert!(result.valid, "{:?}", result.diagnostics);
+        let model = result.model.unwrap();
+        assert_eq!(
+            model.entities["issue"].fields["assignee_name"]
+                .computed
+                .as_deref(),
+            Some("assignee.name")
+        );
+    }
+
+    #[test]
+    fn rejects_invalid_computed_field_declarations() {
+        let source = r#"
+version: 1
+application:
+  id: demo
+  name: Demo
+entities:
+  issue:
+    fields:
+      price:
+        type: decimal
+      bad_enum:
+        type: enum
+        computed: "price * 2"
+      bad_ref:
+        type: reference
+        computed: "price"
+      empty_expr:
+        type: decimal
+        computed: ""
+      non_string:
+        type: decimal
+        computed: 123
+      constrained:
+        type: decimal
+        computed: "price * 2"
+        required: true
+        unique: true
+"#;
+        let diagnostics = diagnostics(source);
+        assert!(has(
+            &diagnostics,
+            "DADL_INVALID_COMPUTED_FIELD",
+            "entities.issue.fields.bad_enum.type"
+        ));
+        assert!(has(
+            &diagnostics,
+            "DADL_INVALID_COMPUTED_FIELD",
+            "entities.issue.fields.bad_ref.type"
+        ));
+        assert!(has(
+            &diagnostics,
+            "DADL_INVALID_COMPUTED_FIELD",
+            "entities.issue.fields.empty_expr.computed"
+        ));
+        assert!(has(
+            &diagnostics,
+            "DADL_INVALID_COMPUTED_FIELD",
+            "entities.issue.fields.non_string.computed"
+        ));
+        assert!(has(
+            &diagnostics,
+            "DADL_INVALID_COMPUTED_FIELD",
+            "entities.issue.fields.constrained.required"
+        ));
+        assert!(has(
+            &diagnostics,
+            "DADL_INVALID_COMPUTED_FIELD",
+            "entities.issue.fields.constrained.unique"
+        ));
+    }
+
+    #[test]
+    fn rejects_invalid_computed_expressions_and_type_mismatches() {
+        let source = r#"
+version: 1
+application:
+  id: demo
+  name: Demo
+entities:
+  issue:
+    fields:
+      price:
+        type: decimal
+      syntax:
+        type: decimal
+        computed: "price +"
+      unknown:
+        type: decimal
+        computed: "missing + 1"
+      mismatch:
+        type: integer
+        computed: "price * 2"
+"#;
+        let diagnostics = diagnostics(source);
+        assert!(has(
+            &diagnostics,
+            "DADL_INVALID_EXPRESSION",
+            "entities.issue.fields.syntax.computed"
+        ));
+        assert!(has(
+            &diagnostics,
+            "DADL_INVALID_EXPRESSION",
+            "entities.issue.fields.unknown.computed"
+        ));
+        assert!(has(
+            &diagnostics,
+            "DADL_INVALID_EXPRESSION",
+            "entities.issue.fields.mismatch.computed"
+        ));
+    }
+
+    #[test]
+    fn rejects_computed_dependency_cycles() {
+        let mutual = r#"
+version: 1
+application:
+  id: demo
+  name: Demo
+entities:
+  issue:
+    fields:
+      a:
+        type: integer
+        computed: "b + 1"
+      b:
+        type: integer
+        computed: "a + 1"
+"#;
+        let mutual_diagnostics = diagnostics(mutual);
+        assert!(has(
+            &mutual_diagnostics,
+            "DADL_DEPENDENCY_CYCLE",
+            "entities.issue"
+        ));
+
+        let self_reference = r#"
+version: 1
+application:
+  id: demo
+  name: Demo
+entities:
+  issue:
+    fields:
+      x:
+        type: integer
+        computed: "x + 1"
+"#;
+        let self_diagnostics = diagnostics(self_reference);
+        assert!(has(
+            &self_diagnostics,
+            "DADL_DEPENDENCY_CYCLE",
+            "entities.issue"
+        ));
     }
 }

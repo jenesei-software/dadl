@@ -146,6 +146,7 @@ fn fields_by_id(entity: &EntityModel) -> BTreeMap<String, (&String, &FieldModel)
     entity
         .fields
         .iter()
+        .filter(|(_, field)| !field.is_computed())
         .map(|(name, field)| (field.id.clone(), (name, field)))
         .collect()
 }
@@ -159,7 +160,12 @@ fn plan_entity_fields(
     let target_fields = fields_by_id(target_entity);
     let mut changes = Vec::new();
 
-    let mut target_field_names: Vec<&String> = target_entity.fields.keys().collect();
+    let mut target_field_names: Vec<&String> = target_entity
+        .fields
+        .iter()
+        .filter(|(_, field)| !field.is_computed())
+        .map(|(name, _)| name)
+        .collect();
     target_field_names.sort();
     for target_field_name in target_field_names {
         let target_field = &target_entity.fields[target_field_name];
@@ -203,7 +209,7 @@ fn plan_entity_fields(
     let mut dropped_field_names: Vec<&String> = current_entity
         .fields
         .iter()
-        .filter(|(_, field)| !target_fields.contains_key(&field.id))
+        .filter(|(_, field)| !field.is_computed() && !target_fields.contains_key(&field.id))
         .map(|(name, _)| name)
         .collect();
     dropped_field_names.sort();

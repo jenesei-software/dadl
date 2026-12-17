@@ -46,6 +46,8 @@ pub struct FieldModel {
     pub target: Option<String>,
     #[serde(skip_serializing_if = "Option::is_none")]
     pub default: Option<DefaultValue>,
+    #[serde(skip_serializing_if = "Option::is_none", default)]
+    pub computed: Option<String>,
 }
 
 impl FieldModel {
@@ -59,7 +61,13 @@ impl FieldModel {
             values: None,
             target: None,
             default: None,
+            computed: None,
         }
+    }
+
+    /// Return true when this field is computed and has no physical storage column.
+    pub fn is_computed(&self) -> bool {
+        self.computed.is_some()
     }
 }
 

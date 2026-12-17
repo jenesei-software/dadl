@@ -321,12 +321,15 @@ target object, and any backfill description.
 
 ### 8.1 Virtual by default
 
-Computed fields do not create physical columns by default. Storage contains only
-declared non-computed fields plus platform columns. A standalone typed Expression
-Engine is implemented in `crates/dadl-expressions` (see `docs/expressions.md`) and the
-Dependency Engine is implemented in `crates/dadl-dependencies` (see
-`docs/dependencies.md`); DADL computed-field syntax and storage materialization are
-separate follow-up components.
+Computed fields are declared in DADL with `computed` expressions and validated at
+analysis time (expression compilation/type matching, dependency cycles; see
+`docs/language.md`). They do not create physical columns: storage contains only
+declared non-computed fields plus platform columns, and `_dadl.schema_objects` omits
+computed fields. A standalone typed Expression Engine is implemented in
+`crates/dadl-expressions` (see `docs/expressions.md`) and the Dependency Engine is
+implemented in `crates/dadl-dependencies` (see `docs/dependencies.md`); attaching
+evaluated computed values to Data Engine reads and storage materialization remain
+follow-up components.
 
 ### 8.2 No filter, sort, or pagination on computed fields
 
@@ -372,8 +375,10 @@ Planned/remaining follow-ups:
    pooling/reconnect/TLS and backfill transformation execution remain follow-ups.
 4. **`add-expression-engine`** — standalone typed expression engine implemented in
    `crates/dadl-expressions`; **`add-dependency-engine`** — dependency graph/order and
-   incremental recomputation implemented in `crates/dadl-dependencies`; DADL
-   computed-field syntax and materialization remain follow-ups.
+   incremental recomputation implemented in `crates/dadl-dependencies`;
+   **`add-computed-fields`** — computed-field syntax/validation and virtual storage
+   policy implemented; record-level computed evaluation and materialization remain
+   follow-ups.
 5. **`add-permissions`** — authorization policy and query-level filtering.
 6. **Runtime API / Issue Tracker vertical slice** — HTTP API and end-to-end demo.
 

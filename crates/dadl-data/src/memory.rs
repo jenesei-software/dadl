@@ -150,6 +150,9 @@ impl StoragePort for InMemoryStorage {
 
         let mut fields = BTreeMap::new();
         for (name, field_model) in &entity_model.fields {
+            if field_model.is_computed() {
+                continue;
+            }
             let value = match record.fields.get(name) {
                 Some(value) => value.clone(),
                 None => {
@@ -235,8 +238,10 @@ impl StoragePort for InMemoryStorage {
         for (name, value) in patch.fields {
             fields.insert(name, value);
         }
-        for name in entity_model.fields.keys() {
-            fields.entry(name.clone()).or_insert(DataValue::Null);
+        for (name, field_model) in &entity_model.fields {
+            if !field_model.is_computed() {
+                fields.entry(name.clone()).or_insert(DataValue::Null);
+            }
         }
         validate_record_fields(entity, &entity_model, &fields)?;
         check_unique(&state.tables, entity, &entity_model, &fields, Some(id))?;
@@ -423,6 +428,11 @@ fn apply_plan_inner(
                             "target model does not declare field `{entity}.{field}`"
                         ))
                     })?;
+                if field_model.is_computed() {
+                    return Err(DataError::schema_conflict(format!(
+                        "computed field `{entity}.{field}` has no physical column"
+                    )));
+                }
                 let table = next.tables.get_mut(entity).ok_or_else(|| {
                     DataError::schema_conflict(format!("missing table for entity `{entity}`"))
                 })?;
@@ -470,16 +480,23 @@ fn apply_plan_inner(
                 next.tables.insert(to.clone(), table);
             }
             SchemaChangeKind::RenameField { entity, from, to } => {
-                if plan
+                let target_field = plan
                     .target_model
                     .entities
                     .get(entity)
-                    .and_then(|entity_model| entity_model.fields.get(to))
-                    .is_none()
-                {
-                    return Err(DataError::schema_conflict(format!(
-                        "target model does not declare field `{entity}.{to}`"
-                    )));
+                    .and_then(|entity_model| entity_model.fields.get(to));
+                match target_field {
+                    None => {
+                        return Err(DataError::schema_conflict(format!(
+                            "target model does not declare field `{entity}.{to}`"
+                        )));
+                    }
+                    Some(field) if field.is_computed() => {
+                        return Err(DataError::schema_conflict(format!(
+                            "computed field `{entity}.{to}` has no physical column"
+                        )));
+                    }
+                    Some(_) => {}
                 }
                 let table = next.tables.get_mut(entity).ok_or_else(|| {
                     DataError::schema_conflict(format!("missing table for entity `{entity}`"))
@@ -508,6 +525,11 @@ fn apply_plan_inner(
                             "target model does not declare field `{entity}.{field}`"
                         ))
                     })?;
+                if field_model.is_computed() {
+                    return Err(DataError::schema_conflict(format!(
+                        "computed field `{entity}.{field}` has no physical column"
+                    )));
+                }
                 let table = next.tables.get_mut(entity).ok_or_else(|| {
                     DataError::schema_conflict(format!("missing table for entity `{entity}`"))
                 })?;
@@ -615,10 +637,18 @@ fn reject_unknown_fields(
     fields: &BTreeMap<String, DataValue>,
 ) -> Result<(), DataError> {
     for field in fields.keys() {
-        if !entity_model.fields.contains_key(field) {
-            return Err(DataError::schema_conflict(format!(
-                "unknown field `{field}` for entity `{entity}`"
-            )));
+        match entity_model.fields.get(field) {
+            None => {
+                return Err(DataError::schema_conflict(format!(
+                    "unknown field `{field}` for entity `{entity}`"
+                )));
+            }
+            Some(field_model) if field_model.is_computed() => {
+                return Err(DataError::schema_conflict(format!(
+                    "computed field `{field}` for entity `{entity}` cannot be written"
+                )));
+            }
+            Some(_) => {}
         }
     }
     Ok(())
@@ -663,6 +693,9 @@ fn validate_record_fields(
         }
     }
     for (name, field_model) in &entity_model.fields {
+        if field_model.is_computed() {
+            continue;
+        }
         let value = fields.get(name).unwrap_or(&DataValue::Null);
         if field_model.required && value.is_null() {
             return Err(DataError::constraint(
@@ -731,7 +764,7 @@ fn check_unique(
         return Ok(());
     };
     for (name, field_model) in &entity_model.fields {
-        if !field_model.unique {
+        if field_model.is_computed() || !field_model.unique {
             continue;
         }
         let Some(value) = fields.get(name) else {
@@ -759,7 +792,7 @@ fn check_references(
     fields: &BTreeMap<String, DataValue>,
 ) -> Result<(), DataError> {
     for (name, field_model) in &entity_model.fields {
-        if field_model.field_type != FieldType::Reference {
+        if field_model.is_computed() || field_model.field_type != FieldType::Reference {
             continue;
         }
         let Some(DataValue::Uuid(target_id)) = fields.get(name) else {
@@ -792,7 +825,8 @@ fn check_delete_references(
             continue;
         };
         for (field_name, field_model) in &entity_model.fields {
-            if field_model.field_type != FieldType::Reference
+            if field_model.is_computed()
+                || field_model.field_type != FieldType::Reference
                 || field_model.target.as_deref() != Some(deleted_entity)
             {
                 continue;
@@ -831,14 +865,24 @@ fn validate_query(
         validate_filter(entity_model, filter, capabilities)?;
     }
     for sort in &query.sort {
-        if !entity_model.fields.contains_key(&sort.field) {
-            return Err(DataError::invalid_query(format!(
-                "unknown sort field `{}`",
-                sort.field
-            )));
-        }
+        query_field_model(entity_model, &sort.field)?;
     }
     Ok(())
+}
+
+fn query_field_model<'a>(
+    entity_model: &'a EntityModel,
+    field: &str,
+) -> Result<&'a FieldModel, DataError> {
+    match entity_model.fields.get(field) {
+        Some(field_model) if field_model.is_computed() => Err(DataError::invalid_query(format!(
+            "computed field `{field}` cannot be filtered or sorted in v1"
+        ))),
+        Some(field_model) => Ok(field_model),
+        None => Err(DataError::invalid_query(format!(
+            "unknown query field `{field}`"
+        ))),
+    }
 }
 
 fn validate_filter(
@@ -852,9 +896,7 @@ fn validate_filter(
             operator,
             value,
         } => {
-            let field_model = entity_model.fields.get(field).ok_or_else(|| {
-                DataError::invalid_query(format!("unknown filter field `{field}`"))
-            })?;
+            let field_model = query_field_model(entity_model, field)?;
             let filter_operator = operator.filter_operator();
             if !capabilities.filter_operators.contains(&filter_operator) {
                 return Err(DataError::invalid_query(format!(
@@ -874,9 +916,7 @@ fn validate_filter(
             validate_literal(field, field_model, value)?;
         }
         Filter::In { field, values } => {
-            let field_model = entity_model.fields.get(field).ok_or_else(|| {
-                DataError::invalid_query(format!("unknown filter field `{field}`"))
-            })?;
+            let field_model = query_field_model(entity_model, field)?;
             if !capabilities.filter_operators.contains(&FilterOperator::In) {
                 return Err(DataError::invalid_query("unsupported filter operator In"));
             }
@@ -885,11 +925,7 @@ fn validate_filter(
             }
         }
         Filter::IsNull { field, .. } => {
-            if !entity_model.fields.contains_key(field) {
-                return Err(DataError::invalid_query(format!(
-                    "unknown filter field `{field}`"
-                )));
-            }
+            query_field_model(entity_model, field)?;
             if !capabilities
                 .filter_operators
                 .contains(&FilterOperator::IsNull)

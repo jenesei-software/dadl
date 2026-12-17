@@ -95,7 +95,10 @@ pub fn select_columns(entity_model: &EntityModel) -> String {
         format!("{}::text", quote_ident("_version")),
         format!("{}::text", quote_ident("_extra")),
     ];
-    for name in entity_model.fields.keys() {
+    for (name, field) in &entity_model.fields {
+        if field.is_computed() {
+            continue;
+        }
         columns.push(format!("{}::text", quote_ident(name)));
     }
     columns.join(", ")
@@ -120,6 +123,7 @@ pub fn build_query(
     let count_sql = format!("SELECT COUNT(*)::text FROM {table}{where_clause}");
     let mut order = Vec::new();
     for sort in &query.sort {
+        stored_field(entity_model, &sort.field)?;
         let direction = match sort.direction {
             SortDirection::Asc => "ASC",
             SortDirection::Desc => "DESC",
@@ -216,12 +220,15 @@ fn stored_field<'a>(
     entity_model: &'a EntityModel,
     field: &str,
 ) -> Result<&'a FieldModel, DataError> {
-    entity_model
-        .fields
-        .get(field)
-        .ok_or_else(|| DataError::InvalidQuery {
-            message: format!("unknown filter field `{field}`"),
-        })
+    match entity_model.fields.get(field) {
+        Some(field_model) if field_model.is_computed() => Err(DataError::InvalidQuery {
+            message: format!("computed field `{field}` cannot be filtered or sorted in v1"),
+        }),
+        Some(field_model) => Ok(field_model),
+        None => Err(DataError::InvalidQuery {
+            message: format!("unknown query field `{field}`"),
+        }),
+    }
 }
 
 fn push_param(params: &mut Vec<Option<String>>, value: &DataValue) -> usize {

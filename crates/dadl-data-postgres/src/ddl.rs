@@ -118,6 +118,9 @@ pub fn create_table_sql(schema: &str, entity_name: &str, entity: &EntityModel) -
         ),
     ];
     for (name, field) in &entity.fields {
+        if field.is_computed() {
+            continue;
+        }
         columns.push(column_definition(name, field));
     }
     format!(
@@ -282,6 +285,9 @@ mod tests {
         let mut title = field(FieldType::String);
         title.required = true;
         fields.insert("title".to_string(), title);
+        let mut computed = field(FieldType::String);
+        computed.computed = Some("title".to_string());
+        fields.insert("title_copy".to_string(), computed);
         let entity = EntityModel {
             id: "entity:issue".to_string(),
             fields,
@@ -291,6 +297,7 @@ mod tests {
         assert!(sql.contains("\"_version\" bigint NOT NULL DEFAULT 1"));
         assert!(sql.contains("\"_extra\" jsonb NOT NULL DEFAULT '{}'::jsonb"));
         assert!(sql.contains("\"title\" text NOT NULL"));
+        assert!(!sql.contains("title_copy"));
     }
 
     #[test]

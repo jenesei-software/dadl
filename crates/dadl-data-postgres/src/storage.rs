@@ -281,6 +281,13 @@ impl PostgresStorage {
                                 "target model does not declare field `{entity}.{field}`"
                             ),
                         })?;
+                    if field_model.is_computed() {
+                        return Err(DataError::SchemaConflict {
+                            message: format!(
+                                "computed field `{entity}.{field}` has no physical column"
+                            ),
+                        });
+                    }
                     let sql = add_column_sql(schema, entity, field, field_model);
                     self.client
                         .batch_execute(&sql)
@@ -323,6 +330,19 @@ impl PostgresStorage {
                         .map_err(map_pg_error)?;
                 }
                 SchemaChangeKind::RenameField { entity, from, to } => {
+                    if plan
+                        .target_model
+                        .entities
+                        .get(entity)
+                        .and_then(|entity_model| entity_model.fields.get(to))
+                        .is_some_and(|field| field.is_computed())
+                    {
+                        return Err(DataError::SchemaConflict {
+                            message: format!(
+                                "computed field `{entity}.{to}` has no physical column"
+                            ),
+                        });
+                    }
                     let sql = format!(
                         "ALTER TABLE {}.{} RENAME COLUMN {} TO {}",
                         quote_ident(schema),
@@ -350,6 +370,13 @@ impl PostgresStorage {
                                 "target model does not declare field `{entity}.{field}`"
                             ),
                         })?;
+                    if field_model.is_computed() {
+                        return Err(DataError::SchemaConflict {
+                            message: format!(
+                                "computed field `{entity}.{field}` has no physical column"
+                            ),
+                        });
+                    }
                     let table = format!("{}.{}", quote_ident(schema), quote_ident(entity));
                     match field_change {
                         FieldChange::Default { .. } => {
@@ -464,6 +491,9 @@ impl PostgresStorage {
             self.upsert_schema_object(&entity_model.id, "entity", entity_name, "table", version)
                 .await?;
             for (field_name, field_model) in &entity_model.fields {
+                if field_model.is_computed() {
+                    continue;
+                }
                 target_ids.insert(field_model.id.clone());
                 self.upsert_schema_object(
                     &field_model.id,
@@ -766,6 +796,9 @@ impl StoragePort for PostgresStorage {
         reject_unknown_fields(entity, &entity_model, &record.fields)?;
         let mut fields = BTreeMap::new();
         for (name, field_model) in &entity_model.fields {
+            if field_model.is_computed() {
+                continue;
+            }
             let value = match record.fields.get(name) {
                 Some(value) => value.clone(),
                 None => {
@@ -795,8 +828,10 @@ impl StoragePort for PostgresStorage {
             Some(version.to_string()),
             Some(extra.to_string()),
         ];
-        for name in entity_model.fields.keys() {
-            let field_model = &entity_model.fields[name];
+        for (name, field_model) in &entity_model.fields {
+            if field_model.is_computed() {
+                continue;
+            }
             let index = params.len() + 1;
             columns.push(quote_ident(name));
             placeholders.push(format!(
@@ -866,8 +901,10 @@ impl StoragePort for PostgresStorage {
         for (name, value) in patch.fields {
             fields.insert(name, value);
         }
-        for name in entity_model.fields.keys() {
-            fields.entry(name.clone()).or_insert(DataValue::Null);
+        for (name, field_model) in &entity_model.fields {
+            if !field_model.is_computed() {
+                fields.entry(name.clone()).or_insert(DataValue::Null);
+            }
         }
         validate_record_fields(entity, &entity_model, &fields)?;
         let extra = patch.extra.unwrap_or(existing.extra);
@@ -875,6 +912,9 @@ impl StoragePort for PostgresStorage {
         let mut set_clauses = Vec::new();
         let mut params: Vec<Option<String>> = Vec::new();
         for (name, field_model) in &entity_model.fields {
+            if field_model.is_computed() {
+                continue;
+            }
             params.push(encode_parameter(
                 fields.get(name).unwrap_or(&DataValue::Null),
             ));
@@ -1117,8 +1157,13 @@ fn row_to_record(row: &Row, entity_model: &EntityModel) -> Result<Record, DataEr
             message: format!("invalid extra json: {error}"),
         })?;
     let mut fields = BTreeMap::new();
-    for (index, (name, field_model)) in entity_model.fields.iter().enumerate() {
-        let text: Option<String> = row.try_get(3 + index).map_err(map_pg_error)?;
+    let mut index = 3;
+    for (name, field_model) in entity_model.fields.iter() {
+        if field_model.is_computed() {
+            continue;
+        }
+        let text: Option<String> = row.try_get(index).map_err(map_pg_error)?;
+        index += 1;
         fields.insert(name.clone(), decode_value(field_model.field_type, text)?);
     }
     Ok(Record {
@@ -1135,10 +1180,20 @@ fn reject_unknown_fields(
     fields: &BTreeMap<String, DataValue>,
 ) -> Result<(), DataError> {
     for field in fields.keys() {
-        if !entity_model.fields.contains_key(field) {
-            return Err(DataError::SchemaConflict {
-                message: format!("unknown field `{field}` for entity `{entity}`"),
-            });
+        match entity_model.fields.get(field) {
+            None => {
+                return Err(DataError::SchemaConflict {
+                    message: format!("unknown field `{field}` for entity `{entity}`"),
+                });
+            }
+            Some(field_model) if field_model.is_computed() => {
+                return Err(DataError::SchemaConflict {
+                    message: format!(
+                        "computed field `{field}` for entity `{entity}` cannot be written"
+                    ),
+                });
+            }
+            Some(_) => {}
         }
     }
     Ok(())
@@ -1193,6 +1248,9 @@ fn validate_record_fields(
         }
     }
     for (name, field_model) in &entity_model.fields {
+        if field_model.is_computed() {
+            continue;
+        }
         let value = fields.get(name).unwrap_or(&DataValue::Null);
         if field_model.required && value.is_null() {
             return Err(DataError::ConstraintViolation {
@@ -1295,13 +1353,24 @@ fn validate_query(
         validate_filter(entity_model, filter, capabilities)?;
     }
     for sort in &query.sort {
-        if !entity_model.fields.contains_key(&sort.field) {
-            return Err(DataError::InvalidQuery {
-                message: format!("unknown sort field `{}`", sort.field),
-            });
-        }
+        query_field_model(entity_model, &sort.field)?;
     }
     Ok(())
+}
+
+fn query_field_model<'a>(
+    entity_model: &'a EntityModel,
+    field: &str,
+) -> Result<&'a FieldModel, DataError> {
+    match entity_model.fields.get(field) {
+        Some(field_model) if field_model.is_computed() => Err(DataError::InvalidQuery {
+            message: format!("computed field `{field}` cannot be filtered or sorted in v1"),
+        }),
+        Some(field_model) => Ok(field_model),
+        None => Err(DataError::InvalidQuery {
+            message: format!("unknown query field `{field}`"),
+        }),
+    }
 }
 
 fn validate_filter(
@@ -1315,13 +1384,7 @@ fn validate_filter(
             operator,
             value,
         } => {
-            let field_model =
-                entity_model
-                    .fields
-                    .get(field)
-                    .ok_or_else(|| DataError::InvalidQuery {
-                        message: format!("unknown filter field `{field}`"),
-                    })?;
+            let field_model = query_field_model(entity_model, field)?;
             let filter_operator = filter_operator_for(*operator);
             if !capabilities.filter_operators.contains(&filter_operator) {
                 return Err(DataError::InvalidQuery {
@@ -1341,13 +1404,7 @@ fn validate_filter(
             validate_literal(field, field_model, value)?;
         }
         Filter::In { field, values } => {
-            let field_model =
-                entity_model
-                    .fields
-                    .get(field)
-                    .ok_or_else(|| DataError::InvalidQuery {
-                        message: format!("unknown filter field `{field}`"),
-                    })?;
+            let field_model = query_field_model(entity_model, field)?;
             if !capabilities.filter_operators.contains(&FilterOperator::In) {
                 return Err(DataError::InvalidQuery {
                     message: "unsupported filter operator In".to_string(),
@@ -1358,11 +1415,7 @@ fn validate_filter(
             }
         }
         Filter::IsNull { field, .. } => {
-            if !entity_model.fields.contains_key(field) {
-                return Err(DataError::InvalidQuery {
-                    message: format!("unknown filter field `{field}`"),
-                });
-            }
+            query_field_model(entity_model, field)?;
             if !capabilities
                 .filter_operators
                 .contains(&FilterOperator::IsNull)

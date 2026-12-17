@@ -81,6 +81,7 @@ Every field is a mapping with a required `type` and optional `id`:
 ### Constraints
 
 - `id` (optional rename-stable identifier; see Stable identifiers)
+- `computed` (optional expression string; see Computed fields)
 - `required` (optional boolean, default `false`)
 - `unique` (optional boolean, default `false`)
 - `values` (required on `enum`; non-empty list of unique non-empty strings; rejected on
@@ -95,6 +96,48 @@ unquoted dates or timestamps into date objects in the DADL profile; an unquoted
 `2026-12-17` is a plain string and is rejected where a quoted date default is required.
 `decimal` defaults are normalized to a canonical decimal literal (for example `12.50`
 becomes `12.5`) to avoid floating-point precision loss.
+
+## Computed fields
+
+A field mapping MAY declare `computed` with an expression string from the DADL
+Expression Engine (see `docs/expressions.md`):
+
+```yaml
+entities:
+  order:
+    fields:
+      price:
+        type: decimal
+        required: true
+      quantity:
+        type: integer
+        required: true
+      subtotal:
+        id: order_subtotal
+        type: decimal
+        computed: "price * quantity"
+      doubled:
+        type: decimal
+        computed: "subtotal * 2"
+```
+
+Rules:
+
+- computed fields MUST declare a scalar `type`: `string`, `email`, `text`, `integer`,
+  `decimal`, `boolean`, `date`, or `datetime`; `enum` and `reference` are rejected;
+- computed fields MAY declare an explicit `id`;
+- `required`, `unique`, `values`, `target`, and `default` are rejected on computed
+  fields;
+- expressions are compiled in an entity-scoped type environment: same-entity fields
+  (including other computed fields) are root variables; reference fields expose nested
+  object paths (for example `assignee.name`) with a cycle guard;
+- the expression result type MUST match the declared field type (`email`/`text` map to
+  expression `String`, `date` to `Date`, `datetime` to `DateTime`);
+- dependency cycles between computed fields in one entity are rejected;
+- computed fields are **virtual**: schema planner/adapters create no physical columns or
+  `_dadl.schema_objects` entries for them; records contain stored fields only; filters
+  and sorts by computed fields are rejected with `InvalidQuery` in v1; evaluation of
+  computed values on reads and materialization are follow-up work.
 
 ## Restricted YAML and JSON profile
 
@@ -126,7 +169,9 @@ The CLI normalizes a valid document into a typed model:
   `entity:<name>`; fields have ids `field:<explicit-id>` when `id` is declared,
   otherwise `field:<entity>.<field>`;
 - `type` names are lowercase strings;
-- defaults are serialized as their typed values (booleans, integers, strings).
+- defaults are serialized as their typed values (booleans, integers, strings);
+- computed fields include their `computed` expression string in canonical JSON; stored
+  fields omit `computed`.
 
 Example:
 

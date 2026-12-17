@@ -262,6 +262,8 @@ dependencies = [
 name = "dadl-analyzer"
 version = "0.1.0"
 dependencies = [
+ "dadl-dependencies",
+ "dadl-expressions",
  "dadl-model",
  "dadl-parser",
  "serde",

@@ -1,0 +1,27 @@
+version: 1
+
+application:
+  id: computed-fields
+  name: Computed Fields
+
+entities:
+  order:
+    fields:
+      price:
+        type: decimal
+        required: true
+      quantity:
+        type: integer
+        required: true
+      customer:
+        type: string
+      subtotal:
+        id: order_subtotal
+        type: decimal
+        computed: "price * quantity"
+      doubled:
+        type: decimal
+        computed: "subtotal * 2"
+      greeting:
+        type: string
+        computed: 'concat("Hello, ", customer)'

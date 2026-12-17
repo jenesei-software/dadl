@@ -260,3 +260,29 @@ fn explicit_stable_ids_are_printed_and_yaml_json_models_match() {
         "field:issue_title"
     );
 }
+
+#[test]
+fn computed_fields_are_printed_and_yaml_json_models_match() {
+    let yaml = run(&[
+        "check",
+        &example("computed-fields/dadl.yaml"),
+        "--print-model",
+    ]);
+    let json = run(&[
+        "check",
+        &example("computed-fields/dadl.json"),
+        "--print-model",
+    ]);
+    assert_eq!(yaml.status.code(), Some(0), "{}", stderr(&yaml));
+    assert_eq!(json.status.code(), Some(0), "{}", stderr(&json));
+    assert_eq!(stdout(&yaml), stdout(&json));
+    let parsed: Value = serde_json::from_str(&stdout(&yaml)).unwrap();
+    let order = &parsed["entities"]["order"]["fields"];
+    assert_eq!(order["subtotal"]["id"], "field:order_subtotal");
+    assert_eq!(order["subtotal"]["computed"], "price * quantity");
+    assert_eq!(order["doubled"]["computed"], "subtotal * 2");
+    assert_eq!(
+        order["greeting"]["computed"],
+        "concat(\"Hello, \", customer)"
+    );
+}

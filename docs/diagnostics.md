@@ -39,6 +39,9 @@ Every diagnostic is a JSON object with four fields:
 | `DADL_INVALID_NAME` | Application id, entity name, or field name is invalid |
 | `DADL_INVALID_ID` | Explicit entity/field stable `id` does not match `^[a-z][a-z0-9_-]*$` |
 | `DADL_DUPLICATE_ID` | Normalized entity or field stable id collides with another id |
+| `DADL_INVALID_COMPUTED_FIELD` | Computed field uses unsupported type/property or invalid `computed` value |
+| `DADL_INVALID_EXPRESSION` | Computed field expression fails parsing/type checking or result type mismatch |
+| `DADL_DEPENDENCY_CYCLE` | Computed fields in an entity depend on each other cyclically |
 | `DADL_INVALID_FIELD_TYPE` | Unknown or non-string field type |
 | `DADL_INVALID_CONSTRAINT` | Constraint is not applicable or violates enum/reference rules |
 | `DADL_INVALID_DEFAULT` | Default value does not match the field type or rules |

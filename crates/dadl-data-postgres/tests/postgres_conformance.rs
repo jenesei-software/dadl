@@ -981,3 +981,122 @@ async fn postgres_schema_planner_conformance() {
         .get(0);
     assert_eq!(extra_type, "bigint");
 }
+
+#[tokio::test]
+async fn postgres_computed_field_policy() {
+    let url = match std::env::var("DADL_TEST_DATABASE_URL") {
+        Ok(value) if !value.trim().is_empty() => value,
+        _ => {
+            eprintln!("skipping postgres computed field test: DADL_TEST_DATABASE_URL is not set");
+            return;
+        }
+    };
+    let app_id = format!("cf-{}", Uuid::new_v4().simple());
+    let mut storage = PostgresStorage::connect(&url, &app_id)
+        .await
+        .expect("connect postgres adapter");
+    let schema = storage.schema_name().to_string();
+    let raw = raw_client(&url).await;
+
+    let mut price = field("field:order.price", FieldType::Decimal);
+    price.required = true;
+    let mut quantity = field("field:order.quantity", FieldType::Integer);
+    quantity.required = true;
+    let mut subtotal = field("field:order.subtotal", FieldType::Decimal);
+    subtotal.computed = Some("price * quantity".to_string());
+    let model = ApplicationModel {
+        version: 1,
+        application: ApplicationMeta {
+            id: app_id.clone(),
+            name: "Computed Postgres".to_string(),
+        },
+        entities: BTreeMap::from([(
+            "order".to_string(),
+            entity(
+                "order",
+                vec![
+                    ("price", price),
+                    ("quantity", quantity),
+                    ("subtotal", subtotal),
+                ],
+            ),
+        )]),
+    };
+    storage
+        .apply_schema_plan(SchemaPlanner::plan(None, &model), ApplyOptions::default())
+        .await
+        .unwrap();
+
+    let columns: Vec<String> = raw
+        .query(
+            "SELECT column_name::text FROM information_schema.columns \
+             WHERE table_schema = $1::text AND table_name = 'order' ORDER BY column_name",
+            &[&schema],
+        )
+        .await
+        .unwrap()
+        .into_iter()
+        .map(|row| row.get(0))
+        .collect();
+    assert!(columns.contains(&"price".to_string()));
+    assert!(columns.contains(&"quantity".to_string()));
+    assert!(!columns.contains(&"subtotal".to_string()));
+    let computed_mapping_count: i64 = raw
+        .query_one(
+            "SELECT count(*) FROM _dadl.schema_objects \
+             WHERE app_id = $1::text AND logical_id = 'field:order.subtotal'",
+            &[&app_id],
+        )
+        .await
+        .unwrap()
+        .get(0);
+    assert_eq!(computed_mapping_count, 0);
+
+    storage.begin_transaction().await.unwrap();
+    let record = storage
+        .insert(
+            "order",
+            NewRecord::new(fields(vec![
+                ("price", DataValue::Decimal("10.0".to_string())),
+                ("quantity", DataValue::Integer(3)),
+            ])),
+        )
+        .await
+        .unwrap();
+    storage.commit_transaction().await.unwrap();
+    assert!(!record.fields.contains_key("subtotal"));
+    assert_eq!(
+        storage
+            .query("order", &Query::new(PageRequest::new(10, 0)))
+            .await
+            .unwrap()
+            .total,
+        1
+    );
+    storage.begin_transaction().await.unwrap();
+    let write_computed = storage
+        .insert(
+            "order",
+            NewRecord::new(fields(vec![
+                ("price", DataValue::Decimal("1.0".to_string())),
+                ("quantity", DataValue::Integer(1)),
+                ("subtotal", DataValue::Decimal("1.0".to_string())),
+            ])),
+        )
+        .await
+        .unwrap_err();
+    assert!(matches!(write_computed, DataError::SchemaConflict { .. }));
+    storage.rollback_transaction().await.unwrap();
+
+    for invalid in [
+        Query::new(PageRequest::new(10, 0)).with_filter(Filter::Compare {
+            field: "subtotal".to_string(),
+            operator: ComparisonOperator::Eq,
+            value: DataValue::Decimal("30.0".to_string()),
+        }),
+        Query::new(PageRequest::new(10, 0)).with_sort(vec![Sort::asc("subtotal")]),
+    ] {
+        let error = storage.query("order", &invalid).await.unwrap_err();
+        assert!(matches!(error, DataError::InvalidQuery { .. }));
+    }
+}
