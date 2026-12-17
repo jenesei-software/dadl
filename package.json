@@ -8,6 +8,9 @@
     "web:test": "pnpm --dir apps/web-runtime test",
     "studio:dev": "pnpm --dir apps/studio dev",
     "studio:build": "pnpm --dir apps/studio build",
-    "studio:test": "pnpm --dir apps/studio test"
+    "studio:test": "pnpm --dir apps/studio test",
+    "website:dev": "pnpm --dir apps/website dev",
+    "website:build": "pnpm --dir apps/website build",
+    "website:test": "pnpm --dir apps/website test"
   }
 }

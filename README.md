@@ -10,7 +10,8 @@ adapters, the HTTP Runtime API (`dadl-runtime`) with declarative role-based
 permissions (role-based plus record where conditions and field allowlists), state-machine workflows, and UI view definitions, and the React web
 runtime (`apps/web-runtime`) rendering tables, forms, cards, navigation, filters,
 actions, and conditional elements over the Issue Tracker vertical slice (role, user,
-project, issue, comment).
+project, issue, comment). The DADL website (`apps/website`) provides an interactive
+particle-wordmark landing page and a browser for this README and `docs/*.md`.
 
 ## How DADL works
 
@@ -205,6 +206,24 @@ pnpm --dir apps/studio build    # dist servable with --web-dir apps/studio/dist
 pnpm --dir apps/studio test
 ```
 
+Run the DADL website (interactive particle-wordmark landing page and bundled
+documentation browser):
+
+```bash
+pnpm website:dev                # http://127.0.0.1:5175, landing at /, docs at /docs
+pnpm website:test
+pnpm website:build              # dist servable with --web-dir apps/website/dist
+cargo run -p dadl-runtime -- \
+  --model examples/issue-tracker/dadl.yaml \
+  --database-url postgres://postgres:postgres@localhost:55432/dadl_test \
+  --bind 127.0.0.1:3000 \
+  --web-dir apps/website/dist
+```
+
+The website renders `README.md` and every `docs/*.md` page at `/docs/:slug`
+(`overview` is the README), with sidebar navigation, per-page headings, and
+client-side routing for relative Markdown links.
+
 Invalid examples live under `examples/invalid/`.
 
 ## Development
@@ -257,4 +276,6 @@ npx --yes @fission-ai/openspec@1.15.0 validate --all --strict --no-interactive
   dependency graphs, expression debugger, templates, and dev workflow.
 - [`docs/studio.md`](docs/studio.md) - DADL Studio editor, runtime dev API,
   dependency graph viewer, expression debugger, and dev/static hosting.
+- [`apps/website/`](apps/website/) - Landing page and bundled documentation browser;
+  `pnpm website:dev`, `website:test`, and `website:build`.
 - [`openspec/`](openspec/) — SDD specs, changes, and the `sdd-loop` schema.
