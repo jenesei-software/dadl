@@ -1,13 +1,13 @@
 use crate::ddl::{
-    add_column_sql, add_foreign_key_sql, create_table_sql, drop_column_sql, drop_table_sql,
-    pg_type, quote_ident, schema_name_for_app,
+    add_column_sql, add_foreign_key_sql, create_table_sql, default_literal, drop_column_sql,
+    drop_table_sql, pg_type, quote_ident, schema_name_for_app,
 };
 use crate::sql::{build_query, decode_value, encode_parameter, select_columns};
 use dadl_data::{
-    ApplyOptions, ChangeClass, ComparisonOperator, ConstraintKind, DataError, DataValue, Filter,
-    FilterOperator, IsolationLevel, MigrationRecord, MigrationStatus, NewRecord, Page, PageRequest,
-    Query, Record, RecordId, RecordPatch, SchemaChange, SchemaChangeKind, SchemaPlan, SchemaState,
-    StorageCapabilities, StoragePort,
+    ApplyOptions, ChangeClass, ComparisonOperator, ConstraintKind, DataError, DataValue,
+    FieldChange, Filter, FilterOperator, IsolationLevel, MigrationRecord, MigrationStatus,
+    NewRecord, Page, PageRequest, Query, Record, RecordId, RecordPatch, SchemaChange,
+    SchemaChangeKind, SchemaPlan, SchemaState, StorageCapabilities, StoragePort,
 };
 use dadl_model::{ApplicationModel, DefaultValue, EntityModel, FieldModel, FieldType};
 use serde_json::Value;
@@ -309,6 +309,116 @@ impl PostgresStorage {
                         .batch_execute(&sql)
                         .await
                         .map_err(map_pg_error)?;
+                }
+                SchemaChangeKind::RenameEntity { from, to } => {
+                    let sql = format!(
+                        "ALTER TABLE {}.{} RENAME TO {}",
+                        quote_ident(schema),
+                        quote_ident(from),
+                        quote_ident(to)
+                    );
+                    self.client
+                        .batch_execute(&sql)
+                        .await
+                        .map_err(map_pg_error)?;
+                }
+                SchemaChangeKind::RenameField { entity, from, to } => {
+                    let sql = format!(
+                        "ALTER TABLE {}.{} RENAME COLUMN {} TO {}",
+                        quote_ident(schema),
+                        quote_ident(entity),
+                        quote_ident(from),
+                        quote_ident(to)
+                    );
+                    self.client
+                        .batch_execute(&sql)
+                        .await
+                        .map_err(map_pg_error)?;
+                }
+                SchemaChangeKind::AlterField {
+                    entity,
+                    field,
+                    change: field_change,
+                } => {
+                    let field_model = plan
+                        .target_model
+                        .entities
+                        .get(entity)
+                        .and_then(|entity_model| entity_model.fields.get(field))
+                        .ok_or_else(|| DataError::SchemaConflict {
+                            message: format!(
+                                "target model does not declare field `{entity}.{field}`"
+                            ),
+                        })?;
+                    let table = format!("{}.{}", quote_ident(schema), quote_ident(entity));
+                    match field_change {
+                        FieldChange::Default { .. } => {
+                            let action = match &field_model.default {
+                                Some(default) => format!(
+                                    "SET DEFAULT {}",
+                                    default_literal(field_model.field_type, default)
+                                ),
+                                None => "DROP DEFAULT".to_string(),
+                            };
+                            let sql = format!(
+                                "ALTER TABLE {table} ALTER COLUMN {} {action}",
+                                quote_ident(field)
+                            );
+                            self.client
+                                .batch_execute(&sql)
+                                .await
+                                .map_err(map_pg_error)?;
+                        }
+                        FieldChange::Required {
+                            from: true,
+                            to: false,
+                        } => {
+                            let sql = format!(
+                                "ALTER TABLE {table} ALTER COLUMN {} DROP NOT NULL",
+                                quote_ident(field)
+                            );
+                            self.client
+                                .batch_execute(&sql)
+                                .await
+                                .map_err(map_pg_error)?;
+                        }
+                        FieldChange::Type { .. } => {
+                            if change.class != ChangeClass::Destructive {
+                                return Err(DataError::SchemaConflict {
+                                    message: format!(
+                                        "unsupported type alteration class {:?}",
+                                        change.class
+                                    ),
+                                });
+                            }
+                            let drop_sql = drop_column_sql(schema, entity, field);
+                            self.client
+                                .batch_execute(&drop_sql)
+                                .await
+                                .map_err(map_pg_error)?;
+                            let add_sql = add_column_sql(schema, entity, field, field_model);
+                            self.client
+                                .batch_execute(&add_sql)
+                                .await
+                                .map_err(map_pg_error)?;
+                            if field_model.field_type == FieldType::Reference
+                                && field_model.target.is_some()
+                            {
+                                deferred_foreign_keys.push((
+                                    entity.clone(),
+                                    field.clone(),
+                                    field_model.clone(),
+                                ));
+                            }
+                        }
+                        other => {
+                            return Err(DataError::SchemaConflict {
+                                message: format!(
+                                    "unsupported alteration {other:?} for `{entity}.{field}`"
+                                ),
+                            });
+                        }
+                    }
                 }
             }
         }
@@ -923,13 +1033,31 @@ impl StoragePort for PostgresStorage {
 }
 
 fn class_matches_change(change: &SchemaChange) -> bool {
-    match change.kind {
-        SchemaChangeKind::CreateEntity { .. } | SchemaChangeKind::AddField { .. } => {
-            change.class == ChangeClass::Additive
-        }
+    match &change.kind {
+        SchemaChangeKind::CreateEntity { .. }
+        | SchemaChangeKind::AddField { .. }
+        | SchemaChangeKind::RenameEntity { .. }
+        | SchemaChangeKind::RenameField { .. } => change.class == ChangeClass::Additive,
         SchemaChangeKind::DropField { .. } | SchemaChangeKind::DropEntity { .. } => {
             change.class == ChangeClass::Destructive
         }
+        SchemaChangeKind::AlterField {
+            change: field_change,
+            ..
+        } => match field_change {
+            FieldChange::Default { .. } => change.class == ChangeClass::Additive,
+            FieldChange::Required {
+                from: true,
+                to: false,
+            } => change.class == ChangeClass::Additive,
+            FieldChange::Required { .. } => change.class == ChangeClass::Backfill,
+            FieldChange::Type { .. } => {
+                change.class == ChangeClass::Backfill || change.class == ChangeClass::Destructive
+            }
+            FieldChange::Unique { .. }
+            | FieldChange::Values { .. }
+            | FieldChange::Target { .. } => change.class == ChangeClass::Backfill,
+        },
     }
 }
 

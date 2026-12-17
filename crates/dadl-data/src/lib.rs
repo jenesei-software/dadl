@@ -7,6 +7,7 @@ mod port;
 mod query;
 mod record;
 mod schema;
+mod schema_planner;
 
 pub use capabilities::{ChangeClass, FilterOperator, IsolationLevel, StorageCapabilities};
 pub use error::{ConstraintKind, DataError};
@@ -15,6 +16,7 @@ pub use port::StoragePort;
 pub use query::{ComparisonOperator, Filter, Page, PageRequest, Query, Sort, SortDirection};
 pub use record::{DataValue, NewRecord, Record, RecordId, RecordPatch};
 pub use schema::{
-    ApplyOptions, MigrationRecord, MigrationStatus, SchemaChange, SchemaChangeKind, SchemaPlan,
-    SchemaState,
+    ApplyOptions, FieldChange, MigrationRecord, MigrationStatus, SchemaChange, SchemaChangeKind,
+    SchemaPlan, SchemaState,
 };
+pub use schema_planner::SchemaPlanner;

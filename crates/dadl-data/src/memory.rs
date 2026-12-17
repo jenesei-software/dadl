@@ -6,8 +6,8 @@ use crate::record::{
     DataValue, NewRecord, Record, RecordId, RecordPatch, compare_values, is_valid_decimal_literal,
 };
 use crate::schema::{
-    ApplyOptions, MigrationRecord, MigrationStatus, SchemaChange, SchemaChangeKind, SchemaPlan,
-    SchemaState,
+    ApplyOptions, FieldChange, MigrationRecord, MigrationStatus, SchemaChange, SchemaChangeKind,
+    SchemaPlan, SchemaState,
 };
 use async_trait::async_trait;
 use dadl_model::{ApplicationModel, DefaultValue, EntityModel, FieldModel, FieldType};
@@ -453,6 +453,91 @@ fn apply_plan_inner(
                     )));
                 }
             }
+            SchemaChangeKind::RenameEntity { from, to } => {
+                if !plan.target_model.entities.contains_key(to) {
+                    return Err(DataError::schema_conflict(format!(
+                        "target model does not declare entity `{to}`"
+                    )));
+                }
+                let table = next.tables.remove(from).ok_or_else(|| {
+                    DataError::schema_conflict(format!("missing table for entity `{from}`"))
+                })?;
+                if next.tables.contains_key(to) {
+                    return Err(DataError::schema_conflict(format!(
+                        "table for entity `{to}` already exists"
+                    )));
+                }
+                next.tables.insert(to.clone(), table);
+            }
+            SchemaChangeKind::RenameField { entity, from, to } => {
+                if plan
+                    .target_model
+                    .entities
+                    .get(entity)
+                    .and_then(|entity_model| entity_model.fields.get(to))
+                    .is_none()
+                {
+                    return Err(DataError::schema_conflict(format!(
+                        "target model does not declare field `{entity}.{to}`"
+                    )));
+                }
+                let table = next.tables.get_mut(entity).ok_or_else(|| {
+                    DataError::schema_conflict(format!("missing table for entity `{entity}`"))
+                })?;
+                for record in table.values_mut() {
+                    let value = record.fields.remove(from).ok_or_else(|| {
+                        DataError::schema_conflict(format!(
+                            "record is missing field `{entity}.{from}` during rename"
+                        ))
+                    })?;
+                    record.fields.insert(to.clone(), value);
+                }
+            }
+            SchemaChangeKind::AlterField {
+                entity,
+                field,
+                change: field_change,
+            } => {
+                let field_model = plan
+                    .target_model
+                    .entities
+                    .get(entity)
+                    .and_then(|entity_model| entity_model.fields.get(field))
+                    .ok_or_else(|| {
+                        DataError::schema_conflict(format!(
+                            "target model does not declare field `{entity}.{field}`"
+                        ))
+                    })?;
+                let table = next.tables.get_mut(entity).ok_or_else(|| {
+                    DataError::schema_conflict(format!("missing table for entity `{entity}`"))
+                })?;
+                match field_change {
+                    FieldChange::Default { .. } => {}
+                    FieldChange::Required {
+                        from: true,
+                        to: false,
+                    } => {}
+                    FieldChange::Type { .. } => {
+                        if change.class != ChangeClass::Destructive {
+                            return Err(DataError::schema_conflict(format!(
+                                "unsupported type alteration class {:?}",
+                                change.class
+                            )));
+                        }
+                        let default = default_value_for_field(entity, field, field_model)?;
+                        for record in table.values_mut() {
+                            record
+                                .fields
+                                .insert(field.clone(), default.clone().unwrap_or(DataValue::Null));
+                        }
+                    }
+                    other => {
+                        return Err(DataError::schema_conflict(format!(
+                            "unsupported alteration {other:?} for `{entity}.{field}`"
+                        )));
+                    }
+                }
+            }
         }
     }
 
@@ -496,13 +581,31 @@ fn apply_plan_inner(
 }
 
 fn class_matches_change(change: &SchemaChange) -> bool {
-    match change.kind {
-        SchemaChangeKind::CreateEntity { .. } | SchemaChangeKind::AddField { .. } => {
-            change.class == ChangeClass::Additive
-        }
+    match &change.kind {
+        SchemaChangeKind::CreateEntity { .. }
+        | SchemaChangeKind::AddField { .. }
+        | SchemaChangeKind::RenameEntity { .. }
+        | SchemaChangeKind::RenameField { .. } => change.class == ChangeClass::Additive,
         SchemaChangeKind::DropField { .. } | SchemaChangeKind::DropEntity { .. } => {
             change.class == ChangeClass::Destructive
         }
+        SchemaChangeKind::AlterField {
+            change: field_change,
+            ..
+        } => match field_change {
+            FieldChange::Default { .. } => change.class == ChangeClass::Additive,
+            FieldChange::Required {
+                from: true,
+                to: false,
+            } => change.class == ChangeClass::Additive,
+            FieldChange::Required { .. } => change.class == ChangeClass::Backfill,
+            FieldChange::Type { .. } => {
+                change.class == ChangeClass::Backfill || change.class == ChangeClass::Destructive
+            }
+            FieldChange::Unique { .. }
+            | FieldChange::Values { .. }
+            | FieldChange::Target { .. } => change.class == ChangeClass::Backfill,
+        },
     }
 }
 

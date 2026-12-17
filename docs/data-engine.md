@@ -264,6 +264,21 @@ already-created name-derived schemas remain follow-up work.
 
 ### 7.1 Plan generation and classification
 
+The automatic planner is implemented in `dadl-data` as
+`SchemaPlanner::plan(current: Option<&ApplicationModel>, target: &ApplicationModel)`.
+It matches entities and fields by stable id (`EntityModel.id`, `FieldModel.id`), not
+by names, and produces an ordered `SchemaPlan` with deterministic hash. Entity/field
+renames with preserved stable id are `RenameEntity`/`RenameField` additive changes;
+name-only id changes are destructive drop + additive create. Plan change order is:
+entity renames, retained-entity field changes, entity drops, entity creates.
+
+Type changes are classified as safe `Backfill` (`string`/`email`/`text`/`enum` family,
+`integer -> decimal`, `date -> datetime`) or `Destructive` otherwise. Metadata changes:
+`required true -> false` and `default` changes are `Additive`; `required false -> true`,
+`unique`, `enum values`, and reference `target` changes are `Backfill`. Backfill
+changes still require an explicit transformation step and are rejected by current
+adapters with `UnsupportedCapability`.
+
 The schema planner compares the active model version and recorded schema state with
 the target model and produces an ordered, inspectable `SchemaPlan` without modifying
 storage. Every change is classified as:
@@ -350,8 +365,9 @@ Planned/remaining follow-ups:
    follow-up.
 2. **`implement-data-engine-port`** — implemented in `crates/dadl-data`.
 3. **`implement-postgres-data-adapter`** — implemented in `crates/dadl-data-postgres`;
-   connection pooling/reconnect/TLS, automatic schema planner diff engine, and
-   backfill transformation execution remain follow-ups.
+   automatic schema planner (`SchemaPlanner` in `dadl-data`) and planner-generated
+   rename/additive alteration execution are implemented in both adapters. Connection
+   pooling/reconnect/TLS and backfill transformation execution remain follow-ups.
 4. **`add-expression-engine`** and **`add-dependency-engine`** — expression evaluation
    and dependency graph; later materialization design.
 5. **`add-permissions`** — authorization policy and query-level filtering.

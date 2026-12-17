@@ -1,5 +1,5 @@
 use crate::capabilities::ChangeClass;
-use dadl_model::ApplicationModel;
+use dadl_model::{ApplicationModel, DefaultValue, FieldType};
 use sha2::{Digest, Sha256};
 
 /// Current logical schema state known to an adapter.
@@ -9,13 +9,66 @@ pub struct SchemaState {
     pub migrations: Vec<MigrationRecord>,
 }
 
+/// A logical field property change with stable identity preserved.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum FieldChange {
+    Type {
+        from: FieldType,
+        to: FieldType,
+    },
+    Required {
+        from: bool,
+        to: bool,
+    },
+    Unique {
+        from: bool,
+        to: bool,
+    },
+    Values {
+        from: Option<Vec<String>>,
+        to: Option<Vec<String>>,
+    },
+    Target {
+        from: Option<String>,
+        to: Option<String>,
+    },
+    Default {
+        from: Option<DefaultValue>,
+        to: Option<DefaultValue>,
+    },
+}
+
 /// One classified physical change in a schema plan.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub enum SchemaChangeKind {
-    CreateEntity { entity: String },
-    AddField { entity: String, field: String },
-    DropField { entity: String, field: String },
-    DropEntity { entity: String },
+    CreateEntity {
+        entity: String,
+    },
+    AddField {
+        entity: String,
+        field: String,
+    },
+    DropField {
+        entity: String,
+        field: String,
+    },
+    DropEntity {
+        entity: String,
+    },
+    RenameEntity {
+        from: String,
+        to: String,
+    },
+    RenameField {
+        entity: String,
+        from: String,
+        to: String,
+    },
+    AlterField {
+        entity: String,
+        field: String,
+        change: FieldChange,
+    },
 }
 
 /// A classified schema change.

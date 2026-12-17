@@ -1,7 +1,7 @@
 use dadl_data::{
-    ApplyOptions, ChangeClass, ComparisonOperator, ConstraintKind, DataError, DataValue, Filter,
-    NewRecord, PageRequest, Query, RecordPatch, SchemaChange, SchemaChangeKind, SchemaPlan, Sort,
-    StoragePort,
+    ApplyOptions, ChangeClass, ComparisonOperator, ConstraintKind, DataError, DataValue,
+    FieldChange, Filter, NewRecord, PageRequest, Query, RecordPatch, SchemaChange,
+    SchemaChangeKind, SchemaPlan, SchemaPlanner, Sort, StoragePort,
 };
 use dadl_data_postgres::PostgresStorage;
 use dadl_model::{
@@ -746,4 +746,238 @@ async fn postgres_adapter_conformance() {
         .unwrap_err();
     assert!(matches!(error, DataError::SchemaConflict { .. }));
     storage.rollback_transaction().await.unwrap();
+}
+
+fn planner_model(app_id: &str, version: u32) -> ApplicationModel {
+    let mut title = field("field:issue_title", FieldType::String);
+    title.required = true;
+    let mut code = field("field:issue_code", FieldType::String);
+    code.required = true;
+    code.default = Some(DefaultValue::String("X".to_string()));
+    let mut body = field("field:note_body", FieldType::Text);
+    body.required = true;
+
+    let mut entities = BTreeMap::new();
+    entities.insert(
+        "issue".to_string(),
+        entity("issue-core", vec![("title", title), ("code", code)]),
+    );
+    entities.insert(
+        "note".to_string(),
+        entity("note-core", vec![("body", body)]),
+    );
+    ApplicationModel {
+        version,
+        application: ApplicationMeta {
+            id: app_id.to_string(),
+            name: "Planner Postgres".to_string(),
+        },
+        entities,
+    }
+}
+
+#[tokio::test]
+async fn postgres_schema_planner_conformance() {
+    let url = match std::env::var("DADL_TEST_DATABASE_URL") {
+        Ok(value) if !value.trim().is_empty() => value,
+        _ => {
+            eprintln!("skipping postgres planner conformance: DADL_TEST_DATABASE_URL is not set");
+            return;
+        }
+    };
+    let app_id = format!("pl-{}", Uuid::new_v4().simple());
+    let mut storage = PostgresStorage::connect(&url, &app_id)
+        .await
+        .expect("connect postgres adapter");
+    let schema = storage.schema_name().to_string();
+    let raw = raw_client(&url).await;
+
+    let v1 = planner_model(&app_id, 1);
+    storage
+        .apply_schema_plan(SchemaPlanner::plan(None, &v1), ApplyOptions::default())
+        .await
+        .unwrap();
+    storage.begin_transaction().await.unwrap();
+    let issue = storage
+        .insert(
+            "issue",
+            NewRecord::new(fields(vec![(
+                "title",
+                DataValue::String("First".to_string()),
+            )])),
+        )
+        .await
+        .unwrap();
+    assert_eq!(
+        issue.fields.get("code"),
+        Some(&DataValue::String("X".to_string()))
+    );
+    storage.commit_transaction().await.unwrap();
+
+    let mut v2 = v1.clone();
+    v2.version = 2;
+    let issue_entity = v2.entities.remove("issue").unwrap();
+    v2.entities.insert("work_item".to_string(), issue_entity);
+    let work_item = v2.entities.get_mut("work_item").unwrap();
+    let title = work_item.fields.remove("title").unwrap();
+    work_item.fields.insert("summary".to_string(), title);
+    let code = work_item.fields.get_mut("code").unwrap();
+    code.required = false;
+    code.default = Some(DefaultValue::String("Y".to_string()));
+    let mut extra = field("field:extra", FieldType::String);
+    extra.default = Some(DefaultValue::String("n".to_string()));
+    work_item.fields.insert("extra".to_string(), extra);
+
+    let plan_v2 = SchemaPlanner::plan(Some(&v1), &v2);
+    assert!(
+        plan_v2
+            .changes
+            .iter()
+            .all(|change| change.class == ChangeClass::Additive)
+    );
+    let migration = storage
+        .apply_schema_plan(plan_v2, ApplyOptions::default())
+        .await
+        .unwrap();
+    assert_eq!(migration.status, dadl_data::MigrationStatus::Applied);
+    let state = storage.schema_state().await.unwrap();
+    assert_eq!(state.active_model.as_ref().unwrap().version, 2);
+
+    let old_table_count: i64 = raw
+        .query_one(
+            "SELECT count(*) FROM information_schema.tables \
+             WHERE table_schema = $1::text AND table_name = 'issue'",
+            &[&schema],
+        )
+        .await
+        .unwrap()
+        .get(0);
+    assert_eq!(old_table_count, 0);
+    let new_columns: Vec<String> = raw
+        .query(
+            "SELECT column_name::text FROM information_schema.columns \
+             WHERE table_schema = $1::text AND table_name = 'work_item' ORDER BY column_name",
+            &[&schema],
+        )
+        .await
+        .unwrap()
+        .into_iter()
+        .map(|row| row.get(0))
+        .collect();
+    assert!(new_columns.contains(&"summary".to_string()));
+    assert!(!new_columns.contains(&"title".to_string()));
+    assert!(new_columns.contains(&"extra".to_string()));
+
+    let object_rows: Vec<(String, String)> = raw
+        .query(
+            "SELECT logical_id::text, physical_name::text FROM _dadl.schema_objects \
+             WHERE app_id = $1::text AND dropped_version IS NULL \
+             AND logical_id IN ('entity:issue-core', 'field:issue_title') ORDER BY logical_id",
+            &[&app_id],
+        )
+        .await
+        .unwrap()
+        .into_iter()
+        .map(|row| (row.get(0), row.get(1)))
+        .collect();
+    assert_eq!(
+        object_rows,
+        vec![
+            ("entity:issue-core".to_string(), "work_item".to_string()),
+            ("field:issue_title".to_string(), "summary".to_string()),
+        ]
+    );
+
+    let page = storage
+        .query("work_item", &Query::new(PageRequest::new(10, 0)))
+        .await
+        .unwrap();
+    assert_eq!(page.total, 1);
+    let migrated = &page.items[0];
+    assert_eq!(
+        migrated.fields.get("summary"),
+        Some(&DataValue::String("First".to_string()))
+    );
+    assert_eq!(
+        migrated.fields.get("code"),
+        Some(&DataValue::String("X".to_string()))
+    );
+    assert_eq!(
+        migrated.fields.get("extra"),
+        Some(&DataValue::String("n".to_string()))
+    );
+
+    storage.begin_transaction().await.unwrap();
+    let second = storage
+        .insert(
+            "work_item",
+            NewRecord::new(fields(vec![(
+                "summary",
+                DataValue::String("Second".to_string()),
+            )])),
+        )
+        .await
+        .unwrap();
+    assert_eq!(
+        second.fields.get("code"),
+        Some(&DataValue::String("Y".to_string()))
+    );
+    assert_eq!(
+        second.fields.get("extra"),
+        Some(&DataValue::String("n".to_string()))
+    );
+    storage.commit_transaction().await.unwrap();
+
+    // Destructive type alteration via planner requires opt-in.
+    let mut v3 = v2.clone();
+    v3.version = 3;
+    let extra_field = v3
+        .entities
+        .get_mut("work_item")
+        .unwrap()
+        .fields
+        .get_mut("extra")
+        .unwrap();
+    extra_field.field_type = FieldType::Integer;
+    extra_field.default = None;
+    let plan_v3 = SchemaPlanner::plan(Some(&v2), &v3);
+    assert!(plan_v3.changes.iter().any(|change| matches!(
+        (&change.kind, change.class),
+        (
+            SchemaChangeKind::AlterField {
+                field,
+                change: FieldChange::Type { .. },
+                ..
+            },
+            ChangeClass::Destructive
+        ) if field == "extra"
+    )));
+    let blocked = storage
+        .apply_schema_plan(plan_v3.clone(), ApplyOptions::default())
+        .await
+        .unwrap_err();
+    assert!(matches!(blocked, DataError::MigrationRequired { .. }));
+    storage
+        .apply_schema_plan(
+            plan_v3,
+            ApplyOptions {
+                allow_destructive: true,
+            },
+        )
+        .await
+        .unwrap();
+    let state = storage.schema_state().await.unwrap();
+    assert_eq!(state.active_model.as_ref().unwrap().version, 3);
+    let stored = storage.get("work_item", issue.id).await.unwrap().unwrap();
+    assert_eq!(stored.fields.get("extra"), Some(&DataValue::Null));
+    let extra_type: String = raw
+        .query_one(
+            "SELECT data_type::text FROM information_schema.columns \
+             WHERE table_schema = $1::text AND table_name = 'work_item' AND column_name = 'extra'",
+            &[&schema],
+        )
+        .await
+        .unwrap()
+        .get(0);
+    assert_eq!(extra_type, "bigint");
 }
