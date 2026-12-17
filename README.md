@@ -7,7 +7,8 @@ The repository currently implements the language toolchain (parsing restricted
 YAML/JSON, a typed normalized Application Model, static semantic validation, computed
 fields, and the `dadl check` CLI), the Data Engine with in-memory and PostgreSQL
 adapters, and the HTTP Runtime API (`dadl-runtime`) with declarative role-based
-permissions and state-machine workflows over an Issue Tracker vertical slice.
+permissions, state-machine workflows, and UI view definitions over an Issue Tracker
+vertical slice.
 
 ## How DADL works
 
@@ -21,7 +22,7 @@ flowchart TD
         ANALYZER["analyzer<br/><code>dadl-analyzer</code>"]
         EXPR["expressions<br/><code>dadl-expressions</code>"]
         DEPS["dependencies<br/><code>dadl-dependencies</code>"]
-        APPMODEL[("Normalized<br/><code>ApplicationModel</code>")]
+        APPMODEL[("Normalized<br/><code>ApplicationModel</code><br/>entities + permissions + workflows + views")]
         CLI["<code>dadl check</code> CLI"]
         PARSER --> ANALYZER
         EXPR --> ANALYZER

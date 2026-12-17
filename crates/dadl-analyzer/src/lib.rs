@@ -3,9 +3,11 @@
 use dadl_dependencies::{DependencyError, DependencyGraph};
 use dadl_expressions::{ExpressionEngine, TypeEnvironment, ValueType};
 use dadl_model::{
-    ApplicationMeta, ApplicationModel, DefaultValue, Diagnostic, EntityModel, EntityPolicyModel,
-    FieldModel, FieldType, PermissionAction, PermissionsModel, WorkflowModel,
-    WorkflowTransitionModel, sort_diagnostics,
+    ApplicationMeta, ApplicationModel, CardViewModel, DefaultValue, Diagnostic, EntityModel,
+    EntityPolicyModel, FieldModel, FieldType, FormViewModel, NavigationItemModel, PermissionAction,
+    PermissionsModel, TableViewModel, ViewActionKind, ViewActionModel, ViewConditionModel,
+    ViewConditionOp, ViewConditionValue, ViewFieldModel, ViewFilterModel, ViewFilterOperator,
+    ViewPageModel, ViewsModel, WorkflowModel, WorkflowTransitionModel, sort_diagnostics,
 };
 use dadl_parser::{DocumentFormat, RawValue, StringStyle, parse_document};
 use std::collections::{BTreeMap, BTreeSet};
@@ -1483,6 +1485,1221 @@ impl Analyzer {
         }
     }
 
+    fn validate_views(
+        &mut self,
+        value: Option<&RawValue>,
+        entities: &BTreeMap<String, EntityModel>,
+    ) -> Option<ViewsModel> {
+        let value = value?;
+        let root_path = "views";
+        let Some(entries) = value.as_mapping() else {
+            self.error("DADL_INVALID_VIEW", root_path, "`views` must be a mapping");
+            return None;
+        };
+        for (key, _) in entries {
+            if !matches!(key.as_str(), "default" | "navigation" | "pages") {
+                self.error(
+                    "DADL_INVALID_VIEW",
+                    child_path(root_path, key),
+                    format!("unknown views property `{key}`"),
+                );
+            }
+        }
+        let default_path = child_path(root_path, "default");
+        let default_view =
+            self.optional_view_string(value.get("default"), &default_path, "default");
+
+        let pages_path = child_path(root_path, "pages");
+        let mut page_names = BTreeSet::new();
+        let mut page_meta: BTreeMap<String, (String, String)> = BTreeMap::new();
+        let mut pages = BTreeMap::new();
+        let raw_pages = match value.get("pages") {
+            None => {
+                self.error(
+                    "DADL_INVALID_VIEW",
+                    &pages_path,
+                    "missing required property `pages`",
+                );
+                None
+            }
+            Some(raw_pages) => match raw_pages.as_mapping() {
+                None => {
+                    self.error(
+                        "DADL_INVALID_VIEW",
+                        &pages_path,
+                        "`pages` must be a mapping",
+                    );
+                    None
+                }
+                Some(raw_pages) => {
+                    if raw_pages.is_empty() {
+                        self.error(
+                            "DADL_INVALID_VIEW",
+                            &pages_path,
+                            "views must declare at least one page",
+                        );
+                    }
+                    for (page_name, page_value) in raw_pages {
+                        let page_path = child_path(&pages_path, page_name);
+                        if !matches_name(page_name, false) {
+                            self.error(
+                                "DADL_INVALID_VIEW",
+                                &page_path,
+                                format!(
+                                    "view page name `{page_name}` must match ^[a-z][a-z0-9_]*$"
+                                ),
+                            );
+                        }
+                        page_names.insert(page_name.clone());
+                        if let Some(page_entries) = page_value.as_mapping() {
+                            let kind = page_entries
+                                .iter()
+                                .find(|(key, _)| key == "type")
+                                .and_then(|(_, value)| value.as_str());
+                            let entity = page_entries
+                                .iter()
+                                .find(|(key, _)| key == "entity")
+                                .and_then(|(_, value)| value.as_str());
+                            if let (Some(kind), Some(entity)) = (kind, entity) {
+                                page_meta.insert(
+                                    page_name.clone(),
+                                    (kind.to_string(), entity.to_string()),
+                                );
+                            }
+                        }
+                    }
+                    Some(raw_pages)
+                }
+            },
+        };
+
+        let navigation_path = child_path(root_path, "navigation");
+        let mut navigation = Vec::new();
+        match value.get("navigation") {
+            None => self.error(
+                "DADL_INVALID_VIEW",
+                &navigation_path,
+                "missing required property `navigation`",
+            ),
+            Some(raw_navigation) => match raw_navigation.as_sequence() {
+                None => self.error(
+                    "DADL_INVALID_VIEW",
+                    &navigation_path,
+                    "`navigation` must be a sequence",
+                ),
+                Some(items) => {
+                    if items.is_empty() {
+                        self.error(
+                            "DADL_INVALID_VIEW",
+                            &navigation_path,
+                            "navigation must declare at least one item",
+                        );
+                    }
+                    for (index, item) in items.iter().enumerate() {
+                        let item_path = index_path(&navigation_path, index);
+                        let Some(item_entries) = item.as_mapping() else {
+                            self.error(
+                                "DADL_INVALID_VIEW",
+                                &item_path,
+                                "navigation item must be a mapping",
+                            );
+                            continue;
+                        };
+                        for (key, _) in item_entries {
+                            if !matches!(key.as_str(), "label" | "view") {
+                                self.error(
+                                    "DADL_INVALID_VIEW",
+                                    child_path(&item_path, key),
+                                    format!("unknown navigation property `{key}`"),
+                                );
+                            }
+                        }
+                        let label_path = child_path(&item_path, "label");
+                        let label = self.optional_view_string(
+                            item_entries
+                                .iter()
+                                .find(|(key, _)| key == "label")
+                                .map(|(_, value)| value),
+                            &label_path,
+                            "label",
+                        );
+                        if label.is_none() && !item_entries.iter().any(|(key, _)| key == "label") {
+                            self.error(
+                                "DADL_INVALID_VIEW",
+                                &label_path,
+                                "missing required property `label`",
+                            );
+                        }
+                        let view_path = child_path(&item_path, "view");
+                        let view = self.optional_view_string(
+                            item_entries
+                                .iter()
+                                .find(|(key, _)| key == "view")
+                                .map(|(_, value)| value),
+                            &view_path,
+                            "view",
+                        );
+                        if view.is_none() && !item_entries.iter().any(|(key, _)| key == "view") {
+                            self.error(
+                                "DADL_INVALID_VIEW",
+                                &view_path,
+                                "missing required property `view`",
+                            );
+                        }
+                        if let Some(view) = &view
+                            && !page_names.contains(view)
+                        {
+                            self.error(
+                                "DADL_INVALID_VIEW",
+                                &view_path,
+                                format!("navigation item references unknown page `{view}`"),
+                            );
+                        }
+                        navigation.push(NavigationItemModel {
+                            label: label.unwrap_or_default(),
+                            view: view.unwrap_or_default(),
+                        });
+                    }
+                }
+            },
+        }
+        if let Some(default_view) = &default_view
+            && !page_names.contains(default_view)
+        {
+            self.error(
+                "DADL_INVALID_VIEW",
+                &default_path,
+                format!("default view `{default_view}` is not a declared page"),
+            );
+        }
+
+        if let Some(raw_pages) = raw_pages {
+            for (page_name, page_value) in raw_pages {
+                let page_path = child_path(&pages_path, page_name);
+                let Some(page_model) = self.validate_view_page(
+                    &page_path,
+                    page_value,
+                    entities,
+                    &page_names,
+                    &page_meta,
+                ) else {
+                    continue;
+                };
+                pages.insert(page_name.clone(), page_model);
+            }
+        }
+
+        Some(ViewsModel {
+            default_view: default_view.unwrap_or_default(),
+            navigation,
+            pages,
+        })
+    }
+
+    fn optional_view_string(
+        &mut self,
+        value: Option<&RawValue>,
+        path: &str,
+        property: &str,
+    ) -> Option<String> {
+        let value = value?;
+        match value {
+            RawValue::String { value, .. } if !value.trim().is_empty() => Some(value.clone()),
+            RawValue::String { .. } => {
+                self.error(
+                    "DADL_INVALID_VIEW",
+                    path,
+                    format!("`{property}` must not be empty"),
+                );
+                None
+            }
+            _ => {
+                self.error(
+                    "DADL_INVALID_VIEW",
+                    path,
+                    format!("`{property}` must be a string"),
+                );
+                None
+            }
+        }
+    }
+
+    fn validate_view_page(
+        &mut self,
+        page_path: &str,
+        page_value: &RawValue,
+        entities: &BTreeMap<String, EntityModel>,
+        page_names: &BTreeSet<String>,
+        page_meta: &BTreeMap<String, (String, String)>,
+    ) -> Option<ViewPageModel> {
+        let page_entries = match page_value.as_mapping() {
+            Some(entries) => entries,
+            None => {
+                self.error(
+                    "DADL_INVALID_VIEW",
+                    page_path,
+                    "view page must be a mapping",
+                );
+                return None;
+            }
+        };
+        let type_path = child_path(page_path, "type");
+        let page_type = match page_entries
+            .iter()
+            .find(|(key, _)| key == "type")
+            .map(|(_, value)| value)
+        {
+            None => {
+                self.error(
+                    "DADL_INVALID_VIEW",
+                    &type_path,
+                    "missing required property `type`",
+                );
+                return None;
+            }
+            Some(RawValue::String { value, .. }) => value.clone(),
+            Some(_) => {
+                self.error("DADL_INVALID_VIEW", &type_path, "`type` must be a string");
+                return None;
+            }
+        };
+        let allowed: &[&str] = match page_type.as_str() {
+            "table" => &["type", "entity", "title", "columns", "filters", "actions"],
+            "form" => &[
+                "type",
+                "entity",
+                "title",
+                "fields",
+                "submit_label",
+                "cancel_view",
+            ],
+            "card" => &["type", "entity", "title", "fields", "actions"],
+            other => {
+                self.error(
+                    "DADL_INVALID_VIEW",
+                    &type_path,
+                    format!("unknown view page type `{other}`"),
+                );
+                return None;
+            }
+        };
+        for (key, _) in page_entries {
+            if !allowed.contains(&key.as_str()) {
+                self.error(
+                    "DADL_INVALID_VIEW",
+                    child_path(page_path, key),
+                    format!("unknown view property `{key}`"),
+                );
+            }
+        }
+        let entity_path = child_path(page_path, "entity");
+        let entity_name = match page_entries
+            .iter()
+            .find(|(key, _)| key == "entity")
+            .map(|(_, value)| value)
+        {
+            None => {
+                self.error(
+                    "DADL_INVALID_VIEW",
+                    &entity_path,
+                    "missing required property `entity`",
+                );
+                String::new()
+            }
+            Some(RawValue::String { value, .. }) => {
+                if !entities.contains_key(value) {
+                    self.error(
+                        "DADL_INVALID_VIEW",
+                        &entity_path,
+                        format!("view references unknown entity `{value}`"),
+                    );
+                }
+                value.clone()
+            }
+            Some(_) => {
+                self.error(
+                    "DADL_INVALID_VIEW",
+                    &entity_path,
+                    "`entity` must be a string",
+                );
+                String::new()
+            }
+        };
+        let title_path = child_path(page_path, "title");
+        let title = match page_entries
+            .iter()
+            .find(|(key, _)| key == "title")
+            .map(|(_, value)| value)
+        {
+            None => {
+                self.error(
+                    "DADL_INVALID_VIEW",
+                    &title_path,
+                    "missing required property `title`",
+                );
+                String::new()
+            }
+            Some(value) => self
+                .optional_view_string(Some(value), &title_path, "title")
+                .unwrap_or_default(),
+        };
+        let entity_model = entities.get(&entity_name);
+
+        let page = match page_type.as_str() {
+            "table" => {
+                let columns_path = child_path(page_path, "columns");
+                let columns = match page_entries
+                    .iter()
+                    .find(|(key, _)| key == "columns")
+                    .map(|(_, value)| value)
+                {
+                    None => {
+                        self.error(
+                            "DADL_INVALID_VIEW",
+                            &columns_path,
+                            "missing required property `columns`",
+                        );
+                        Vec::new()
+                    }
+                    Some(value) => self.validate_view_fields(
+                        &entity_name,
+                        entity_model,
+                        value,
+                        &columns_path,
+                        true,
+                    ),
+                };
+                let filters_path = child_path(page_path, "filters");
+                let filters = match page_entries
+                    .iter()
+                    .find(|(key, _)| key == "filters")
+                    .map(|(_, value)| value)
+                {
+                    None => Vec::new(),
+                    Some(value) => {
+                        self.validate_view_filters(&entity_name, entity_model, value, &filters_path)
+                    }
+                };
+                let actions_path = child_path(page_path, "actions");
+                let actions = match page_entries
+                    .iter()
+                    .find(|(key, _)| key == "actions")
+                    .map(|(_, value)| value)
+                {
+                    None => Vec::new(),
+                    Some(value) => self.validate_view_actions(
+                        &entity_name,
+                        entity_model,
+                        value,
+                        &actions_path,
+                        page_names,
+                        page_meta,
+                    ),
+                };
+                ViewPageModel::Table(TableViewModel {
+                    entity: entity_name,
+                    title,
+                    columns,
+                    filters,
+                    actions,
+                })
+            }
+            "form" => {
+                let fields_path = child_path(page_path, "fields");
+                let fields = match page_entries
+                    .iter()
+                    .find(|(key, _)| key == "fields")
+                    .map(|(_, value)| value)
+                {
+                    None => {
+                        self.error(
+                            "DADL_INVALID_VIEW",
+                            &fields_path,
+                            "missing required property `fields`",
+                        );
+                        Vec::new()
+                    }
+                    Some(value) => self.validate_view_fields(
+                        &entity_name,
+                        entity_model,
+                        value,
+                        &fields_path,
+                        false,
+                    ),
+                };
+                let submit_label = match page_entries
+                    .iter()
+                    .find(|(key, _)| key == "submit_label")
+                    .map(|(_, value)| value)
+                {
+                    None => None,
+                    Some(value) => self.optional_view_string(
+                        Some(value),
+                        &child_path(page_path, "submit_label"),
+                        "submit_label",
+                    ),
+                };
+                let cancel_view = match page_entries
+                    .iter()
+                    .find(|(key, _)| key == "cancel_view")
+                    .map(|(_, value)| value)
+                {
+                    None => None,
+                    Some(value) => {
+                        let cancel_path = child_path(page_path, "cancel_view");
+                        let cancel =
+                            self.optional_view_string(Some(value), &cancel_path, "cancel_view");
+                        if let Some(cancel) = &cancel
+                            && !page_names.contains(cancel)
+                        {
+                            self.error(
+                                "DADL_INVALID_VIEW",
+                                &cancel_path,
+                                format!("cancel_view references unknown page `{cancel}`"),
+                            );
+                        }
+                        cancel
+                    }
+                };
+                ViewPageModel::Form(FormViewModel {
+                    entity: entity_name,
+                    title,
+                    fields,
+                    submit_label,
+                    cancel_view,
+                })
+            }
+            "card" => {
+                let fields_path = child_path(page_path, "fields");
+                let fields = match page_entries
+                    .iter()
+                    .find(|(key, _)| key == "fields")
+                    .map(|(_, value)| value)
+                {
+                    None => {
+                        self.error(
+                            "DADL_INVALID_VIEW",
+                            &fields_path,
+                            "missing required property `fields`",
+                        );
+                        Vec::new()
+                    }
+                    Some(value) => self.validate_view_fields(
+                        &entity_name,
+                        entity_model,
+                        value,
+                        &fields_path,
+                        true,
+                    ),
+                };
+                let actions_path = child_path(page_path, "actions");
+                let actions = match page_entries
+                    .iter()
+                    .find(|(key, _)| key == "actions")
+                    .map(|(_, value)| value)
+                {
+                    None => Vec::new(),
+                    Some(value) => self.validate_view_actions(
+                        &entity_name,
+                        entity_model,
+                        value,
+                        &actions_path,
+                        page_names,
+                        page_meta,
+                    ),
+                };
+                ViewPageModel::Card(CardViewModel {
+                    entity: entity_name,
+                    title,
+                    fields,
+                    actions,
+                })
+            }
+            _ => return None,
+        };
+        Some(page)
+    }
+
+    fn validate_view_fields(
+        &mut self,
+        entity_name: &str,
+        entity_model: Option<&EntityModel>,
+        value: &RawValue,
+        path: &str,
+        allow_computed: bool,
+    ) -> Vec<ViewFieldModel> {
+        let Some(items) = value.as_sequence() else {
+            self.error("DADL_INVALID_VIEW", path, "view fields must be a sequence");
+            return Vec::new();
+        };
+        if items.is_empty() {
+            self.error("DADL_INVALID_VIEW", path, "view fields must not be empty");
+        }
+        let mut models = Vec::new();
+        for (index, item) in items.iter().enumerate() {
+            let item_path = index_path(path, index);
+            let Some(entries) = item.as_mapping() else {
+                self.error(
+                    "DADL_INVALID_VIEW",
+                    &item_path,
+                    "view field entry must be a mapping",
+                );
+                continue;
+            };
+            for (key, _) in entries {
+                if !matches!(key.as_str(), "field" | "label" | "visible_when") {
+                    self.error(
+                        "DADL_INVALID_VIEW",
+                        child_path(&item_path, key),
+                        format!("unknown view field property `{key}`"),
+                    );
+                }
+            }
+            let field_path = child_path(&item_path, "field");
+            let field_name = self.required_view_string(
+                entries
+                    .iter()
+                    .find(|(key, _)| key == "field")
+                    .map(|(_, value)| value),
+                &field_path,
+                "field",
+            );
+            if let (Some(name), Some(entity)) = (&field_name, entity_model) {
+                match entity.fields.get(name) {
+                    None => self.error(
+                        "DADL_INVALID_VIEW",
+                        &field_path,
+                        format!("view references unknown field `{entity_name}.{name}`"),
+                    ),
+                    Some(field_model) if field_model.is_computed() && !allow_computed => {
+                        self.error(
+                            "DADL_INVALID_VIEW",
+                            &field_path,
+                            format!(
+                                "field `{entity_name}.{name}` is computed and cannot be used here"
+                            ),
+                        );
+                    }
+                    Some(_) => {}
+                }
+            }
+            let label = match entries
+                .iter()
+                .find(|(key, _)| key == "label")
+                .map(|(_, value)| value)
+            {
+                None => None,
+                Some(value) => self.optional_view_string(
+                    Some(value),
+                    &child_path(&item_path, "label"),
+                    "label",
+                ),
+            };
+            let visible_when = match entries
+                .iter()
+                .find(|(key, _)| key == "visible_when")
+                .map(|(_, value)| value)
+            {
+                None => None,
+                Some(value) => self.validate_view_condition(
+                    value,
+                    entity_model,
+                    &child_path(&item_path, "visible_when"),
+                ),
+            };
+            models.push(ViewFieldModel {
+                field: field_name.unwrap_or_default(),
+                label,
+                visible_when,
+            });
+        }
+        models
+    }
+
+    fn validate_view_filters(
+        &mut self,
+        entity_name: &str,
+        entity_model: Option<&EntityModel>,
+        value: &RawValue,
+        path: &str,
+    ) -> Vec<ViewFilterModel> {
+        let Some(items) = value.as_sequence() else {
+            self.error("DADL_INVALID_VIEW", path, "filters must be a sequence");
+            return Vec::new();
+        };
+        let mut models = Vec::new();
+        for (index, item) in items.iter().enumerate() {
+            let item_path = index_path(path, index);
+            let Some(entries) = item.as_mapping() else {
+                self.error(
+                    "DADL_INVALID_VIEW",
+                    &item_path,
+                    "filter entry must be a mapping",
+                );
+                continue;
+            };
+            for (key, _) in entries {
+                if !matches!(key.as_str(), "field" | "label" | "operators") {
+                    self.error(
+                        "DADL_INVALID_VIEW",
+                        child_path(&item_path, key),
+                        format!("unknown filter property `{key}`"),
+                    );
+                }
+            }
+            let field_path = child_path(&item_path, "field");
+            let field_name = self.required_view_string(
+                entries
+                    .iter()
+                    .find(|(key, _)| key == "field")
+                    .map(|(_, value)| value),
+                &field_path,
+                "field",
+            );
+            if let (Some(name), Some(entity)) = (&field_name, entity_model) {
+                match entity.fields.get(name) {
+                    None => self.error(
+                        "DADL_INVALID_VIEW",
+                        &field_path,
+                        format!("filter references unknown field `{entity_name}.{name}`"),
+                    ),
+                    Some(field_model) if field_model.is_computed() => self.error(
+                        "DADL_INVALID_VIEW",
+                        &field_path,
+                        format!("filter field `{entity_name}.{name}` must not be computed"),
+                    ),
+                    Some(_) => {}
+                }
+            }
+            let label = match entries
+                .iter()
+                .find(|(key, _)| key == "label")
+                .map(|(_, value)| value)
+            {
+                None => None,
+                Some(value) => self.optional_view_string(
+                    Some(value),
+                    &child_path(&item_path, "label"),
+                    "label",
+                ),
+            };
+            let operators_path = child_path(&item_path, "operators");
+            let operators = match entries
+                .iter()
+                .find(|(key, _)| key == "operators")
+                .map(|(_, value)| value)
+            {
+                None => vec![ViewFilterOperator::Eq, ViewFilterOperator::Ne],
+                Some(raw_operators) => {
+                    let mut parsed = Vec::new();
+                    match raw_operators.as_sequence() {
+                        None => self.error(
+                            "DADL_INVALID_VIEW",
+                            &operators_path,
+                            "`operators` must be a sequence",
+                        ),
+                        Some(items) => {
+                            if items.is_empty() {
+                                self.error(
+                                    "DADL_INVALID_VIEW",
+                                    &operators_path,
+                                    "`operators` must not be empty",
+                                );
+                            }
+                            let mut seen = BTreeSet::new();
+                            let mut duplicate = false;
+                            for (op_index, raw_op) in items.iter().enumerate() {
+                                let op_path = index_path(&operators_path, op_index);
+                                match raw_op {
+                                    RawValue::String { value, .. } => {
+                                        match ViewFilterOperator::from_name(value) {
+                                            Some(op) => {
+                                                if !seen.insert(op) {
+                                                    duplicate = true;
+                                                }
+                                                parsed.push(op);
+                                            }
+                                            None => self.error(
+                                                "DADL_INVALID_VIEW",
+                                                &op_path,
+                                                format!("unknown filter operator `{value}`"),
+                                            ),
+                                        }
+                                    }
+                                    _ => self.error(
+                                        "DADL_INVALID_VIEW",
+                                        &op_path,
+                                        "filter operator must be a string",
+                                    ),
+                                }
+                            }
+                            if duplicate {
+                                self.error(
+                                    "DADL_INVALID_VIEW",
+                                    &operators_path,
+                                    "filter operators must be unique",
+                                );
+                            }
+                        }
+                    }
+                    parsed
+                }
+            };
+            models.push(ViewFilterModel {
+                field: field_name.unwrap_or_default(),
+                label,
+                operators,
+            });
+        }
+        models
+    }
+
+    #[allow(clippy::too_many_arguments)]
+    fn validate_view_actions(
+        &mut self,
+        entity_name: &str,
+        entity_model: Option<&EntityModel>,
+        value: &RawValue,
+        path: &str,
+        page_names: &BTreeSet<String>,
+        page_meta: &BTreeMap<String, (String, String)>,
+    ) -> Vec<ViewActionModel> {
+        let Some(items) = value.as_sequence() else {
+            self.error("DADL_INVALID_VIEW", path, "actions must be a sequence");
+            return Vec::new();
+        };
+        let mut models = Vec::new();
+        for (index, item) in items.iter().enumerate() {
+            let item_path = index_path(path, index);
+            let Some(entries) = item.as_mapping() else {
+                self.error(
+                    "DADL_INVALID_VIEW",
+                    &item_path,
+                    "action entry must be a mapping",
+                );
+                continue;
+            };
+            for (key, _) in entries {
+                if !matches!(key.as_str(), "kind" | "label" | "view" | "visible_when") {
+                    self.error(
+                        "DADL_INVALID_VIEW",
+                        child_path(&item_path, key),
+                        format!("unknown action property `{key}`"),
+                    );
+                }
+            }
+            let kind_path = child_path(&item_path, "kind");
+            let kind = match entries
+                .iter()
+                .find(|(key, _)| key == "kind")
+                .map(|(_, value)| value)
+            {
+                None => {
+                    self.error(
+                        "DADL_INVALID_VIEW",
+                        &kind_path,
+                        "missing required property `kind`",
+                    );
+                    None
+                }
+                Some(RawValue::String { value, .. }) => {
+                    let kind = ViewActionKind::from_name(value);
+                    if kind.is_none() {
+                        self.error(
+                            "DADL_INVALID_VIEW",
+                            &kind_path,
+                            format!("unknown action kind `{value}`"),
+                        );
+                    }
+                    kind
+                }
+                Some(_) => {
+                    self.error("DADL_INVALID_VIEW", &kind_path, "`kind` must be a string");
+                    None
+                }
+            };
+            let label = match entries
+                .iter()
+                .find(|(key, _)| key == "label")
+                .map(|(_, value)| value)
+            {
+                None => None,
+                Some(value) => self.optional_view_string(
+                    Some(value),
+                    &child_path(&item_path, "label"),
+                    "label",
+                ),
+            };
+            let view_path = child_path(&item_path, "view");
+            let view = match entries
+                .iter()
+                .find(|(key, _)| key == "view")
+                .map(|(_, value)| value)
+            {
+                None => None,
+                Some(value) => self.optional_view_string(Some(value), &view_path, "view"),
+            };
+            if let Some(kind) = kind {
+                match kind {
+                    ViewActionKind::Create | ViewActionKind::Edit => {
+                        let expected = "form";
+                        match &view {
+                            None => self.error(
+                                "DADL_INVALID_VIEW",
+                                &view_path,
+                                "create/edit action requires a target form view",
+                            ),
+                            Some(target) => match page_meta.get(target) {
+                                None => self.error(
+                                    "DADL_INVALID_VIEW",
+                                    &view_path,
+                                    format!("action references unknown view `{target}`"),
+                                ),
+                                Some((target_type, target_entity)) => {
+                                    if target_type != expected {
+                                        self.error(
+                                            "DADL_INVALID_VIEW",
+                                            &view_path,
+                                            format!(
+                                                "create/edit action target `{target}` must be a form view"
+                                            ),
+                                        );
+                                    }
+                                    if target_entity != entity_name {
+                                        self.error(
+                                            "DADL_INVALID_VIEW",
+                                            &view_path,
+                                            format!(
+                                                "action target view `{target}` must target entity `{entity_name}`"
+                                            ),
+                                        );
+                                    }
+                                }
+                            },
+                        }
+                    }
+                    ViewActionKind::View => match &view {
+                        None => self.error(
+                            "DADL_INVALID_VIEW",
+                            &view_path,
+                            "view action requires a target card view",
+                        ),
+                        Some(target) => match page_meta.get(target) {
+                            None => self.error(
+                                "DADL_INVALID_VIEW",
+                                &view_path,
+                                format!("action references unknown view `{target}`"),
+                            ),
+                            Some((target_type, target_entity)) => {
+                                if target_type != "card" {
+                                    self.error(
+                                        "DADL_INVALID_VIEW",
+                                        &view_path,
+                                        format!(
+                                            "view action target `{target}` must be a card view"
+                                        ),
+                                    );
+                                }
+                                if target_entity != entity_name {
+                                    self.error(
+                                        "DADL_INVALID_VIEW",
+                                        &view_path,
+                                        format!(
+                                            "action target view `{target}` must target entity `{entity_name}`"
+                                        ),
+                                    );
+                                }
+                            }
+                        },
+                    },
+                    ViewActionKind::Delete => {
+                        if view.is_some() {
+                            self.error(
+                                "DADL_INVALID_VIEW",
+                                &view_path,
+                                "delete action must not declare a view target",
+                            );
+                        }
+                    }
+                    ViewActionKind::Back => {
+                        if let Some(target) = &view
+                            && !page_names.contains(target)
+                        {
+                            self.error(
+                                "DADL_INVALID_VIEW",
+                                &view_path,
+                                format!("back action references unknown view `{target}`"),
+                            );
+                        }
+                    }
+                }
+            }
+            let visible_when = match entries
+                .iter()
+                .find(|(key, _)| key == "visible_when")
+                .map(|(_, value)| value)
+            {
+                None => None,
+                Some(value) => self.validate_view_condition(
+                    value,
+                    entity_model,
+                    &child_path(&item_path, "visible_when"),
+                ),
+            };
+            models.push(ViewActionModel {
+                kind: kind.unwrap_or(ViewActionKind::Back),
+                label,
+                view,
+                visible_when,
+            });
+        }
+        models
+    }
+
+    fn validate_view_condition(
+        &mut self,
+        value: &RawValue,
+        entity_model: Option<&EntityModel>,
+        path: &str,
+    ) -> Option<ViewConditionModel> {
+        let Some(entries) = value.as_mapping() else {
+            self.error(
+                "DADL_INVALID_VIEW",
+                path,
+                "`visible_when` must be a mapping",
+            );
+            return None;
+        };
+        for (key, _) in entries {
+            if !matches!(key.as_str(), "field" | "op" | "value") {
+                self.error(
+                    "DADL_INVALID_VIEW",
+                    child_path(path, key),
+                    format!("unknown condition property `{key}`"),
+                );
+            }
+        }
+        let field_path = child_path(path, "field");
+        let field_name = self.required_view_string(
+            entries
+                .iter()
+                .find(|(key, _)| key == "field")
+                .map(|(_, value)| value),
+            &field_path,
+            "field",
+        );
+        let field_model = match (&field_name, entity_model) {
+            (Some(name), Some(entity)) => match entity.fields.get(name) {
+                Some(model) => Some(model),
+                None => {
+                    self.error(
+                        "DADL_INVALID_VIEW",
+                        &field_path,
+                        format!("condition references unknown field `{name}`"),
+                    );
+                    None
+                }
+            },
+            _ => None,
+        };
+        let op_path = child_path(path, "op");
+        let op = match entries
+            .iter()
+            .find(|(key, _)| key == "op")
+            .map(|(_, value)| value)
+        {
+            None => {
+                self.error(
+                    "DADL_INVALID_VIEW",
+                    &op_path,
+                    "missing required property `op`",
+                );
+                None
+            }
+            Some(RawValue::String { value, .. }) => {
+                let op = ViewConditionOp::from_name(value);
+                if op.is_none() {
+                    self.error(
+                        "DADL_INVALID_VIEW",
+                        &op_path,
+                        format!("unknown condition operator `{value}`"),
+                    );
+                }
+                op
+            }
+            Some(_) => {
+                self.error("DADL_INVALID_VIEW", &op_path, "`op` must be a string");
+                None
+            }
+        };
+        let value_path = child_path(path, "value");
+        let raw_value = entries
+            .iter()
+            .find(|(key, _)| key == "value")
+            .map(|(_, value)| value);
+        let mut normalized_value = None;
+        if let Some(op) = op {
+            match op {
+                ViewConditionOp::IsNull => match raw_value {
+                    None => {}
+                    Some(RawValue::Bool(value)) => {
+                        normalized_value = Some(ViewConditionValue::Boolean(*value));
+                    }
+                    Some(_) => self.error(
+                        "DADL_INVALID_VIEW",
+                        &value_path,
+                        "isnull condition value must be a boolean",
+                    ),
+                },
+                ViewConditionOp::In => match raw_value {
+                    None => self.error(
+                        "DADL_INVALID_VIEW",
+                        &value_path,
+                        "`in` condition requires a value list",
+                    ),
+                    Some(RawValue::Sequence(items)) => {
+                        if items.is_empty() {
+                            self.error(
+                                "DADL_INVALID_VIEW",
+                                &value_path,
+                                "`in` condition value list must not be empty",
+                            );
+                        }
+                        let mut parsed = Vec::new();
+                        for (item_index, item) in items.iter().enumerate() {
+                            let item_path = index_path(&value_path, item_index);
+                            if let Some(field_model) = field_model
+                                && let Some(value) =
+                                    self.validate_view_literal(item, field_model, &item_path)
+                            {
+                                parsed.push(value);
+                            }
+                        }
+                        normalized_value = Some(ViewConditionValue::List(parsed));
+                    }
+                    Some(_) => self.error(
+                        "DADL_INVALID_VIEW",
+                        &value_path,
+                        "`in` condition value must be a list",
+                    ),
+                },
+                _ => match raw_value {
+                    None => self.error(
+                        "DADL_INVALID_VIEW",
+                        &value_path,
+                        "condition requires a value",
+                    ),
+                    Some(raw_value) => {
+                        if let Some(field_model) = field_model {
+                            normalized_value =
+                                self.validate_view_literal(raw_value, field_model, &value_path);
+                        }
+                    }
+                },
+            }
+        }
+        Some(ViewConditionModel {
+            field: field_name.unwrap_or_default(),
+            op: op.unwrap_or(ViewConditionOp::Eq),
+            value: normalized_value,
+        })
+    }
+
+    fn validate_view_literal(
+        &mut self,
+        value: &RawValue,
+        field_model: &FieldModel,
+        path: &str,
+    ) -> Option<ViewConditionValue> {
+        let invalid = |analyzer: &mut Self, message: String| {
+            analyzer.error("DADL_INVALID_VIEW", path, message);
+            None
+        };
+        match field_model.field_type {
+            FieldType::String | FieldType::Email | FieldType::Text => match value {
+                RawValue::String { value, .. } => Some(ViewConditionValue::String(value.clone())),
+                _ => invalid(self, "condition value must be a string".to_string()),
+            },
+            FieldType::Integer => match value {
+                RawValue::Integer(value) => Some(ViewConditionValue::Integer(*value)),
+                _ => invalid(self, "condition value must be an integer".to_string()),
+            },
+            FieldType::Decimal => match value {
+                RawValue::Decimal(value) => Some(ViewConditionValue::String(value.clone())),
+                RawValue::Integer(value) => Some(ViewConditionValue::String(value.to_string())),
+                _ => invalid(self, "condition value must be a decimal number".to_string()),
+            },
+            FieldType::Boolean => match value {
+                RawValue::Bool(value) => Some(ViewConditionValue::Boolean(*value)),
+                _ => invalid(self, "condition value must be a boolean".to_string()),
+            },
+            FieldType::Date => match value {
+                RawValue::String { value, .. } if is_valid_date(value) => {
+                    Some(ViewConditionValue::String(value.clone()))
+                }
+                _ => invalid(
+                    self,
+                    "condition value must be a valid ISO-8601 date".to_string(),
+                ),
+            },
+            FieldType::Datetime => match value {
+                RawValue::String { value, .. } if is_valid_rfc3339(value) => {
+                    Some(ViewConditionValue::String(value.clone()))
+                }
+                _ => invalid(
+                    self,
+                    "condition value must be a valid RFC 3339 timestamp".to_string(),
+                ),
+            },
+            FieldType::Enum => match value {
+                RawValue::String { value, .. }
+                    if field_model
+                        .values
+                        .as_ref()
+                        .is_some_and(|values| values.contains(value)) =>
+                {
+                    Some(ViewConditionValue::String(value.clone()))
+                }
+                RawValue::String { value, .. } => invalid(
+                    self,
+                    format!("condition value `{value}` is not one of the enum values"),
+                ),
+                _ => invalid(
+                    self,
+                    "condition value must be an enum string value".to_string(),
+                ),
+            },
+            FieldType::Reference => match value {
+                RawValue::String { value, .. } if !value.is_empty() => {
+                    Some(ViewConditionValue::String(value.clone()))
+                }
+                _ => invalid(
+                    self,
+                    "condition value must be a reference UUID string".to_string(),
+                ),
+            },
+        }
+    }
+
+    fn required_view_string(
+        &mut self,
+        value: Option<&RawValue>,
+        path: &str,
+        property: &str,
+    ) -> Option<String> {
+        match value {
+            None => {
+                self.error(
+                    "DADL_INVALID_VIEW",
+                    path,
+                    format!("missing required property `{property}`"),
+                );
+                None
+            }
+            Some(value) => self.optional_view_string(Some(value), path, property),
+        }
+    }
+
     fn validate_computed_fields(&mut self, model: &ApplicationModel) {
         for (entity_name, entity) in &model.entities {
             let has_computed = entity.fields.values().any(|field| field.computed.is_some());
@@ -1720,7 +2937,7 @@ fn analyze_root(root: &RawValue) -> (Option<ApplicationModel>, Vec<Diagnostic>) 
     for (key, _) in entries {
         if !matches!(
             key.as_str(),
-            "version" | "application" | "entities" | "permissions" | "workflows"
+            "version" | "application" | "entities" | "permissions" | "workflows" | "views"
         ) {
             analyzer.error(
                 "DADL_UNKNOWN_PROPERTY",
@@ -1763,6 +2980,7 @@ fn analyze_root(root: &RawValue) -> (Option<ApplicationModel>, Vec<Diagnostic>) 
     let permissions = analyzer.validate_permissions(root.get("permissions"), &entities);
     let workflows =
         analyzer.validate_workflows(root.get("workflows"), &entities, permissions.is_some());
+    let views = analyzer.validate_views(root.get("views"), &entities);
 
     let model = ApplicationModel {
         version,
@@ -1770,6 +2988,7 @@ fn analyze_root(root: &RawValue) -> (Option<ApplicationModel>, Vec<Diagnostic>) 
         entities,
         permissions,
         workflows,
+        views,
     };
     analyzer.validate_computed_fields(&model);
     (Some(model), analyzer.diagnostics)
@@ -3023,6 +4242,369 @@ workflows:
             assert!(
                 has(&set_diagnostics, "DADL_INVALID_WORKFLOW", &path),
                 "missing diagnostic at {path}: {set_diagnostics:?}"
+            );
+        }
+    }
+
+    #[test]
+    fn validates_and_normalizes_views() {
+        let source = r#"
+version: 1
+application:
+  id: views-demo
+  name: Views Demo
+entities:
+  role:
+    fields:
+      name:
+        type: string
+  user:
+    fields:
+      name:
+        type: string
+      role:
+        type: reference
+        target: role
+  issue:
+    fields:
+      title:
+        type: string
+        required: true
+      status:
+        type: enum
+        values: [open, done]
+      assignee:
+        type: reference
+        target: user
+      display:
+        type: string
+        computed: "title"
+views:
+  default: issue_list
+  navigation:
+    - label: Issues
+      view: issue_list
+  pages:
+    issue_list:
+      type: table
+      entity: issue
+      title: Issues
+      columns:
+        - field: title
+        - field: display
+        - field: status
+          visible_when:
+            field: status
+            op: in
+            value: [open, done]
+      filters:
+        - field: title
+          label: Title
+        - field: status
+          operators: [eq, ne, isnull]
+      actions:
+        - kind: create
+          label: New
+          view: issue_form
+        - kind: view
+          view: issue_detail
+        - kind: delete
+          visible_when:
+            field: status
+            op: ne
+            value: done
+    issue_form:
+      type: form
+      entity: issue
+      title: Edit Issue
+      fields:
+        - field: title
+        - field: status
+      submit_label: Save
+      cancel_view: issue_list
+    issue_detail:
+      type: card
+      entity: issue
+      title: Issue
+      fields:
+        - field: display
+        - field: status
+          visible_when:
+            field: status
+            op: isnull
+            value: false
+      actions:
+        - kind: edit
+          view: issue_form
+        - kind: back
+          view: issue_list
+"#;
+        let result = check_document(source, DocumentFormat::Yaml);
+        assert!(result.valid, "{:?}", result.diagnostics);
+        let model = result.model.unwrap();
+        let views = model.views.as_ref().expect("views normalized");
+        assert_eq!(views.default_view, "issue_list");
+        assert_eq!(views.navigation.len(), 1);
+        assert_eq!(views.navigation[0].label, "Issues");
+        assert_eq!(views.navigation[0].view, "issue_list");
+        match &views.pages["issue_list"] {
+            ViewPageModel::Table(table) => {
+                assert_eq!(table.entity, "issue");
+                assert_eq!(table.title, "Issues");
+                assert_eq!(table.columns.len(), 3);
+                assert_eq!(table.columns[1].field, "display");
+                let condition = table.columns[2].visible_when.as_ref().unwrap();
+                assert_eq!(condition.op, ViewConditionOp::In);
+                assert_eq!(
+                    condition.value,
+                    Some(ViewConditionValue::List(vec![
+                        ViewConditionValue::String("open".to_string()),
+                        ViewConditionValue::String("done".to_string()),
+                    ]))
+                );
+                assert_eq!(
+                    table.filters[0].operators,
+                    vec![ViewFilterOperator::Eq, ViewFilterOperator::Ne]
+                );
+                assert_eq!(
+                    table.filters[1].operators,
+                    vec![
+                        ViewFilterOperator::Eq,
+                        ViewFilterOperator::Ne,
+                        ViewFilterOperator::IsNull
+                    ]
+                );
+                assert_eq!(table.actions[0].kind, ViewActionKind::Create);
+                assert_eq!(table.actions[0].view.as_deref(), Some("issue_form"));
+                assert_eq!(table.actions[2].kind, ViewActionKind::Delete);
+                assert_eq!(
+                    table.actions[2]
+                        .visible_when
+                        .as_ref()
+                        .and_then(|condition| condition.value.clone()),
+                    Some(ViewConditionValue::String("done".to_string()))
+                );
+            }
+            other => panic!("expected table page, got {other:?}"),
+        }
+        match &views.pages["issue_form"] {
+            ViewPageModel::Form(form) => {
+                assert_eq!(form.submit_label.as_deref(), Some("Save"));
+                assert_eq!(form.cancel_view.as_deref(), Some("issue_list"));
+                assert_eq!(form.fields.len(), 2);
+            }
+            other => panic!("expected form page, got {other:?}"),
+        }
+        match &views.pages["issue_detail"] {
+            ViewPageModel::Card(card) => {
+                assert_eq!(card.fields.len(), 2);
+                assert_eq!(
+                    card.fields[1]
+                        .visible_when
+                        .as_ref()
+                        .and_then(|condition| condition.value.clone()),
+                    Some(ViewConditionValue::Boolean(false))
+                );
+            }
+            other => panic!("expected card page, got {other:?}"),
+        }
+        let json: serde_json::Value =
+            serde_json::from_str(&model.to_canonical_json()).expect("canonical model JSON");
+        assert_eq!(json["views"]["default"], "issue_list");
+        assert_eq!(json["views"]["pages"]["issue_list"]["type"], "table");
+        assert_eq!(
+            json["views"]["pages"]["issue_detail"]["fields"][0]["field"],
+            "display"
+        );
+    }
+
+    #[test]
+    fn rejects_invalid_view_pages_and_fields() {
+        let source = r#"
+version: 1
+application:
+  id: views-invalid
+  name: Views Invalid
+entities:
+  issue:
+    fields:
+      title:
+        type: string
+      computed_title:
+        type: string
+        computed: "title"
+views:
+  unknown_key: true
+  default: missing
+  navigation:
+    - label: Bad
+      view: missing
+    - label: ""
+      view: issue_list
+  pages:
+    issue_list:
+      type: table
+      entity: issue
+      title: List
+      columns:
+        - field: ghost_field
+      filters:
+        - field: computed_title
+          operators: [eq, nope, eq]
+    ghost_page:
+      type: table
+      entity: ghost
+      title: Ghost
+      columns:
+        - field: title
+    Bad-Page:
+      type: card
+      entity: issue
+      title: Bad
+      fields:
+        - field: title
+      extra: true
+    form_bad:
+      type: form
+      entity: issue
+      title: ""
+      fields:
+        - field: computed_title
+      cancel_view: missing_form
+      extra: true
+    bad_type:
+      type: grid
+      entity: issue
+      title: Grid
+"#;
+        let diagnostics = diagnostics(source);
+        for path in [
+            "views.unknown_key",
+            "views.default",
+            "views.navigation.0.view",
+            "views.navigation.1.label",
+            "views.pages.issue_list.columns.0.field",
+            "views.pages.issue_list.filters.0.field",
+            "views.pages.issue_list.filters.0.operators.1",
+            "views.pages.issue_list.filters.0.operators",
+            "views.pages.ghost_page.entity",
+            "views.pages.Bad-Page",
+            "views.pages.Bad-Page.extra",
+            "views.pages.form_bad.title",
+            "views.pages.form_bad.fields.0.field",
+            "views.pages.form_bad.cancel_view",
+            "views.pages.form_bad.extra",
+            "views.pages.bad_type.type",
+        ] {
+            assert!(
+                has(&diagnostics, "DADL_INVALID_VIEW", path),
+                "missing diagnostic at {path}: {diagnostics:?}"
+            );
+        }
+    }
+
+    #[test]
+    fn rejects_invalid_view_actions_and_conditions() {
+        let source = r#"
+version: 1
+application:
+  id: actions-invalid
+  name: Actions Invalid
+entities:
+  issue:
+    fields:
+      title:
+        type: string
+      status:
+        type: enum
+        values: [open, done]
+      count:
+        type: integer
+views:
+  default: issue_list
+  navigation:
+    - label: Issues
+      view: issue_list
+  pages:
+    issue_list:
+      type: table
+      entity: issue
+      title: Issues
+      columns:
+        - field: status
+          visible_when:
+            field: missing
+            op: eq
+            value: open
+        - field: status
+          visible_when:
+            field: status
+            op: like
+            value: open
+        - field: status
+          visible_when:
+            field: status
+            op: eq
+            value: nope
+        - field: count
+          visible_when:
+            field: count
+            op: eq
+            value: nope
+        - field: status
+          visible_when:
+            field: status
+            op: in
+            value: open
+        - field: status
+          visible_when:
+            field: status
+            op: isnull
+            value: open
+      actions:
+        - kind: create
+          view: issue_card
+        - kind: view
+          view: issue_form
+        - kind: edit
+          view: missing_page
+        - kind: delete
+          view: issue_form
+        - kind: back
+          view: missing_page
+        - kind: publish
+          view: issue_form
+    issue_form:
+      type: form
+      entity: issue
+      title: Form
+      fields:
+        - field: title
+    issue_card:
+      type: card
+      entity: issue
+      title: Card
+      fields:
+        - field: title
+"#;
+        let diagnostics = diagnostics(source);
+        for path in [
+            "views.pages.issue_list.columns.0.visible_when.field",
+            "views.pages.issue_list.columns.1.visible_when.op",
+            "views.pages.issue_list.columns.2.visible_when.value",
+            "views.pages.issue_list.columns.3.visible_when.value",
+            "views.pages.issue_list.columns.4.visible_when.value",
+            "views.pages.issue_list.columns.5.visible_when.value",
+            "views.pages.issue_list.actions.0.view",
+            "views.pages.issue_list.actions.1.view",
+            "views.pages.issue_list.actions.2.view",
+            "views.pages.issue_list.actions.3.view",
+            "views.pages.issue_list.actions.4.view",
+            "views.pages.issue_list.actions.5.kind",
+        ] {
+            assert!(
+                has(&diagnostics, "DADL_INVALID_VIEW", path),
+                "missing diagnostic at {path}: {diagnostics:?}"
             );
         }
     }

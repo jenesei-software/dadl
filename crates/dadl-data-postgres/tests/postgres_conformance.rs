@@ -85,6 +85,7 @@ fn base_model(app_id: &str) -> ApplicationModel {
         entities,
         permissions: None,
         workflows: BTreeMap::new(),
+        views: None,
     }
 }
 
@@ -785,6 +786,7 @@ fn planner_model(app_id: &str, version: u32) -> ApplicationModel {
         entities,
         permissions: None,
         workflows: BTreeMap::new(),
+        views: None,
     }
 }
 
@@ -1035,6 +1037,7 @@ async fn postgres_computed_field_policy() {
         )]),
         permissions: None,
         workflows: BTreeMap::new(),
+        views: None,
     };
     storage
         .apply_schema_plan(SchemaPlanner::plan(None, &model), ApplyOptions::default())
@@ -1165,6 +1168,7 @@ fn backfill_model(app_id: &str, version: u32) -> ApplicationModel {
         ]),
         permissions: None,
         workflows: BTreeMap::new(),
+        views: None,
     }
 }
 

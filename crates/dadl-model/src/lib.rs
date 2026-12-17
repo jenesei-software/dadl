@@ -13,6 +13,8 @@ pub struct ApplicationModel {
     pub permissions: Option<PermissionsModel>,
     #[serde(default, skip_serializing_if = "BTreeMap::is_empty")]
     pub workflows: BTreeMap<String, WorkflowModel>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub views: Option<ViewsModel>,
 }
 
 impl ApplicationModel {
@@ -102,6 +104,241 @@ pub struct WorkflowTransitionModel {
     pub roles: Option<Vec<String>>,
     #[serde(default, skip_serializing_if = "BTreeMap::is_empty")]
     pub set: BTreeMap<String, DefaultValue>,
+}
+
+/// Declarative UI views consumed by the DADL web runtime.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct ViewsModel {
+    #[serde(rename = "default")]
+    pub default_view: String,
+    pub navigation: Vec<NavigationItemModel>,
+    pub pages: BTreeMap<String, ViewPageModel>,
+}
+
+/// One navigation entry pointing at a view page.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct NavigationItemModel {
+    pub label: String,
+    pub view: String,
+}
+
+/// Supported declarative page kinds.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(tag = "type", rename_all = "lowercase")]
+pub enum ViewPageModel {
+    Table(TableViewModel),
+    Form(FormViewModel),
+    Card(CardViewModel),
+}
+
+/// Tabular collection page with filters and row/top actions.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct TableViewModel {
+    pub entity: String,
+    pub title: String,
+    pub columns: Vec<ViewFieldModel>,
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub filters: Vec<ViewFilterModel>,
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub actions: Vec<ViewActionModel>,
+}
+
+/// Record form page for create or edit operations.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct FormViewModel {
+    pub entity: String,
+    pub title: String,
+    pub fields: Vec<ViewFieldModel>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub submit_label: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub cancel_view: Option<String>,
+}
+
+/// Record detail card page.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct CardViewModel {
+    pub entity: String,
+    pub title: String,
+    pub fields: Vec<ViewFieldModel>,
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub actions: Vec<ViewActionModel>,
+}
+
+/// A field displayed in a table column, card, or form with optional condition.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct ViewFieldModel {
+    pub field: String,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub label: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub visible_when: Option<ViewConditionModel>,
+}
+
+/// A typed filter control declared on a table page.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct ViewFilterModel {
+    pub field: String,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub label: Option<String>,
+    pub operators: Vec<ViewFilterOperator>,
+}
+
+/// Query operators supported by table filters.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord, Serialize, Deserialize)]
+#[serde(rename_all = "lowercase")]
+pub enum ViewFilterOperator {
+    Eq,
+    Ne,
+    Lt,
+    Lte,
+    Gt,
+    Gte,
+    In,
+    IsNull,
+}
+
+impl ViewFilterOperator {
+    /// Parse a filter/condition operator name.
+    pub fn from_name(name: &str) -> Option<Self> {
+        Some(match name {
+            "eq" => Self::Eq,
+            "ne" => Self::Ne,
+            "lt" => Self::Lt,
+            "lte" => Self::Lte,
+            "gt" => Self::Gt,
+            "gte" => Self::Gte,
+            "in" => Self::In,
+            "isnull" => Self::IsNull,
+            _ => return None,
+        })
+    }
+
+    /// Return the canonical document name of the operator.
+    pub fn as_name(self) -> &'static str {
+        match self {
+            Self::Eq => "eq",
+            Self::Ne => "ne",
+            Self::Lt => "lt",
+            Self::Lte => "lte",
+            Self::Gt => "gt",
+            Self::Gte => "gte",
+            Self::In => "in",
+            Self::IsNull => "isnull",
+        }
+    }
+}
+
+/// Declarative action button/row action on a page.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct ViewActionModel {
+    pub kind: ViewActionKind,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub label: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub view: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub visible_when: Option<ViewConditionModel>,
+}
+
+/// Supported action semantics in view pages.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "lowercase")]
+pub enum ViewActionKind {
+    Create,
+    View,
+    Edit,
+    Delete,
+    Back,
+}
+
+impl ViewActionKind {
+    /// Parse an action kind name.
+    pub fn from_name(name: &str) -> Option<Self> {
+        Some(match name {
+            "create" => Self::Create,
+            "view" => Self::View,
+            "edit" => Self::Edit,
+            "delete" => Self::Delete,
+            "back" => Self::Back,
+            _ => return None,
+        })
+    }
+
+    /// Return the canonical document name of the action kind.
+    pub fn as_name(self) -> &'static str {
+        match self {
+            Self::Create => "create",
+            Self::View => "view",
+            Self::Edit => "edit",
+            Self::Delete => "delete",
+            Self::Back => "back",
+        }
+    }
+}
+
+/// Single typed visibility condition evaluated against record fields/computed values.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct ViewConditionModel {
+    pub field: String,
+    pub op: ViewConditionOp,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub value: Option<ViewConditionValue>,
+}
+
+/// Supported condition operators.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "lowercase")]
+pub enum ViewConditionOp {
+    Eq,
+    Ne,
+    Lt,
+    Lte,
+    Gt,
+    Gte,
+    In,
+    IsNull,
+}
+
+impl ViewConditionOp {
+    /// Parse a condition operator name.
+    pub fn from_name(name: &str) -> Option<Self> {
+        Some(match name {
+            "eq" => Self::Eq,
+            "ne" => Self::Ne,
+            "lt" => Self::Lt,
+            "lte" => Self::Lte,
+            "gt" => Self::Gt,
+            "gte" => Self::Gte,
+            "in" => Self::In,
+            "isnull" => Self::IsNull,
+            _ => return None,
+        })
+    }
+
+    /// Return the canonical document name of the operator.
+    pub fn as_name(self) -> &'static str {
+        match self {
+            Self::Eq => "eq",
+            Self::Ne => "ne",
+            Self::Lt => "lt",
+            Self::Lte => "lte",
+            Self::Gt => "gt",
+            Self::Gte => "gte",
+            Self::In => "in",
+            Self::IsNull => "isnull",
+        }
+    }
+}
+
+/// Typed literal value used by view conditions.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(untagged)]
+pub enum ViewConditionValue {
+    Boolean(bool),
+    Integer(i64),
+    String(String),
+    List(Vec<ViewConditionValue>),
 }
 
 /// A normalized entity declaration.
@@ -290,6 +527,7 @@ mod tests {
             entities,
             permissions: None,
             workflows: BTreeMap::new(),
+            views: None,
         };
 
         let json: Value = serde_json::from_str(&model.to_canonical_json()).unwrap();

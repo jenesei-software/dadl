@@ -108,3 +108,150 @@ workflows:
           - admin
         set:
           resolution: done
+
+views:
+  default: issue_list
+  navigation:
+    - label: Issues
+      view: issue_list
+    - label: Users
+      view: user_list
+    - label: Roles
+      view: role_list
+  pages:
+    issue_list:
+      type: table
+      entity: issue
+      title: Issues
+      columns:
+        - field: title
+        - field: status
+        - field: assignee_label
+        - field: display
+        - field: resolution
+          visible_when:
+            field: status
+            op: eq
+            value: done
+      filters:
+        - field: status
+          label: Status
+          operators:
+            - eq
+            - ne
+            - in
+            - isnull
+        - field: title
+          label: Title
+          operators:
+            - eq
+            - ne
+        - field: assignee
+          label: Assignee
+          operators:
+            - isnull
+      actions:
+        - kind: create
+          label: New Issue
+          view: issue_form
+        - kind: view
+          label: Open
+          view: issue_detail
+        - kind: edit
+          label: Edit
+          view: issue_form
+        - kind: delete
+          label: Delete
+          visible_when:
+            field: status
+            op: ne
+            value: done
+    issue_form:
+      type: form
+      entity: issue
+      title: Issue Form
+      fields:
+        - field: title
+        - field: assignee
+          label: Assignee
+        - field: status
+        - field: resolution
+          visible_when:
+            field: status
+            op: eq
+            value: done
+      submit_label: Save Issue
+      cancel_view: issue_list
+    issue_detail:
+      type: card
+      entity: issue
+      title: Issue Detail
+      fields:
+        - field: title
+        - field: status
+        - field: assignee_label
+        - field: resolution
+          visible_when:
+            field: status
+            op: eq
+            value: done
+        - field: display
+      actions:
+        - kind: edit
+          label: Edit
+          view: issue_form
+        - kind: delete
+          label: Delete
+          visible_when:
+            field: status
+            op: ne
+            value: done
+        - kind: back
+          label: Back
+          view: issue_list
+    user_list:
+      type: table
+      entity: user
+      title: Users
+      columns:
+        - field: name
+        - field: email
+        - field: role
+      actions:
+        - kind: create
+          label: New User
+          view: user_form
+        - kind: edit
+          label: Edit
+          view: user_form
+    user_form:
+      type: form
+      entity: user
+      title: User Form
+      fields:
+        - field: name
+        - field: email
+        - field: role
+      submit_label: Save User
+      cancel_view: user_list
+    role_list:
+      type: table
+      entity: role
+      title: Roles
+      columns:
+        - field: name
+      actions:
+        - kind: create
+          label: New Role
+          view: role_form
+        - kind: edit
+          label: Edit
+          view: role_form
+    role_form:
+      type: form
+      entity: role
+      title: Role Form
+      fields:
+        - field: name
+      submit_label: Save Role
+      cancel_view: role_list

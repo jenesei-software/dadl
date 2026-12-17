@@ -105,12 +105,17 @@ When the active model declares a `workflows.<entity>` state machine:
   optimistic-concurrency version verification. Changing workflow content bumps the
   active model revision with no structural schema changes.
 
+The model endpoint is also the source of declarative UI pages (`views`: navigation,
+table/form/card pages, filters, actions, and `visible_when` conditions) for the web
+runtime; the React runtime consumes `/api/model` and the entity endpoints documented
+below.
+
 ## HTTP endpoints
 
 | Method | Path | Purpose | Success |
 |---|---|---|---|
 | `GET` | `/health` | Liveness | `200 {"status":"ok"}` |
-| `GET` | `/api/model` | Effective active `ApplicationModel` | `200` model JSON |
+| `GET` | `/api/model` | Effective active `ApplicationModel` (including `views`) | `200` model JSON |
 | `GET` | `/api/entities/{entity}` | List with `?limit=&offset=` (defaults 50/0) | `200` page |
 | `POST` | `/api/entities/{entity}` | Insert record | `201` record |
 | `POST` | `/api/entities/{entity}/query` | Typed filtered/sorted page | `200` page |

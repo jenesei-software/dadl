@@ -406,7 +406,9 @@ Planned/remaining follow-ups:
    permissions, and state-machine workflows with transition roles/actions
    (`docs/runtime.md`), covered by PostgreSQL and in-memory tests. Token auth,
    record-level filtering, transition guard expressions, workflow audit, CORS/TLS,
-   pooling/reconnect, and UI/Studio remain follow-ups.
+   pooling/reconnect, and Studio remain follow-ups; declarative UI `views` definitions
+   are implemented in the Application Model/analyzer (`docs/language.md`) and served
+   via `/api/model` for the web runtime.
 
 ## 10. Adapter conformance checklist
 

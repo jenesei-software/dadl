@@ -22,15 +22,16 @@ entities:
 # optional:
 # permissions: { ... }
 # workflows: { ... }
+# views: { ... }
 ```
 
 - `version` is required and MUST be the integer `1`.
 - `application` is required and has only `id` and `name`.
 - `entities` is required, non-empty, and each entity has `fields` and optional `id`.
 - Unknown keys at the root, in `application`, in an entity, or in a field are rejected.
-- Out-of-scope concepts such as storage settings, UI/Studio definitions, and other
-  future platform layers are rejected as unknown properties. Optional `permissions`
-  and `workflows` are supported as described below.
+- Out-of-scope concepts such as storage settings, Studio definitions, and other future
+  platform layers are rejected as unknown properties. Optional `permissions`,
+  `workflows`, and `views` are supported as described below.
 
 ## Entity and field names
 
@@ -229,6 +230,95 @@ Rules:
 - Normalized canonical JSON preserves transition order, optional roles, and typed set
   values; workflows are omitted when not declared.
 
+## Views
+
+A document MAY declare an optional root `views` mapping describing UI pages consumed
+by the web runtime:
+
+```yaml
+views:
+  default: issue_list
+  navigation:
+    - label: Issues
+      view: issue_list
+  pages:
+    issue_list:
+      type: table
+      entity: issue
+      title: Issues
+      columns:
+        - field: title
+        - field: status
+      filters:
+        - field: status
+          label: Status
+          operators: [eq, ne, in]
+      actions:
+        - kind: create
+          label: New Issue
+          view: issue_form
+        - kind: view
+          label: Open
+          view: issue_detail
+        - kind: delete
+          label: Delete
+          visible_when:
+            field: status
+            op: ne
+            value: done
+    issue_form:
+      type: form
+      entity: issue
+      title: Issue Form
+      fields:
+        - field: title
+        - field: status
+      submit_label: Save Issue
+      cancel_view: issue_list
+    issue_detail:
+      type: card
+      entity: issue
+      title: Issue Detail
+      fields:
+        - field: title
+        - field: status
+      actions:
+        - kind: edit
+          view: issue_form
+        - kind: back
+          label: Back
+          view: issue_list
+```
+
+Rules:
+
+- `views` requires `default`, non-empty `navigation`, and non-empty `pages`; page ids
+  match `^[a-z][a-z0-9_]*$`; unknown properties are rejected.
+- Page types:
+  - `table`: `entity`, `title`, non-empty `columns`, optional `filters` and `actions`;
+  - `form`: `entity`, `title`, non-empty `fields`, optional `submit_label` and
+    `cancel_view` (must reference a declared page);
+  - `card`: `entity`, `title`, non-empty `fields`, optional `actions`.
+- Page `entity` MUST exist; referenced fields MUST exist. Table columns/card fields MAY
+  reference computed fields; form fields and filters MUST reference stored non-computed
+  fields.
+- Display entries MAY declare `label` and `visible_when`. Filters declare `field`,
+  optional `label`, and optional non-empty unique `operators` from
+  `eq/ne/lt/lte/gt/gte/in/isnull` (default `[eq, ne]`).
+- Actions declare `kind` (`create`, `view`, `edit`, `delete`, `back`), optional
+  `label`, optional target `view`, and optional `visible_when`. `create`/`edit` target
+  a form page for the same entity; `view` targets a card page for the same entity;
+  `delete` has no target; `back` may target any page.
+- `visible_when` is a single typed condition: `field`, `op`, and optional `value`.
+  `eq/ne/lt/lte/gt/gte` require a scalar literal matching the field type; `in`
+  requires a non-empty list; `isnull` accepts an optional boolean (default `true`).
+  Enum literals must be listed in `values`.
+- Navigation/default references unknown pages and any other view violation produce
+  path-scoped `DADL_INVALID_VIEW` diagnostics.
+- Normalized canonical JSON includes `views` only when declared, preserving page order
+  in navigation/fields/columns/filters/actions and materializing default filter
+  operators.
+
 ## Restricted YAML and JSON profile
 
 YAML input uses YAML 1.2 with the following restrictions:
@@ -265,7 +355,9 @@ The CLI normalizes a valid document into a typed model:
 - optional `permissions` is serialized with `user_entity`, `role_field`,
   `role_name_field`, and normalized `policies` action role lists;
 - optional `workflows` is serialized by entity with `field`, `initial`, ordered
-  `transitions`, optional `roles`, and typed `set` assignments.
+  `transitions`, optional `roles`, and typed `set` assignments;
+- optional `views` is serialized with `default`, navigation items, and pages
+  (`table`/`form`/`card`) including normalized operators and typed conditions.
 
 Example:
 
