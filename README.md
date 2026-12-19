@@ -198,6 +198,8 @@ cargo run -p dadl-cli -- eval examples/computed-fields/dadl.yaml \
   --entity order --expression "subtotal * 2" \
   --context '{"price":"10.5","quantity":2}' --format json
 cargo run -p dadl-cli -- init my-app --template issue-tracker
+cargo run -p dadl-cli -- plugins --model examples/issue-tracker/dadl.yaml --format json
+cargo run -p dadl-cli -- build my-site/dadl.yaml --out dist   # site plugin model
 ```
 
 Run the HTTP Runtime API against PostgreSQL:
@@ -303,7 +305,9 @@ npx --yes @fission-ai/openspec@1.15.0 validate --all --strict --no-interactive
   `pnpm website:dev`, `website:test`, and `website:build`.
 - [`docs/plugins.md`](docs/plugins.md) - Plugin-first kernel architecture (bare
   `dadl-kernel`, `crates/dadl-standard-plugins`, capability gating,
-  `plugins: ["@dadl/preset-app"]`, `dadl plugins`) and extension model;
-  [`docs/roadmap.md`](docs/roadmap.md) - remaining backlog including the declarative
+  `plugins: ["@dadl/preset-app"]`, section hooks, `dadl plugins`) and extension model.
+- [`docs/site.md`](docs/site.md) - HTML/site plugin (`@dadl/preset-site`) `site`
+  schema and static `dadl build` output.
+- [`docs/roadmap.md`](docs/roadmap.md) - remaining backlog including the declarative
   DADL landing task.
 - [`openspec/`](openspec/) — SDD specs, changes, and the `sdd-loop` schema.

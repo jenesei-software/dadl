@@ -1,0 +1,10 @@
+[package]
+name = "dadl-plugin-site"
+version.workspace = true
+edition.workspace = true
+
+[dependencies]
+dadl-kernel.workspace = true
+dadl-model.workspace = true
+dadl-parser.workspace = true
+serde.workspace = true

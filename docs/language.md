@@ -293,6 +293,15 @@ Rules:
 - Normalized canonical JSON preserves transition order, optional guard/roles, and
   typed set values; workflows are omitted when not declared.
 
+## Site (plugin section)
+
+Enabling `@dadl/preset-site` (or explicit `@dadl/plugin-html` + `@dadl/plugin-site`)
+allows an optional root `site` section for static site declarations (head, pages with
+HTML element trees, static routes, inline/file assets). The section is validated by
+the site plugin hook (`DADL_INVALID_SITE`) and built with `dadl build <model> --out
+<dir>`; see [`docs/site.md`](site.md) for the schema, escaping/path rules, and examples.
+Enabling only the data/application preset does not allow `site`.
+
 ## Views
 
 A document MAY declare an optional root `views` mapping describing UI pages consumed

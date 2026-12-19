@@ -388,6 +388,7 @@ dependencies = [
  "dadl-kernel",
  "dadl-model",
  "dadl-parser",
+ "dadl-plugin-site",
  "dadl-runtime",
  "dadl-standard-plugins",
  "serde",
@@ -486,6 +487,16 @@ dependencies = [
 ]
 
 [[package]]
+name = "dadl-plugin-site"
+version = "0.1.0"
+dependencies = [
+ "dadl-kernel",
+ "dadl-model",
+ "dadl-parser",
+ "serde",
+]
+
+[[package]]
 name = "dadl-runtime"
 version = "0.1.0"
 dependencies = [
@@ -514,6 +525,7 @@ name = "dadl-standard-plugins"
 version = "0.1.0"
 dependencies = [
  "dadl-kernel",
+ "dadl-plugin-site",
 ]
 
 [[package]]

@@ -1,0 +1,223 @@
+use serde_json::Value;
+use std::path::PathBuf;
+use std::process::{Command, Output};
+use std::time::{SystemTime, UNIX_EPOCH};
+
+fn bin() -> &'static str {
+    env!("CARGO_BIN_EXE_dadl")
+}
+
+fn run(args: &[&str]) -> Output {
+    Command::new(bin())
+        .args(args)
+        .output()
+        .expect("dadl binary runs")
+}
+
+fn stdout(output: &Output) -> String {
+    String::from_utf8_lossy(&output.stdout).into_owned()
+}
+
+fn stderr(output: &Output) -> String {
+    String::from_utf8_lossy(&output.stderr).into_owned()
+}
+
+fn temp_dir(label: &str) -> PathBuf {
+    let nanos = SystemTime::now()
+        .duration_since(UNIX_EPOCH)
+        .expect("clock")
+        .as_nanos();
+    std::env::temp_dir().join(format!("dadl-build-{label}-{}-{nanos}", std::process::id()))
+}
+
+const SITE_MODEL: &str = r#"
+version: 1
+application:
+  id: site-build
+  name: Site Build
+plugins:
+  - "@dadl/preset-site"
+site:
+  title: Site Build
+  lang: en
+  head:
+    meta:
+      - name: viewport
+        content: width=device-width, initial-scale=1
+    fonts:
+      - family: Bricolage Grotesque
+        weights: [800]
+    stylesheets: [/styles.css]
+    scripts: [/app.js]
+  pages:
+    landing:
+      body:
+        - element: main
+          id: stage
+          class: stage
+          children:
+            - element: h1
+              text: "DADL & Docs"
+            - element: a
+              attributes:
+                href: /docs
+              text: Docs
+    docs:
+      body:
+        - element: p
+          text: Documentation
+  routes:
+    - path: /
+      page: landing
+    - path: /docs
+      page: docs
+  assets:
+    - path: styles.css
+      content: "body { background: #0e0f12; }"
+    - path: app.js
+      content: "console.log('site');"
+"#;
+
+#[test]
+fn build_renders_site_pages_assets_and_json_report() {
+    let dir = temp_dir("valid");
+    std::fs::create_dir_all(&dir).unwrap();
+    let model = dir.join("dadl.yaml");
+    let out = dir.join("dist");
+    std::fs::write(&model, SITE_MODEL).unwrap();
+    let model_arg = model.to_string_lossy().into_owned();
+    let out_arg = out.to_string_lossy().into_owned();
+
+    let human = run(&["build", &model_arg, "--out", &out_arg]);
+    assert_eq!(human.status.code(), Some(0), "{}", stderr(&human));
+    let text = stdout(&human);
+    assert!(text.contains("Built site to"), "{text}");
+    assert!(text.contains("(2 pages, 2 assets)"), "{text}");
+
+    let index = std::fs::read_to_string(out.join("index.html")).unwrap();
+    assert!(index.contains("<html lang=\"en\">"));
+    assert!(index.contains("<title>Site Build</title>"));
+    assert!(
+        index.contains("<meta name=\"viewport\" content=\"width=device-width, initial-scale=1\">")
+    );
+    assert!(index.contains(
+        "https://fonts.googleapis.com/css2?family=Bricolage+Grotesque:wght@800&display=swap"
+    ));
+    assert!(index.contains("id=\"stage\" class=\"stage\""));
+    assert!(index.contains("DADL &amp; Docs"));
+    assert!(index.contains("<a href=\"/docs\">Docs</a>"));
+    assert!(index.contains("<link rel=\"stylesheet\" href=\"/styles.css\">"));
+    assert!(index.contains("<script src=\"/app.js\" defer></script>"));
+    let docs = std::fs::read_to_string(out.join("docs/index.html")).unwrap();
+    assert!(docs.contains("<title>Site Build</title>"));
+    assert!(docs.contains("<p>Documentation</p>"));
+    assert_eq!(
+        std::fs::read_to_string(out.join("styles.css")).unwrap(),
+        "body { background: #0e0f12; }"
+    );
+    assert_eq!(
+        std::fs::read_to_string(out.join("app.js")).unwrap(),
+        "console.log('site');"
+    );
+
+    let out_json = dir.join("dist-json");
+    let out_json_arg = out_json.to_string_lossy().into_owned();
+    let json_output = run(&[
+        "build",
+        &model_arg,
+        "--out",
+        &out_json_arg,
+        "--format",
+        "json",
+    ]);
+    assert_eq!(
+        json_output.status.code(),
+        Some(0),
+        "{}",
+        stderr(&json_output)
+    );
+    let report: Value = serde_json::from_str(&stdout(&json_output)).unwrap();
+    assert_eq!(report["valid"], true);
+    assert_eq!(
+        report["pages"],
+        serde_json::json!(["docs/index.html", "index.html"])
+    );
+    assert_eq!(
+        report["assets"],
+        serde_json::json!(["app.js", "styles.css"])
+    );
+    let _ = std::fs::remove_dir_all(dir);
+}
+
+#[test]
+fn build_rejects_missing_plugin_invalid_site_and_traversal() {
+    let dir = temp_dir("invalid");
+    std::fs::create_dir_all(&dir).unwrap();
+
+    let missing_plugin = dir.join("missing-plugin.yaml");
+    std::fs::write(
+        &missing_plugin,
+        "version: 1\napplication:\n  id: x\n  name: X\nsite:\n  pages:\n    p:\n      body: []\n  routes:\n    - path: /\n      page: p\n",
+    )
+    .unwrap();
+    let out = dir.join("out-missing");
+    let output = run(&[
+        "build",
+        &missing_plugin.to_string_lossy(),
+        "--out",
+        &out.to_string_lossy(),
+    ]);
+    assert_eq!(output.status.code(), Some(1));
+    assert!(
+        stderr(&output).contains("DADL_MISSING_CAPABILITY"),
+        "{}",
+        stderr(&output)
+    );
+    assert!(!out.exists());
+
+    let invalid_site = dir.join("invalid-site.yaml");
+    let invalid = SITE_MODEL.replace("- path: /docs", "- path: /../escape");
+    std::fs::write(&invalid_site, invalid).unwrap();
+    let out = dir.join("out-invalid");
+    let output_json = run(&[
+        "build",
+        &invalid_site.to_string_lossy(),
+        "--out",
+        &out.to_string_lossy(),
+        "--format",
+        "json",
+    ]);
+    assert_eq!(output_json.status.code(), Some(1));
+    let report: Value = serde_json::from_str(&stdout(&output_json)).unwrap();
+    assert_eq!(report["valid"], false);
+    assert!(
+        report["diagnostics"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .any(|diagnostic| diagnostic["code"] == "DADL_INVALID_SITE")
+    );
+    assert!(!out.exists());
+
+    let no_site = dir.join("no-site.yaml");
+    std::fs::write(
+        &no_site,
+        "version: 1\napplication:\n  id: bare\n  name: Bare\nplugins:\n  - \"@dadl/preset-site\"\n",
+    )
+    .unwrap();
+    let out = dir.join("out-no-site");
+    let output = run(&[
+        "build",
+        &no_site.to_string_lossy(),
+        "--out",
+        &out.to_string_lossy(),
+    ]);
+    assert_eq!(output.status.code(), Some(1));
+    assert!(
+        stderr(&output).contains("DADL_INVALID_SITE"),
+        "{}",
+        stderr(&output)
+    );
+    assert!(!out.exists());
+    let _ = std::fs::remove_dir_all(dir);
+}

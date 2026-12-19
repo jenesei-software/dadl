@@ -3310,6 +3310,7 @@ fn analyze_root(
         return (None, analyzer.diagnostics, resolved);
     };
 
+    let declared_sections: Vec<String> = entries.iter().map(|(key, _)| key.clone()).collect();
     for (key, _) in entries {
         if matches!(key.as_str(), "version" | "application" | "plugins")
             || resolved.provides_section(key)
@@ -3336,6 +3337,16 @@ fn analyze_root(
                     "root section `{key}` requires an enabled plugin: enable {suggestion_text}"
                 ),
             );
+        }
+    }
+    for section in &declared_sections {
+        if !resolved.provides_section(section) {
+            continue;
+        }
+        for plugin_id in resolved.section_providers(section) {
+            if let Some(plugin) = registry.plugin(&plugin_id) {
+                plugin.validate_section(section, root, &mut analyzer.diagnostics);
+            }
         }
     }
 
@@ -5339,6 +5350,65 @@ permissions: {}
         );
         assert!(result.plugin_lock.is_some());
         assert!(result.model.unwrap().entities.contains_key("user"));
+    }
+
+    #[test]
+    fn kernel_invokes_plugin_section_validation_hooks() {
+        let valid = r#"
+version: 1
+application:
+  id: site-demo
+  name: Site Demo
+plugins:
+  - "@dadl/preset-site"
+site:
+  title: Site Demo
+  pages:
+    landing:
+      body:
+        - element: main
+          text: Hello
+  routes:
+    - path: /
+      page: landing
+"#;
+        let result = super::check_document(valid, DocumentFormat::Yaml);
+        assert!(result.valid, "{:?}", result.diagnostics);
+        assert!(result.plugins.contains(&"@dadl/plugin-site".to_string()));
+        assert!(result.model.unwrap().entities.is_empty());
+
+        let invalid = valid.replace("element: main", "element: BadTag");
+        let result = super::check_document(&invalid, DocumentFormat::Yaml);
+        assert!(!result.valid);
+        assert!(has(
+            &result.diagnostics,
+            "DADL_INVALID_SITE",
+            "site.pages.landing.body.0.element"
+        ));
+
+        let no_plugin = r#"
+version: 1
+application:
+  id: site-missing
+  name: Site Missing
+site:
+  pages:
+    landing:
+      body:
+        - element: BadTag
+  routes:
+    - path: /
+      page: landing
+"#;
+        let result = super::check_document(no_plugin, DocumentFormat::Yaml);
+        assert!(!result.valid);
+        assert!(has(&result.diagnostics, "DADL_MISSING_CAPABILITY", "site"));
+        assert!(
+            !result
+                .diagnostics
+                .iter()
+                .any(|diagnostic| diagnostic.code == "DADL_INVALID_SITE")
+        );
     }
 
     #[test]

@@ -7,6 +7,8 @@ use serde::Serialize;
 use serde_json::{Map, Value};
 use sha2::{Digest, Sha256};
 use std::collections::{BTreeMap, BTreeSet};
+use std::fmt;
+use std::sync::Arc;
 
 pub const KERNEL_VERSION: &str = "0.1.0";
 
@@ -143,10 +145,45 @@ impl KernelResolution {
     }
 }
 
-/// Registry of available plugin manifests.
-#[derive(Debug, Clone, Default)]
+/// Plugin implementation contract. Section validation defaults to a no-op so
+/// manifest-only plugins can be registered with [`PluginRegistry::register`].
+pub trait Plugin: Send + Sync {
+    fn manifest(&self) -> PluginManifest;
+
+    fn validate_section(
+        &self,
+        _section: &str,
+        _root: &RawValue,
+        _diagnostics: &mut Vec<Diagnostic>,
+    ) {
+    }
+}
+
+#[derive(Clone)]
+struct ManifestOnlyPlugin {
+    manifest: PluginManifest,
+}
+
+impl Plugin for ManifestOnlyPlugin {
+    fn manifest(&self) -> PluginManifest {
+        self.manifest.clone()
+    }
+}
+
+/// Registry of available plugins and manifests.
+#[derive(Clone, Default)]
 pub struct PluginRegistry {
     manifests: BTreeMap<String, PluginManifest>,
+    plugins: BTreeMap<String, Arc<dyn Plugin>>,
+}
+
+impl fmt::Debug for PluginRegistry {
+    fn fmt(&self, formatter: &mut fmt::Formatter<'_>) -> fmt::Result {
+        formatter
+            .debug_struct("PluginRegistry")
+            .field("manifests", &self.manifests.keys().collect::<Vec<_>>())
+            .finish()
+    }
 }
 
 impl PluginRegistry {
@@ -155,8 +192,19 @@ impl PluginRegistry {
         Self::default()
     }
 
-    /// Register a plugin manifest, validating id/version/kernel compatibility.
+    /// Register a plugin manifest without custom validation hooks.
     pub fn register(&mut self, manifest: PluginManifest) -> Result<(), String> {
+        let plugin = ManifestOnlyPlugin { manifest };
+        self.insert_plugin(Arc::new(plugin))
+    }
+
+    /// Register a plugin implementation including its section validation hook.
+    pub fn register_plugin(&mut self, plugin: Arc<dyn Plugin>) -> Result<(), String> {
+        self.insert_plugin(plugin)
+    }
+
+    fn insert_plugin(&mut self, plugin: Arc<dyn Plugin>) -> Result<(), String> {
+        let manifest = plugin.manifest();
         if manifest.id.trim().is_empty() {
             return Err("plugin id must not be empty".to_string());
         }
@@ -179,8 +227,15 @@ impl PluginRegistry {
         if self.manifests.contains_key(&manifest.id) {
             return Err(format!("plugin `{}` is already registered", manifest.id));
         }
+        let id = manifest.id.clone();
         self.manifests.insert(manifest.id.clone(), manifest);
+        self.plugins.insert(id, plugin);
         Ok(())
+    }
+
+    /// Return the registered plugin implementation for a plugin id.
+    pub fn plugin(&self, id: &str) -> Option<Arc<dyn Plugin>> {
+        self.plugins.get(id).cloned()
     }
 
     pub fn manifests(&self) -> Vec<&PluginManifest> {

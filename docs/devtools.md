@@ -33,6 +33,21 @@ and `lock_hash` (`sha256:...` over ordered id/version/config material). Resoluti
 errors print diagnostics (human path/message/code or JSON `{valid:false,diagnostics}`)
 and exit `1`.
 
+## `dadl build` — static site output
+
+Build a model using the site plugin (`@dadl/plugin-site` / `@dadl/preset-site`):
+
+```bash
+cargo run -p dadl-cli -- build examples/site/dadl.yaml --out dist
+cargo run -p dadl-cli -- build examples/site/dadl.yaml --out dist --format json
+```
+
+The command validates the model with plugin gating, renders routes/pages and head/body
+HTML, writes inline or relative-file assets, and prints a human summary or JSON
+`{valid, output, pages, assets}` report. Invalid models, missing site capability/section,
+unsafe paths, and missing asset files exit `1` with diagnostics and write no output.
+See `docs/site.md` for the `site` schema.
+
 ## `dadl dev` — one-command demo bootstrap
 
 Start model + PostgreSQL + UI + seeded demo actor in one command:

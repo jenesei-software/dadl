@@ -39,6 +39,17 @@ enum Commands {
         #[arg(long)]
         print_model: bool,
     },
+    /// Build a static site from a model with the site plugin enabled
+    Build {
+        /// Path to a .yaml, .yml, or .json DADL document
+        path: PathBuf,
+        /// Output directory for generated pages/assets
+        #[arg(long)]
+        out: PathBuf,
+        /// Output format
+        #[arg(long, value_enum, default_value_t = OutputFormat::Human)]
+        format: OutputFormat,
+    },
     /// Inspect a model: entities, fields, computed fields, permissions, workflows, views
     Inspect {
         /// Path to a .yaml, .yml, or .json DADL document
@@ -1077,6 +1088,70 @@ fn print_plugin_manifest_human(manifest: &PluginManifest) {
     );
 }
 
+fn run_build(path: &PathBuf, out: &Path, format: OutputFormat) -> ExitCode {
+    let Some(document_format) = DocumentFormat::from_path(path) else {
+        emit_invalid(
+            &[Diagnostic::error(
+                "DADL_UNSUPPORTED_FORMAT",
+                "$",
+                format!(
+                    "unsupported file extension for `{}`; expected .yaml, .yml, or .json",
+                    path.display()
+                ),
+            )],
+            format,
+        );
+        return ExitCode::from(1);
+    };
+    let source = match std::fs::read_to_string(path) {
+        Ok(source) => source,
+        Err(error) => {
+            emit_invalid(
+                &[Diagnostic::error(
+                    "DADL_IO_ERROR",
+                    "$",
+                    format!("cannot read `{}`: {error}", path.display()),
+                )],
+                format,
+            );
+            return ExitCode::from(1);
+        }
+    };
+    let result = check_document(&source, document_format);
+    if !result.valid {
+        emit_invalid(&result.diagnostics, format);
+        return ExitCode::from(1);
+    }
+    let model_dir = path.parent();
+    match dadl_plugin_site::build_site(&source, document_format, model_dir, out) {
+        Ok(report) => {
+            match format {
+                OutputFormat::Human => println!(
+                    "Built site to {} ({} pages, {} assets)",
+                    out.display(),
+                    report.pages.len(),
+                    report.assets.len()
+                ),
+                OutputFormat::Json => println!(
+                    "{}",
+                    serde_json::to_string(&json!({
+                        "valid": true,
+                        "output": out.display().to_string(),
+                        "pages": report.pages,
+                        "assets": report.assets,
+                    }))
+                    .expect("build report is serializable")
+                ),
+            }
+            ExitCode::SUCCESS
+        }
+        Err(diagnostics) => {
+            emit_invalid(&diagnostics, format);
+            ExitCode::from(1)
+        }
+    }
+}
+
 fn run_plugins(model: Option<PathBuf>, format: OutputFormat) -> ExitCode {
     let registry = dadl_standard_plugins::standard_registry();
     let Some(path) = model else {
@@ -1217,6 +1292,7 @@ fn main() -> ExitCode {
                 ExitCode::from(1)
             }
         }
+        Commands::Build { path, out, format } => run_build(&path, &out, format),
         Commands::Inspect { path, format } => run_inspect(&path, format),
         Commands::Graph { path, format } => run_graph(&path, format),
         Commands::Eval {

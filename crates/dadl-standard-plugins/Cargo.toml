@@ -5,3 +5,4 @@ edition.workspace = true
 
 [dependencies]
 dadl-kernel.workspace = true
+dadl-plugin-site.workspace = true

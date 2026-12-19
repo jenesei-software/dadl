@@ -99,8 +99,7 @@ pub mod presets {
     }
 }
 
-/// Return all standard plugin manifests in deterministic definition order.
-pub fn standard_manifests() -> Vec<PluginManifest> {
+fn app_manifests() -> Vec<PluginManifest> {
     vec![
         data_core::manifest(),
         permissions::manifest(),
@@ -110,14 +109,22 @@ pub fn standard_manifests() -> Vec<PluginManifest> {
     ]
 }
 
-/// Build a kernel registry populated with the standard plugin manifests.
+/// Return all standard plugin manifests in deterministic definition order.
+pub fn standard_manifests() -> Vec<PluginManifest> {
+    let mut manifests = app_manifests();
+    manifests.extend(dadl_plugin_site::manifests());
+    manifests
+}
+
+/// Build a kernel registry populated with the standard plugin manifests and hooks.
 pub fn standard_registry() -> PluginRegistry {
     let mut registry = PluginRegistry::new();
-    for manifest in standard_manifests() {
+    for manifest in app_manifests() {
         registry
             .register(manifest)
             .expect("standard plugin manifests are valid");
     }
+    dadl_plugin_site::register(&mut registry).expect("site plugin manifests are valid");
     registry
 }
 
@@ -155,10 +162,13 @@ mod tests {
             ids,
             vec![
                 data_core::ID,
+                dadl_plugin_site::HTML_PLUGIN_ID,
                 permissions::ID,
+                dadl_plugin_site::SITE_PLUGIN_ID,
                 views::ID,
                 workflows::ID,
                 presets::PRESET_APP,
+                dadl_plugin_site::PRESET_SITE_ID,
             ]
         );
         assert!(!registry.section_providers("entities").is_empty());
