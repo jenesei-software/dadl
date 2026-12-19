@@ -11,6 +11,7 @@ members = [
   "crates/dadl-kernel",
   "crates/dadl-plugin-docs",
   "crates/dadl-plugin-site",
+  "crates/dadl-plugin-wasm",
   "crates/dadl-plugin-wordmark",
   "crates/dadl-standard-plugins",
   "crates/dadl-devtools",
@@ -38,6 +39,7 @@ dadl-model = { path = "crates/dadl-model" }
 dadl-parser = { path = "crates/dadl-parser" }
 dadl-plugin-docs = { path = "crates/dadl-plugin-docs" }
 dadl-plugin-site = { path = "crates/dadl-plugin-site" }
+dadl-plugin-wasm = { path = "crates/dadl-plugin-wasm" }
 dadl-plugin-wordmark = { path = "crates/dadl-plugin-wordmark" }
 dadl-runtime = { path = "crates/dadl-runtime" }
 dadl-standard-plugins = { path = "crates/dadl-standard-plugins" }
@@ -55,4 +57,6 @@ tokio = { version = "1", features = ["rt"] }
 tokio-postgres = "0.7"
 tower-http = { version = "0.7", features = ["fs", "cors"] }
 uuid = { version = "1", features = ["v4"] }
+wasmi = "0.31"
+wat = "1"
 yaml-rust2 = "0.13"

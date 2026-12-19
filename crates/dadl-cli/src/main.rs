@@ -9,6 +9,7 @@ use dadl_devtools::{
 use dadl_kernel::{PluginManifest, PluginPermissions, PluginRegistry, load_external_plugin_dir};
 use dadl_model::{ApplicationModel, Diagnostic, FieldModel, FieldType};
 use dadl_parser::{DocumentFormat, parse_document};
+use dadl_plugin_wasm::WasmPlugin;
 use dadl_runtime::{
     DatabaseOptionsArgs, Runtime, RuntimeOptions, SecurityOptions, issue_actor_token,
 };
@@ -17,6 +18,7 @@ use serde_json::json;
 use std::collections::BTreeMap;
 use std::path::{Path, PathBuf};
 use std::process::{Command as ProcessCommand, ExitCode};
+use std::sync::Arc;
 use uuid::Uuid;
 
 #[derive(Parser)]
@@ -221,13 +223,16 @@ fn build_registry(plugin_dirs: &[PathBuf]) -> Result<PluginRegistry, Vec<Diagnos
     for directory in plugin_dirs {
         let packages = load_external_plugin_dir(directory)?;
         for package in packages {
-            registry.register(package.manifest).map_err(|message| {
-                vec![Diagnostic::error(
-                    "DADL_INVALID_PLUGIN",
-                    "external.plugin_dir",
-                    message,
-                )]
-            })?;
+            let plugin = WasmPlugin::new(package)?;
+            registry
+                .register_plugin(Arc::new(plugin))
+                .map_err(|message| {
+                    vec![Diagnostic::error(
+                        "DADL_INVALID_PLUGIN",
+                        "external.plugin_dir",
+                        message,
+                    )]
+                })?;
         }
     }
     Ok(registry)

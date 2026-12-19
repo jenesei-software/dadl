@@ -27,7 +27,10 @@ cargo run -p dadl-cli -- plugins --model examples/issue-tracker/dadl.yaml --form
 
 All plugin-aware commands (`check`, `build`, `plugins`, `inspect`, `graph`, `eval`,
 `dev`) accept repeatable global `--plugin-dir <dir>` to add external JSON manifests and
-`sha256:`-verified `.wasm` artifacts to the registry.
+`sha256:`-verified `.wasm` artifacts to the registry. External modules are compiled and
+executed sandboxed (`dadl-plugin-wasm`): validation/component hooks run with fuel/memory
+limits, permission-gated `env_read`/`fs_read` host imports, and fail with
+`DADL_INVALID_PLUGIN`/`DADL_WASM_PLUGIN_ERROR` diagnostics.
 
 Without `--model`, human output lists each plugin `id@version`, description,
 sections/includes/requires (plus `permissions`/`integrity` for external plugins); JSON

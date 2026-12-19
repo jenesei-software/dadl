@@ -136,9 +136,18 @@ fn plugins_loads_external_manifest_directory_and_reports_integrity() {
     let dir =
         std::env::temp_dir().join(format!("dadl-external-cli-{}-{nanos}", std::process::id()));
     std::fs::create_dir_all(&dir).unwrap();
-    let wasm = b"\0asm\x01\0\0\0";
-    std::fs::write(dir.join("plugin.wasm"), wasm).unwrap();
-    let integrity = sha256_integrity(wasm);
+    let response = r#"{"diagnostics":[]}"#;
+    let packed = (((40960u64) << 32) | response.len() as u64) as i64;
+    let wat = format!(
+        r#"(module
+  (memory (export "memory") 2)
+  (data (i32.const 40960) "{{\"diagnostics\":[]}}")
+  (func (export "dadl_validate") (param i32 i32) (result i64)
+    (i64.const {packed})))"#
+    );
+    let wasm = wat::parse_str(&wat).expect("valid wasm fixture");
+    std::fs::write(dir.join("plugin.wasm"), &wasm).unwrap();
+    let integrity = sha256_integrity(&wasm);
     let manifest = serde_json::json!({
         "id": "@acme/plugin-extra",
         "version": "0.1.0",
@@ -224,6 +233,51 @@ fn plugins_loads_external_manifest_directory_and_reports_integrity() {
             .unwrap()
             .starts_with("sha256:")
     );
+    // A valid manifest whose WASM hook reports a diagnostic fails check with it.
+    let bad_dir = std::env::temp_dir().join(format!(
+        "dadl-external-cli-bad-{}-{nanos}",
+        std::process::id()
+    ));
+    std::fs::create_dir_all(&bad_dir).unwrap();
+    let diagnostic_response =
+        r#"{"diagnostics":[{"code":"DADL_WASM_CLI","path":"extra.value","message":"bad value"}]}"#;
+    let bad_packed = (((40960u64) << 32) | diagnostic_response.len() as u64) as i64;
+    let bad_wat = format!(
+        r#"(module
+  (memory (export "memory") 2)
+  (data (i32.const 40960) "{{\"diagnostics\":[{{\"code\":\"DADL_WASM_CLI\",\"path\":\"extra.value\",\"message\":\"bad value\"}}]}}")
+  (func (export "dadl_validate") (param i32 i32) (result i64)
+    (i64.const {bad_packed})))"#
+    );
+    let bad_wasm = wat::parse_str(&bad_wat).expect("valid wasm fixture");
+    std::fs::write(bad_dir.join("plugin.wasm"), &bad_wasm).unwrap();
+    let mut bad_manifest = manifest.clone();
+    bad_manifest["entry"] = serde_json::json!("plugin.wasm");
+    bad_manifest["integrity"] = serde_json::json!(sha256_integrity(&bad_wasm));
+    std::fs::write(
+        bad_dir.join("plugin.json"),
+        serde_json::to_string_pretty(&bad_manifest).unwrap(),
+    )
+    .unwrap();
+    let bad_dir_arg = bad_dir.to_string_lossy().into_owned();
+    let bad_check = run(&[
+        "check",
+        &model_arg,
+        "--plugin-dir",
+        &bad_dir_arg,
+        "--format",
+        "json",
+    ]);
+    assert_eq!(bad_check.status.code(), Some(1), "{}", stderr(&bad_check));
+    let bad_check_report: Value = serde_json::from_str(&stdout(&bad_check)).unwrap();
+    assert!(
+        bad_check_report["diagnostics"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .any(|d| { d["code"] == "DADL_WASM_CLI" && d["path"] == "extra.value" })
+    );
+    let _ = std::fs::remove_dir_all(bad_dir);
     let _ = std::fs::remove_file(model);
 
     // Tampered artifact must fail before plugin commands do any work.

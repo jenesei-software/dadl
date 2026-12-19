@@ -18,9 +18,13 @@ dadl-model.workspace = true
 dadl-parser.workspace = true
 dadl-plugin-docs.workspace = true
 dadl-plugin-site.workspace = true
+dadl-plugin-wasm.workspace = true
 dadl-runtime.workspace = true
 dadl-standard-plugins.workspace = true
 serde.workspace = true
 serde_json.workspace = true
 tokio = { workspace = true, features = ["rt-multi-thread", "net", "macros", "sync"] }
 uuid.workspace = true
+
+[dev-dependencies]
+wat.workspace = true

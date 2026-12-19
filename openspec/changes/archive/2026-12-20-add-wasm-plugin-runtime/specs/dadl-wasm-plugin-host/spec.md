@@ -1,0 +1,38 @@
+## ADDED Requirements
+
+### Requirement: Sandboxed WASM plugin host
+
+The repository SHALL provide `dadl-plugin-wasm` implementing kernel `Plugin` over
+integrity-verified external packages. It MUST compile `.wasm` at load, run
+`dadl_validate`/`dadl_render_component` hooks in fresh fuel/memory-limited instances via
+the JSON memory ABI, map responses to diagnostics/component render, and report invalid
+modules, traps, limits, or malformed JSON with `DADL_INVALID_PLUGIN`/
+`DADL_WASM_PLUGIN_ERROR`. CLI `--plugin-dir` MUST execute these plugins.
+
+#### Scenario: WASM validate and render hooks execute
+
+- **WHEN** an external package exports valid `dadl_validate`/`dadl_render_component` hooks and a model/build dispatches them
+- **THEN** section diagnostics and component HTML/head/assets flow through normal analyzer/build behavior
+
+#### Scenario: WASM traps and limits fail safely
+
+- **WHEN** a hook exceeds fuel/memory limits, traps, returns malformed JSON, or the module is invalid
+- **THEN** load/execution reports `DADL_INVALID_PLUGIN` or `DADL_WASM_PLUGIN_ERROR` at the hook path without panicking or partial output
+
+### Requirement: Permission-gated WASM host imports
+
+The WASM host SHALL provide only declared capability host imports:
+`dadl.env_read` requires `environment` exact key or `*`; `dadl.fs_read` requires
+`filesystem` `read:<relative-path|*>`, safe path inside the manifest directory, and a
+size cap. Undeclared/failed/unsafe reads MUST return `0`; no network or ambient
+filesystem access is exposed.
+
+#### Scenario: Declared environment and filesystem reads allowed
+
+- **WHEN** a plugin declares matching `environment`/`filesystem` read permissions and its hook calls the host imports
+- **THEN** host returns the requested env/file bytes for the plugin to consume
+
+#### Scenario: Undeclared or unsafe reads denied
+
+- **WHEN** a hook requests an undeclared env key, undeclared/unsafe path, or path outside the manifest directory
+- **THEN** the host import returns `0` and no value leaks into guest memory

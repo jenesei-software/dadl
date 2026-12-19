@@ -66,7 +66,7 @@ manifests, resolving to a static `dist/` that matches the current site one-to-on
 | P-04 | Frontend/site plugin host (Node/Vite ESM plugins, components, assets, HTML/CSS/JS primitives) | Static HTML/site plugin foundation done in `add-site-html-plugin` (`dadl-plugin-site`, `dadl build`, plugin section hooks); component/Node/Vite plugin host remains |
 | P-05 | Docs plugin (Markdown collections/layout/routes/link rewriting) | Done in `add-docs-plugin` (`@dadl/plugin-docs`, static docs pages/sidebar/TOC/link routing, merged CLI build report) |
 | P-06 | Particle-wordmark plugin + DADL landing example + parity tests | Done in `add-wordmark-landing` + `add-static-site-hosting` + `add-website-docs-bundle` + `add-website-parity-harness` (`@dadl/plugin-particle-wordmark`, `examples/website/dadl.yaml` with full repository README/docs via `source_root: ../..`, `404.html` runtime 404 hosting, DOM/asset/algorithm tests, `pnpm website:parity` docs/DOM/CSS parity); optional pixel screenshot diff remains follow-up |
-| P-07 | External plugin loading/sandbox (WASM runtime plugins, capability permissions, integrity) | After in-repo plugin boundaries stabilize |
+| P-07 | External plugin loading/sandbox (WASM runtime plugins, capability permissions, integrity) | Done in `add-external-plugin-manifests` + `add-wasm-plugin-runtime` (`--plugin-dir`, JSON manifests, SHA-256 integrity, fuel/memory-limited WASM validate/render hooks, permission-gated env/fs read imports; network import not yet exposed) |
 | P-08 | Standard plugin docs, templates, scaffolding for plugin authors | Developer adoption |
 
 ### Data Engine / PostgreSQL (P1–P2)
@@ -112,7 +112,9 @@ manifests, resolving to a static `dist/` that matches the current site one-to-on
 `add-plugin-kernel` (P-01/P-02), `extract-standard-plugins` (P-03), the static HTML/site
 foundation (P-04), the docs plugin (P-05), the wordmark component plugin, declarative
 website example, full repository docs bundle, static 404 hosting, and the DOM/docs/CSS
-parity harness (P-06/Q-02) are implemented; next are optional pixel screenshot diff and
-Node/Vite plugin loading. The landing model is the acceptance test for the plugin
-architecture: if it cannot describe the current site without kernel special cases, the
-plugin boundaries are wrong.
+parity harness (P-06/Q-02), plus external manifests/integrity and the sandboxed WASM
+plugin host (P-07) are implemented; next are P-08 plugin author scaffolding/templates,
+optional pixel screenshot diff, external JS/TS UI plugin loading, and other backlog
+items. The landing model is the acceptance test for the plugin architecture: if it
+cannot describe the current site without kernel special cases, the plugin boundaries
+are wrong.

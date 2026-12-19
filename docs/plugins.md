@@ -1,9 +1,11 @@
 # Plugin Architecture
 
-Status: kernel + standard plugin package + HTML/site/docs/wordmark plugin foundation
-and declarative landing example implemented (`add-plugin-kernel`,
-`extract-standard-plugins`, `add-site-html-plugin`, `add-docs-plugin`,
-`add-wordmark-landing`); external loading remains a proposed follow-up.
+Status: kernel + standard plugin package + HTML/site/docs/wordmark plugin foundation,
+declarative landing example, external manifests/integrity, and sandboxed WASM plugin
+host implemented (`add-plugin-kernel`, `extract-standard-plugins`,
+`add-site-html-plugin`, `add-docs-plugin`, `add-wordmark-landing`,
+`add-external-plugin-manifests`, `add-wasm-plugin-runtime`); external JS/TS UI plugin
+loading and network host imports remain follow-ups.
 
 DADL should grow into a **plugin-first kernel**: the core knows how to load a
 document, resolve plugins, validate plugin contributions, and host a build/runtime.
@@ -72,6 +74,20 @@ Implemented kernel slice (`crates/dadl-kernel`, `crates/dadl-standard-plugins`,
 - `dadl-plugin-wordmark` provides `@dadl/plugin-particle-wordmark` (`particle_wordmark`
   component markup, head links, and bundled CSS/JS particle behavior); schema/example in
   [`wordmark-plugin.md`](wordmark-plugin.md);
+- `dadl-plugin-wasm` executes integrity-verified external `.wasm` plugins through the
+  kernel `Plugin` hook ABI: guest exports `memory` plus
+  `dadl_validate(input_ptr,input_len)->i64` and
+  `dadl_render_component(input_ptr,input_len)->i64`; input JSON is written at offset
+  1024 (max 8 KiB), response `(ptr<<32)|len` JSON is bounded to 256 KiB. Validation
+  responses are `{diagnostics:[{code,path,message}]}`; component responses are
+  `{handled,html?,head_html?,assets?:[{path,content}]}`. Each hook runs in a fresh
+  `wasmi` store/instance with 1,000,000 fuel and 1 MiB memory limit; invalid modules
+  fail `DADL_INVALID_PLUGIN`, traps/fuel/memory/malformed responses fail
+  `DADL_WASM_PLUGIN_ERROR`. Only permission-gated host imports are exposed:
+  `dadl.env_read(ptr,len)` (manifest `environment` exact key or `*`) and
+  `dadl.fs_read(ptr,len)` (`filesystem` `read:<relative|*>`, safe path inside manifest
+  directory, max 16 KiB); denied/unsafe reads return `0`, and no network/ambient fs
+  imports exist;
 - external plugin packages can be loaded from repeatable global
   `--plugin-dir <dir>` flags (JSON manifest + `.wasm` artifact, next to standard
   plugins). Manifest shape matches the flattened listing (`id`, `version`, `dadl`,
@@ -96,8 +112,9 @@ Implemented kernel slice (`crates/dadl-kernel`, `crates/dadl-standard-plugins`,
   `plugins: ["@dadl/preset-app"]`.
 
 Still proposed: moving the existing analyzer/runtime implementation files into
-capability plugin modules incrementally, external JS/WASM/process plugin loading,
-runtime hooks/sandbox, and additional UI components beyond the particle wordmark.
+capability plugin modules incrementally, external JS/TS UI plugin loading, process
+plugins, network host imports, and additional UI components beyond the particle
+wordmark.
 
 ## Plugin manifest and capabilities
 
@@ -167,9 +184,10 @@ Examples of a useful standard set:
 2. **External JS/TS UI/build plugins**: packages loaded by the Node/Vite build host for
    components, assets, and renderers (the natural home for `html-js-css` and canvas
    components).
-3. **Sandboxed runtime plugins (later)**: WASM components (e.g. wasmtime) for portable
-   third-party runtime/storage/auth extensions with explicit capabilities and
-   deterministic lock hashes.
+3. **Sandboxed runtime plugins**: WASM components via `wasmi` (`dadl-plugin-wasm`) for
+   portable third-party validation/component extensions with explicit capabilities,
+   permissions, limits, and deterministic lock hashes; currently `validate_section` and
+   `render_component` hooks plus environment/filesystem read imports.
 4. **Arbitrary language plugins (optional later)**: process protocol/JSON-RPC for
    tools/deployers that do not need in-process runtime access.
 
