@@ -153,6 +153,8 @@ pub struct WorkflowTransitionModel {
     pub from: String,
     pub to: String,
     #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub guard: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
     pub roles: Option<Vec<String>>,
     #[serde(default, skip_serializing_if = "BTreeMap::is_empty")]
     pub set: BTreeMap<String, DefaultValue>,

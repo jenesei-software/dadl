@@ -1,4 +1,4 @@
-use crate::access::Authorization;
+use crate::access::{Actor, Authorization};
 use crate::computed::data_value_to_expr;
 use crate::error::ApiError;
 use dadl_data::{DataError, DataValue, Record, StoragePort};
@@ -21,8 +21,31 @@ pub(crate) async fn evaluate_record_policy(
     let Some(actor) = &authorization.actor else {
         return Ok(false);
     };
+    let context =
+        build_policy_context(storage, model, entity, record, Some(actor), record.id).await?;
+    match condition.evaluate(&context) {
+        Ok(ExprValue::Boolean(allowed)) => Ok(allowed),
+        Ok(_) => Err(ApiError::forbidden(
+            "record permission condition did not evaluate to boolean",
+        )),
+        Err(error) => Err(ApiError::forbidden(format!(
+            "record permission evaluation failed: {error}"
+        ))),
+    }
+}
+
+/// Build the shared evaluation context for record policy conditions and workflow
+/// guards: stored fields with resolved reference objects, `actor`, and `record_id`.
+pub(crate) async fn build_policy_context(
+    storage: &mut dyn StoragePort,
+    model: &ApplicationModel,
+    entity: &str,
+    record: &Record,
+    actor: Option<&Actor>,
+    record_id: Uuid,
+) -> Result<EvaluationContext, ApiError> {
     let Some(entity_model) = model.entities.get(entity) else {
-        return Ok(false);
+        return Ok(EvaluationContext::new());
     };
     let mut context = EvaluationContext::new();
     for (field_name, field_model) in &entity_model.fields {
@@ -50,19 +73,19 @@ pub(crate) async fn evaluate_record_policy(
         context.insert(field_name.clone(), value);
     }
     let mut actor_object = BTreeMap::new();
-    actor_object.insert("id".to_string(), ExprValue::String(actor.id.to_string()));
-    actor_object.insert("role".to_string(), ExprValue::String(actor.role.clone()));
-    context.insert("actor", ExprValue::Object(actor_object));
-    context.insert("record_id", ExprValue::String(record.id.to_string()));
-    match condition.evaluate(&context) {
-        Ok(ExprValue::Boolean(allowed)) => Ok(allowed),
-        Ok(_) => Err(ApiError::forbidden(
-            "record permission condition did not evaluate to boolean",
-        )),
-        Err(error) => Err(ApiError::forbidden(format!(
-            "record permission evaluation failed: {error}"
-        ))),
+    match actor {
+        Some(actor) => {
+            actor_object.insert("id".to_string(), ExprValue::String(actor.id.to_string()));
+            actor_object.insert("role".to_string(), ExprValue::String(actor.role.clone()));
+        }
+        None => {
+            actor_object.insert("id".to_string(), ExprValue::Null);
+            actor_object.insert("role".to_string(), ExprValue::Null);
+        }
     }
+    context.insert("actor", ExprValue::Object(actor_object));
+    context.insert("record_id", ExprValue::String(record_id.to_string()));
+    Ok(context)
 }
 
 async fn reference_value(

@@ -361,6 +361,11 @@ fn print_inspect_human(report: &InspectReport) {
                 workflow.entity, workflow.field, workflow.initial
             );
             for transition in &workflow.transitions {
+                let guard = transition
+                    .guard
+                    .as_ref()
+                    .map(|guard| format!(" guard=`{guard}`"))
+                    .unwrap_or_default();
                 let roles = transition
                     .roles
                     .as_ref()
@@ -377,8 +382,8 @@ fn print_inspect_human(report: &InspectReport) {
                     format!(" set={{{}}}", assignments.join(", "))
                 };
                 println!(
-                    "      {} -> {}{}{}",
-                    transition.from, transition.to, roles, set
+                    "      {} -> {}{}{}{}",
+                    transition.from, transition.to, guard, roles, set
                 );
             }
         }

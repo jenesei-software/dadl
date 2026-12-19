@@ -8,6 +8,7 @@ mod query;
 mod record;
 mod schema;
 mod schema_planner;
+mod workflow;
 
 pub use capabilities::{ChangeClass, FilterOperator, IsolationLevel, StorageCapabilities};
 pub use error::{ConstraintKind, DataError};
@@ -20,3 +21,4 @@ pub use schema::{
     SchemaChange, SchemaChangeKind, SchemaPlan, SchemaState,
 };
 pub use schema_planner::SchemaPlanner;
+pub use workflow::{NewWorkflowAuditEntry, WorkflowAuditEntry};

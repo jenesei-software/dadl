@@ -64,6 +64,8 @@ pub struct TransitionInspect {
     pub from: String,
     pub to: String,
     #[serde(skip_serializing_if = "Option::is_none")]
+    pub guard: Option<String>,
+    #[serde(skip_serializing_if = "Option::is_none")]
     pub roles: Option<Vec<String>>,
     pub set: BTreeMap<String, String>,
 }
@@ -155,6 +157,7 @@ pub fn inspect_model(model: &ApplicationModel) -> InspectReport {
                 .map(|transition| TransitionInspect {
                     from: transition.from.clone(),
                     to: transition.to.clone(),
+                    guard: transition.guard.clone(),
                     roles: transition.roles.clone(),
                     set: transition
                         .set

@@ -163,7 +163,8 @@ async fn postgres_adapter_conformance() {
             "applications",
             "model_versions",
             "schema_migrations",
-            "schema_objects"
+            "schema_objects",
+            "workflow_audit"
         ]
     );
     let registered_schema: String = raw

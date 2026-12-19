@@ -157,9 +157,19 @@ When the active model declares a `workflows.<entity>` state machine:
 - **Transition roles:** when a transition declares `roles`, the resolved actor role
   from `permissions` (`X-DADL-Actor`) must match a listed role or `*`, otherwise
   `403 FORBIDDEN` (missing actor `401 UNAUTHENTICATED`).
+- **Transition guards:** when a transition declares `guard`, runtime evaluates it
+  after transition lookup and role checks against the proposed record (current stored
+  fields merged with the patch and transition `set` values), resolved reference
+  objects, `actor {id, role}`, and `record_id`. A false, non-boolean, or erroring guard
+  returns `422 WORKFLOW_VIOLATION` and rolls back without mutation. Reference fields
+  use null-shaped objects when null, so guards typically check `assignee.id != null`.
 - **Transition actions:** `set` literal assignments are applied atomically to the
   patch, overriding any supplied values for those target fields; failures roll back
   without mutation.
+- **Audit history:** each successful state-changing transition appends an audit entry
+  in the same transaction as the update; failed/rolled-back attempts and non-transition
+  patches create no entry. Entries store `id`, entity, record id, `from`/`to` states,
+  optional actor id/role, and `occurred_at`.
 - Workflow validation/version checks happen inside the update transaction after
   optimistic-concurrency version verification. Changing workflow content bumps the
   active model revision with no structural schema changes.
@@ -250,6 +260,7 @@ exposes local unauthenticated dev endpoints consumed by DADL Studio
 | `POST` | `/api/entities/{entity}` | Insert record | `201` record |
 | `POST` | `/api/entities/{entity}/query` | Typed filtered/sorted page | `200` page |
 | `GET` | `/api/entities/{entity}/{id}` | Read record | `200` record |
+| `GET` | `/api/entities/{entity}/{id}/history` | Paged workflow transition history (`?limit=&offset=`, oldest-first) | `200` page |
 | `PATCH` | `/api/entities/{entity}/{id}` | Optimistic update | `200` record |
 | `DELETE` | `/api/entities/{entity}/{id}?version=n` | Optimistic delete | `204` |
 
@@ -273,6 +284,11 @@ Responses use:
 - Delete requires the `version` query parameter.
 - List returns `{ "items": [...], "total": n, "limit": l, "offset": o }` with computed
   fields on each item.
+- `GET /api/entities/{entity}/{id}/history?limit=&offset=` returns the same page shape
+  with items `{ "id", "entity", "record_id", "from", "to", "actor_id", "actor_role",
+  "occurred_at" }` ordered oldest-first. Unknown entity/record returns `404 NOT_FOUND`;
+  with permissions enabled, read authorization and record `where` conditions apply
+  (401/403).
 
 ### Typed query body
 
@@ -413,8 +429,9 @@ CLI parity/inspect, and PostgreSQL schema validation tests.
   `Authorization: Bearer` when a token secret is configured, otherwise
   `X-DADL-Actor`. The React web runtime lives in `apps/web-runtime`
   (`docs/web-runtime.md`).
-- Workflows support static transitions, role restrictions, and literal `set` actions;
-  guard expressions, non-literal actions, and audit/history tables are deferred.
+- Workflows support static transitions, role restrictions, literal `set` actions,
+  boolean transition guards, and durable transition audit history; non-literal actions
+  and retained audit UI remain follow-ups.
 - Computed filter/sort/materialization/pushdown is not implemented; the API rejects
   computed fields in queries and writes.
 - HTTP runtime request execution remains serialized by the storage mutex; PostgreSQL

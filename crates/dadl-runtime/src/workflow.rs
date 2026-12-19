@@ -1,8 +1,18 @@
 use crate::access::Actor;
 use crate::error::ApiError;
-use dadl_data::{ConstraintKind, DataError, DataValue, Record, RecordPatch};
+use crate::policy::build_policy_context;
+use dadl_analyzer::policy_type_environment;
+use dadl_data::{ConstraintKind, DataError, DataValue, Record, RecordPatch, StoragePort};
+use dadl_expressions::{ExprValue, ExpressionEngine};
 use dadl_model::{ApplicationModel, DefaultValue};
 use std::collections::BTreeMap;
+
+/// Applied workflow transition details returned for audit recording.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub(crate) struct WorkflowTransitionOutcome {
+    pub(crate) from: String,
+    pub(crate) to: String,
+}
 
 /// Apply workflow initial-state rules to fields before record creation.
 pub(crate) fn apply_create_workflow(
@@ -33,19 +43,20 @@ pub(crate) fn apply_create_workflow(
     }
 }
 
-/// Validate a workflow state change and apply transition actions to a patch.
-pub(crate) fn apply_update_workflow(
+/// Validate a workflow state change, enforce its guard, and apply transition actions.
+pub(crate) async fn apply_update_workflow(
     model: &ApplicationModel,
+    storage: &mut dyn StoragePort,
     entity: &str,
     current: &Record,
     patch: &mut RecordPatch,
     actor: Option<&Actor>,
-) -> Result<(), ApiError> {
+) -> Result<Option<WorkflowTransitionOutcome>, ApiError> {
     let Some(workflow) = model.workflows.get(entity) else {
-        return Ok(());
+        return Ok(None);
     };
     let Some(proposed) = patch.fields.get(&workflow.field) else {
-        return Ok(());
+        return Ok(None);
     };
     let new_state = match proposed {
         DataValue::String(value) => value.clone(),
@@ -87,7 +98,7 @@ pub(crate) fn apply_update_workflow(
         }
     };
     if new_state == current_state {
-        return Ok(());
+        return Ok(None);
     }
     let Some(transition) = workflow
         .transitions
@@ -116,7 +127,47 @@ pub(crate) fn apply_update_workflow(
             .fields
             .insert(field.clone(), default_to_data_value(value));
     }
-    Ok(())
+    if let Some(guard) = &transition.guard {
+        let environment = policy_type_environment(model, entity).ok_or_else(|| {
+            ApiError::workflow_violation(format!(
+                "missing workflow guard type environment for `{entity}`"
+            ))
+        })?;
+        let compiled = ExpressionEngine::compile(guard, &environment).map_err(|error| {
+            ApiError::workflow_violation(format!(
+                "invalid workflow guard for `{entity}` from `{current_state}` to `{new_state}`: {error}"
+            ))
+        })?;
+        let mut proposed_record = current.clone();
+        for (field, value) in &patch.fields {
+            proposed_record.fields.insert(field.clone(), value.clone());
+        }
+        let context =
+            build_policy_context(storage, model, entity, &proposed_record, actor, current.id)
+                .await?;
+        match compiled.evaluate(&context) {
+            Ok(ExprValue::Boolean(true)) => {}
+            Ok(ExprValue::Boolean(false)) => {
+                return Err(ApiError::workflow_violation(format!(
+                    "workflow transition guard failed for `{entity}` from `{current_state}` to `{new_state}`"
+                )));
+            }
+            Ok(_) => {
+                return Err(ApiError::workflow_violation(format!(
+                    "workflow transition guard did not evaluate to boolean for `{entity}` from `{current_state}` to `{new_state}`"
+                )));
+            }
+            Err(error) => {
+                return Err(ApiError::workflow_violation(format!(
+                    "workflow transition guard evaluation failed for `{entity}` from `{current_state}` to `{new_state}`: {error}"
+                )));
+            }
+        }
+    }
+    Ok(Some(WorkflowTransitionOutcome {
+        from: current_state,
+        to: new_state,
+    }))
 }
 
 fn default_to_data_value(value: &DefaultValue) -> DataValue {

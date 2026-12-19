@@ -109,6 +109,26 @@ impl StoragePort for SharedStorage {
     ) -> Result<dadl_data::Page<Record>, DataError> {
         self.inner.lock().await.query(entity, query).await
     }
+
+    async fn append_workflow_audit(
+        &mut self,
+        entry: dadl_data::NewWorkflowAuditEntry,
+    ) -> Result<dadl_data::WorkflowAuditEntry, DataError> {
+        self.inner.lock().await.append_workflow_audit(entry).await
+    }
+
+    async fn workflow_history(
+        &mut self,
+        entity: &str,
+        record_id: RecordId,
+        page: dadl_data::PageRequest,
+    ) -> Result<dadl_data::Page<dadl_data::WorkflowAuditEntry>, DataError> {
+        self.inner
+            .lock()
+            .await
+            .workflow_history(entity, record_id, page)
+            .await
+    }
 }
 
 fn issue_tracker_model() -> dadl_model::ApplicationModel {

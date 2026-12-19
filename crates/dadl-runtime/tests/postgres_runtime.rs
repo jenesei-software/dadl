@@ -208,6 +208,21 @@ async fn postgres_issue_tracker_vertical_slice_and_restarts() {
     assert_eq!(patched["fields"]["resolution"], "done");
     assert_eq!(patched["computed"]["display"], "Fix bug [done]");
 
+    let (status, history) = call_as_actor(
+        &app,
+        admin,
+        Method::GET,
+        &format!("{issue_uri}/history"),
+        None,
+    )
+    .await;
+    assert_eq!(status, StatusCode::OK);
+    assert_eq!(history["total"], 1);
+    assert_eq!(history["items"][0]["from"], "open");
+    assert_eq!(history["items"][0]["to"], "done");
+    assert_eq!(history["items"][0]["actor_id"], admin_id);
+    assert_eq!(history["items"][0]["actor_role"], "admin");
+
     let (status, page) = call_as_actor(
         &app,
         admin,
@@ -255,6 +270,17 @@ async fn postgres_issue_tracker_vertical_slice_and_restarts() {
     assert_eq!(persisted["fields"]["status"], "done");
     assert_eq!(persisted["computed"]["display"], "Fix bug [done]");
     assert_eq!(persisted["computed"]["assignee_label"], "Alice");
+    let (status, persisted_history) = call_as_actor(
+        &app2,
+        admin,
+        Method::GET,
+        &format!("{issue_uri}/history"),
+        None,
+    )
+    .await;
+    assert_eq!(status, StatusCode::OK);
+    assert_eq!(persisted_history["total"], 1);
+    assert_eq!(persisted_history["items"][0]["to"], "done");
 
     // Modified model bumps revision, adds optional field, and updates computed expression.
     let source = std::fs::read_to_string(example_path()).expect("read example model");

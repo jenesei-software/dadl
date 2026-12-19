@@ -15,7 +15,8 @@ use axum::middleware;
 use axum::response::{IntoResponse, Response};
 use axum::routing::{any, get, post};
 use dadl_data::{
-    DataError, Filter, NewRecord, Page, PageRequest, Query, Record, RecordPatch, StoragePort,
+    DataError, Filter, NewRecord, NewWorkflowAuditEntry, Page, PageRequest, Query, Record,
+    RecordPatch, StoragePort, WorkflowAuditEntry,
 };
 use dadl_model::{ApplicationModel, EntityModel, PermissionAction};
 use serde_json::{Value, json};
@@ -34,7 +35,8 @@ pub fn router(runtime: Runtime) -> Router {
         .route(
             "/api/entities/{entity}/{id}",
             get(read_entity).patch(update_entity).delete(delete_entity),
-        );
+        )
+        .route("/api/entities/{entity}/{id}/history", get(history_entity));
     if runtime.inner.security.dev_endpoints {
         router = router
             .route("/api/dev/templates", get(crate::dev::templates))
@@ -258,11 +260,26 @@ async fn update_transaction(
             )));
         }
         let actor = authorization.and_then(|authorized| authorized.actor.as_ref());
-        apply_update_workflow(model, entity, &current, &mut patch, actor)?;
-        storage
+        let transition =
+            apply_update_workflow(model, storage, entity, &current, &mut patch, actor).await?;
+        let record = storage
             .update(entity, id, version, patch)
             .await
-            .map_err(ApiError::from_data_error)
+            .map_err(ApiError::from_data_error)?;
+        if let Some(transition) = transition {
+            storage
+                .append_workflow_audit(NewWorkflowAuditEntry {
+                    entity: entity.to_string(),
+                    record_id: id,
+                    from_state: transition.from,
+                    to_state: transition.to,
+                    actor_id: actor.map(|actor| actor.id),
+                    actor_role: actor.map(|actor| actor.role.clone()),
+                })
+                .await
+                .map_err(ApiError::from_data_error)?;
+        }
+        Ok(record)
     }
     .await;
     match result {
@@ -522,6 +539,65 @@ async fn delete_entity(
     )
     .await?;
     Ok(StatusCode::NO_CONTENT.into_response())
+}
+
+async fn history_entity(
+    State(runtime): State<Runtime>,
+    Path((entity, id)): Path<(String, String)>,
+    headers: HeaderMap,
+    AxumQuery(params): AxumQuery<HashMap<String, String>>,
+) -> Result<Response, ApiError> {
+    let _ = entity_model(&runtime, &entity)?;
+    let id = parse_id(&id)?;
+    let page_request = parse_page_params(&params)?;
+    let mut guard = runtime.inner.storage.lock().await;
+    let authorization = authorize(
+        &runtime,
+        &mut **guard,
+        &headers,
+        &entity,
+        PermissionAction::Read,
+    )
+    .await?;
+    let record = guard
+        .get(&entity, id)
+        .await
+        .map_err(ApiError::from_data_error)?
+        .ok_or_else(|| ApiError::not_found(format!("record `{entity}` `{id}` was not found")))?;
+    if let Some(authorized) = &authorization
+        && authorized.condition.is_some()
+        && !evaluate_record_policy(runtime.model(), authorized, &mut **guard, &entity, &record)
+            .await?
+    {
+        return Err(ApiError::forbidden(format!(
+            "record `{entity}` `{id}` is not accessible by this policy"
+        )));
+    }
+    let page = guard
+        .workflow_history(&entity, id, page_request)
+        .await
+        .map_err(ApiError::from_data_error)?;
+    let items: Vec<Value> = page.items.iter().map(workflow_audit_to_json).collect();
+    Ok(Json(json!({
+        "items": items,
+        "total": page.total,
+        "limit": page.limit,
+        "offset": page.offset,
+    }))
+    .into_response())
+}
+
+fn workflow_audit_to_json(entry: &WorkflowAuditEntry) -> Value {
+    json!({
+        "id": entry.id,
+        "entity": entry.entity,
+        "record_id": entry.record_id.to_string(),
+        "from": entry.from_state,
+        "to": entry.to_state,
+        "actor_id": entry.actor_id.map(|id| id.to_string()),
+        "actor_role": entry.actor_role,
+        "occurred_at": entry.occurred_at,
+    })
 }
 
 async fn list_entity(

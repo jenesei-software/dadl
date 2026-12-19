@@ -409,10 +409,11 @@ Planned/remaining follow-ups:
    (`docs/runtime.md`), covered by PostgreSQL and in-memory tests. Declarative UI
    `views` definitions (`docs/language.md`) are rendered by the React web runtime in
    `apps/web-runtime` (`docs/web-runtime.md`) and can be served same-origin from
-   `dadl-runtime --web-dir`. Record-level filtering SQL pushdown, transition guard
-   expressions, workflow audit, and runtime request concurrency remain follow-ups
-   (bearer auth/CORS/rate limiting added in item 8; PostgreSQL pool/TLS added in item
-   8).
+   `dadl-runtime --web-dir`. Transition guard expressions and durable workflow audit
+   history are implemented in `add-workflow-guards-audit`; record-level filtering SQL
+   pushdown, computed filter/sort pushdown, and runtime request concurrency remain
+   follow-ups (bearer auth/CORS/rate limiting added in item 8; PostgreSQL pool/TLS
+   added in item 8).
 7. **Stage 9 Developer Experience / Studio** — implemented: `dadl-devtools` crate,
    `dadl inspect`/`graph`/`eval`/`init` CLI commands and templates
    (`docs/devtools.md`), local `/api/dev/*` runtime endpoints, and DADL Studio React
@@ -449,6 +450,24 @@ options fail `PostgresOptions::validate` / `connect_with_options` with
 `DataError::AdapterFailure`. Runtime request serialization still uses the existing
 storage mutex and `StoragePort` transaction API; concurrent HTTP sessions remain a
 later change.
+
+### Workflow audit storage
+
+`StoragePort` includes `append_workflow_audit(NewWorkflowAuditEntry)` and
+`workflow_history(entity, record_id, PageRequest)`, returning `WorkflowAuditEntry`
+records with monotonic id, entity, record id, from/to states, optional actor id/role,
+and occurrence timestamp:
+
+- `InMemoryStorage` keeps audit entries in cloned transaction state (`State`), requires
+  an active transaction for appends, rolls entries back with failed transactions, and
+  slices history oldest-first.
+- `PostgresStorage` bootstraps `_dadl.workflow_audit` (bigserial id, app_id FK,
+  entity, record_id, from_state, to_state, nullable actor_id/actor_role, occurred_at
+  timestamptz, and `(app_id, entity, record_id, id)` index). Appends use the pinned
+  transaction client; history requires the record to exist and returns paged
+  oldest-first rows.
+- Runtime appends the audit entry inside the same update transaction as the successful
+  transition and rolls back the update if audit persistence fails.
 
 ## 10. Adapter conformance checklist
 

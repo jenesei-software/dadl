@@ -240,6 +240,7 @@ workflows:
     transitions:
       - from: open
         to: in_progress
+        guard: 'assignee.id != null'
         roles:
           - admin
           - member
@@ -261,13 +262,19 @@ Rules:
   the default MUST equal `initial`.
 - Each transition requires `from` and `to` declared enum values with `from != to`;
   duplicate `(from, to)` pairs are rejected.
+- `guard` is optional; when present it MUST be a non-empty expression string that
+  compiles to boolean in the policy expression environment (stored entity fields,
+  reference objects with `id` and target stored fields, `actor {id, role}`, and
+  `record_id`). Null references evaluate as null-shaped objects, so check
+  `assignee.id != null`. Invalid expressions/non-boolean results report
+  `DADL_INVALID_WORKFLOW` at the transition `guard` path.
 - `roles` is optional; when present it MUST be a non-empty unique role-name list and
   the model MUST declare `permissions` for actor resolution (`*` allowed).
 - `set` is optional; it maps declared non-computed non-reference fields (other than the
   workflow field) to literal values matching the target field type and enum values.
 - Workflow violations produce path-scoped `DADL_INVALID_WORKFLOW` diagnostics.
-- Normalized canonical JSON preserves transition order, optional roles, and typed set
-  values; workflows are omitted when not declared.
+- Normalized canonical JSON preserves transition order, optional guard/roles, and
+  typed set values; workflows are omitted when not declared.
 
 ## Views
 
@@ -394,7 +401,7 @@ The CLI normalizes a valid document into a typed model:
 - optional `permissions` is serialized with `user_entity`, `role_field`,
   `role_name_field`, and normalized `policies` action role lists;
 - optional `workflows` is serialized by entity with `field`, `initial`, ordered
-  `transitions`, optional `roles`, and typed `set` assignments;
+  `transitions`, optional `guard`/`roles`, and typed `set` assignments;
 - optional `views` is serialized with `default`, navigation items, and pages
   (`table`/`form`/`card`) including normalized operators and typed conditions.
 

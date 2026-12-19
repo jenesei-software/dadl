@@ -4,8 +4,8 @@ use axum::body::Body;
 use axum::http::{Method, Request, StatusCode};
 use dadl_data::{
     ApplyOptions, ConstraintKind, DataError, DataValue, InMemoryStorage, MigrationRecord,
-    NewRecord, Record, RecordId, RecordPatch, SchemaPlan, SchemaPlanner, SchemaState,
-    StorageCapabilities, StoragePort,
+    NewRecord, NewWorkflowAuditEntry, PageRequest, Record, RecordId, RecordPatch, SchemaPlan,
+    SchemaPlanner, SchemaState, StorageCapabilities, StoragePort,
 };
 use dadl_parser::DocumentFormat;
 use dadl_runtime::{Runtime, RuntimeError, RuntimeOptions, load_model, load_model_str};
@@ -953,6 +953,349 @@ workflows:
 }
 
 #[tokio::test]
+async fn workflow_guards_and_audit_history() {
+    let source = r#"
+version: 1
+application:
+  id: workflow-audit
+  name: Workflow Audit
+entities:
+  role:
+    fields:
+      name:
+        type: string
+        required: true
+  user:
+    fields:
+      name:
+        type: string
+        required: true
+      email:
+        type: email
+        required: true
+      role:
+        type: reference
+        target: role
+  ticket:
+    fields:
+      title:
+        type: string
+        required: true
+      status:
+        type: enum
+        values: [open, in_progress, done]
+      assignee:
+        type: reference
+        target: user
+      resolution:
+        type: string
+permissions:
+  user_entity: user
+  role_field: role
+  role_name_field: name
+  policies:
+    ticket:
+      read:
+        roles: [admin, member]
+        where: 'actor.role == "admin" || assignee.id == actor.id'
+      create:
+        roles: [admin, member]
+      update:
+        roles: [admin, member]
+        where: 'actor.role == "admin" || assignee.id == actor.id'
+workflows:
+  ticket:
+    field: status
+    initial: open
+    transitions:
+      - from: open
+        to: in_progress
+        guard: "assignee.id != null"
+        roles: [admin, member]
+      - from: in_progress
+        to: done
+        guard: 'actor.role == "admin"'
+        roles: [admin, member]
+        set:
+          resolution: done
+"#;
+    let model = load_model_str(source, DocumentFormat::Yaml).expect("valid guarded model");
+    let storage = SharedStorage::new();
+    let (admin_id, member_id) = {
+        let mut inner = storage.inner.lock().await;
+        inner
+            .apply_schema_plan(SchemaPlanner::plan(None, &model), ApplyOptions::default())
+            .await
+            .unwrap();
+        inner.begin_transaction().await.unwrap();
+        let admin_role = inner
+            .insert(
+                "role",
+                NewRecord::new(BTreeMap::from([(
+                    "name".to_string(),
+                    DataValue::String("admin".to_string()),
+                )])),
+            )
+            .await
+            .unwrap();
+        let member_role = inner
+            .insert(
+                "role",
+                NewRecord::new(BTreeMap::from([(
+                    "name".to_string(),
+                    DataValue::String("member".to_string()),
+                )])),
+            )
+            .await
+            .unwrap();
+        let admin = inner
+            .insert(
+                "user",
+                NewRecord::new(BTreeMap::from([
+                    ("name".to_string(), DataValue::String("Alice".to_string())),
+                    (
+                        "email".to_string(),
+                        DataValue::String("alice@example.com".to_string()),
+                    ),
+                    ("role".to_string(), DataValue::Uuid(admin_role.id)),
+                ])),
+            )
+            .await
+            .unwrap();
+        let member = inner
+            .insert(
+                "user",
+                NewRecord::new(BTreeMap::from([
+                    ("name".to_string(), DataValue::String("Bob".to_string())),
+                    (
+                        "email".to_string(),
+                        DataValue::String("bob@example.com".to_string()),
+                    ),
+                    ("role".to_string(), DataValue::Uuid(member_role.id)),
+                ])),
+            )
+            .await
+            .unwrap();
+        inner.commit_transaction().await.unwrap();
+        (admin.id.to_string(), member.id.to_string())
+    };
+    let runtime = Runtime::new(Box::new(storage), model, RuntimeOptions::default())
+        .await
+        .expect("start guarded runtime");
+    let app = runtime.router();
+    let admin = admin_id.as_str();
+    let member = member_id.as_str();
+
+    let (status, created) = call_as_actor(
+        &app,
+        admin,
+        Method::POST,
+        "/api/entities/ticket",
+        Some(json!({"fields": {"title": "Guarded"}})),
+    )
+    .await;
+    assert_eq!(status, StatusCode::CREATED);
+    let ticket_id = created["id"].as_str().unwrap().to_string();
+    let ticket_uri = format!("/api/entities/ticket/{ticket_id}");
+    let history_uri = format!("/api/entities/ticket/{ticket_id}/history");
+
+    let (status, denied_history) =
+        call_as_actor(&app, member, Method::GET, &history_uri, None).await;
+    assert_eq!(status, StatusCode::FORBIDDEN);
+    assert_eq!(denied_history["error"]["code"], "FORBIDDEN");
+    let (status, unauthorized) = call_as(&app, None, Method::GET, &history_uri, None).await;
+    assert_eq!(status, StatusCode::UNAUTHORIZED);
+    assert_eq!(unauthorized["error"]["code"], "UNAUTHENTICATED");
+
+    let (status, guard_failure) = call_as_actor(
+        &app,
+        admin,
+        Method::PATCH,
+        &ticket_uri,
+        Some(json!({"version": 1, "fields": {"status": "in_progress"}})),
+    )
+    .await;
+    assert_eq!(status, StatusCode::UNPROCESSABLE_ENTITY);
+    assert_eq!(guard_failure["error"]["code"], "WORKFLOW_VIOLATION");
+    let (_, unchanged) = call_as_actor(&app, admin, Method::GET, &ticket_uri, None).await;
+    assert_eq!(unchanged["version"], 1);
+    assert_eq!(unchanged["fields"]["status"], "open");
+    let (status, empty_history) = call_as_actor(&app, admin, Method::GET, &history_uri, None).await;
+    assert_eq!(status, StatusCode::OK);
+    assert_eq!(empty_history["total"], 0);
+
+    let (status, in_progress) = call_as_actor(
+        &app,
+        admin,
+        Method::PATCH,
+        &ticket_uri,
+        Some(json!({
+            "version": 1,
+            "fields": {"status": "in_progress", "assignee": member_id},
+        })),
+    )
+    .await;
+    assert_eq!(status, StatusCode::OK);
+    assert_eq!(in_progress["version"], 2);
+    assert_eq!(in_progress["fields"]["assignee"], member_id);
+
+    let (status, member_guard_failure) = call_as_actor(
+        &app,
+        member,
+        Method::PATCH,
+        &ticket_uri,
+        Some(json!({"version": 2, "fields": {"status": "done"}})),
+    )
+    .await;
+    assert_eq!(status, StatusCode::UNPROCESSABLE_ENTITY);
+    assert_eq!(member_guard_failure["error"]["code"], "WORKFLOW_VIOLATION");
+    let (_, still_in_progress) = call_as_actor(&app, admin, Method::GET, &ticket_uri, None).await;
+    assert_eq!(still_in_progress["version"], 2);
+    assert_eq!(still_in_progress["fields"]["status"], "in_progress");
+    assert_eq!(still_in_progress["fields"]["resolution"], Value::Null);
+
+    let (status, done) = call_as_actor(
+        &app,
+        admin,
+        Method::PATCH,
+        &ticket_uri,
+        Some(json!({"version": 2, "fields": {"status": "done"}})),
+    )
+    .await;
+    assert_eq!(status, StatusCode::OK);
+    assert_eq!(done["version"], 3);
+    assert_eq!(done["fields"]["resolution"], "done");
+
+    let (status, history) = call_as_actor(&app, admin, Method::GET, &history_uri, None).await;
+    assert_eq!(status, StatusCode::OK);
+    assert_eq!(history["total"], 2);
+    assert_eq!(history["items"][0]["from"], "open");
+    assert_eq!(history["items"][0]["to"], "in_progress");
+    assert_eq!(history["items"][0]["entity"], "ticket");
+    assert_eq!(history["items"][0]["record_id"], ticket_id);
+    assert_eq!(history["items"][0]["actor_id"], admin_id);
+    assert_eq!(history["items"][0]["actor_role"], "admin");
+    assert!(history["items"][0]["occurred_at"].as_str().is_some());
+    assert_eq!(history["items"][1]["from"], "in_progress");
+    assert_eq!(history["items"][1]["to"], "done");
+
+    let (status, paged) = call_as_actor(
+        &app,
+        admin,
+        Method::GET,
+        &format!("{history_uri}?limit=1&offset=1"),
+        None,
+    )
+    .await;
+    assert_eq!(status, StatusCode::OK);
+    assert_eq!(paged["total"], 2);
+    assert_eq!(paged["limit"], 1);
+    assert_eq!(paged["offset"], 1);
+    assert_eq!(paged["items"].as_array().unwrap().len(), 1);
+    assert_eq!(paged["items"][0]["to"], "done");
+
+    let missing_id = "00000000-0000-0000-0000-000000000000";
+    let (status, missing_record) = call_as_actor(
+        &app,
+        admin,
+        Method::GET,
+        &format!("/api/entities/ticket/{missing_id}/history"),
+        None,
+    )
+    .await;
+    assert_eq!(status, StatusCode::NOT_FOUND);
+    assert_eq!(missing_record["error"]["code"], "NOT_FOUND");
+    let (status, missing_entity) = call_as_actor(
+        &app,
+        admin,
+        Method::GET,
+        &format!("/api/entities/ghost/{missing_id}/history"),
+        None,
+    )
+    .await;
+    assert_eq!(status, StatusCode::NOT_FOUND);
+    assert_eq!(missing_entity["error"]["code"], "NOT_FOUND");
+}
+
+#[tokio::test]
+async fn failed_transaction_discards_workflow_audit() {
+    let source = r#"
+version: 1
+application:
+  id: audit-rollback
+  name: Audit Rollback
+entities:
+  ticket:
+    fields:
+      status:
+        type: enum
+        values: [open, done]
+workflows:
+  ticket:
+    field: status
+    initial: open
+    transitions:
+      - from: open
+        to: done
+"#;
+    let model = load_model_str(source, DocumentFormat::Yaml).expect("valid model");
+    let mut storage = SharedStorage::new();
+    storage
+        .apply_schema_plan(SchemaPlanner::plan(None, &model), ApplyOptions::default())
+        .await
+        .unwrap();
+
+    let outside = storage
+        .append_workflow_audit(NewWorkflowAuditEntry {
+            entity: "ticket".to_string(),
+            record_id: uuid::Uuid::new_v4(),
+            from_state: "open".to_string(),
+            to_state: "done".to_string(),
+            actor_id: None,
+            actor_role: None,
+        })
+        .await
+        .expect_err("audit append outside transaction must fail");
+    assert!(matches!(outside, DataError::AdapterFailure { .. }));
+
+    storage.begin_transaction().await.unwrap();
+    let rolled_back = storage
+        .insert("ticket", NewRecord::new(BTreeMap::new()))
+        .await
+        .unwrap();
+    storage
+        .append_workflow_audit(NewWorkflowAuditEntry {
+            entity: "ticket".to_string(),
+            record_id: rolled_back.id,
+            from_state: "open".to_string(),
+            to_state: "done".to_string(),
+            actor_id: None,
+            actor_role: None,
+        })
+        .await
+        .unwrap();
+    storage.rollback_transaction().await.unwrap();
+
+    storage.begin_transaction().await.unwrap();
+    let committed = storage
+        .insert("ticket", NewRecord::new(BTreeMap::new()))
+        .await
+        .unwrap();
+    storage.commit_transaction().await.unwrap();
+
+    let page = storage
+        .workflow_history("ticket", committed.id, PageRequest::new(50, 0))
+        .await
+        .unwrap();
+    assert_eq!(page.total, 0);
+    let missing = storage
+        .workflow_history("ticket", rolled_back.id, PageRequest::new(50, 0))
+        .await
+        .expect_err("rolled-back record history must be missing");
+    assert!(matches!(missing, DataError::NotFound { .. }));
+}
+
+#[tokio::test]
 async fn json_type_mapping_round_trips_and_reports_errors() {
     let source = r#"
 version: 1
@@ -1329,6 +1672,26 @@ impl StoragePort for SharedStorage {
         query: &dadl_data::Query,
     ) -> Result<dadl_data::Page<Record>, DataError> {
         self.inner.lock().await.query(entity, query).await
+    }
+
+    async fn append_workflow_audit(
+        &mut self,
+        entry: dadl_data::NewWorkflowAuditEntry,
+    ) -> Result<dadl_data::WorkflowAuditEntry, DataError> {
+        self.inner.lock().await.append_workflow_audit(entry).await
+    }
+
+    async fn workflow_history(
+        &mut self,
+        entity: &str,
+        record_id: RecordId,
+        page: dadl_data::PageRequest,
+    ) -> Result<dadl_data::Page<dadl_data::WorkflowAuditEntry>, DataError> {
+        self.inner
+            .lock()
+            .await
+            .workflow_history(entity, record_id, page)
+            .await
     }
 }
 

@@ -1402,7 +1402,10 @@ impl Analyzer {
                                 continue;
                             };
                             for (key, _) in transition_entries {
-                                if !matches!(key.as_str(), "from" | "to" | "roles" | "set") {
+                                if !matches!(
+                                    key.as_str(),
+                                    "from" | "to" | "guard" | "roles" | "set"
+                                ) {
                                     self.error(
                                         "DADL_INVALID_WORKFLOW",
                                         child_path(&transition_path, key),
@@ -1451,6 +1454,55 @@ impl Analyzer {
                                     );
                                 }
                             }
+
+                            let guard_path = child_path(&transition_path, "guard");
+                            let guard = match item.get("guard") {
+                                None => None,
+                                Some(RawValue::String { value, .. })
+                                    if !value.trim().is_empty() =>
+                                {
+                                    if let Some(environment) =
+                                        policy_environment_from_entities(entities, entity_name)
+                                    {
+                                        match ExpressionEngine::compile(value, &environment) {
+                                            Ok(compiled) => {
+                                                if *compiled.result_type() != ValueType::Boolean {
+                                                    self.error(
+                                                        "DADL_INVALID_WORKFLOW",
+                                                        &guard_path,
+                                                        format!(
+                                                            "workflow guard must evaluate to boolean, got {}",
+                                                            value_type_name(compiled.result_type())
+                                                        ),
+                                                    );
+                                                }
+                                            }
+                                            Err(error) => self.error(
+                                                "DADL_INVALID_WORKFLOW",
+                                                &guard_path,
+                                                format!("invalid workflow guard: {error}"),
+                                            ),
+                                        }
+                                    }
+                                    Some(value.clone())
+                                }
+                                Some(RawValue::String { .. }) => {
+                                    self.error(
+                                        "DADL_INVALID_WORKFLOW",
+                                        &guard_path,
+                                        "`guard` must be a non-empty expression string",
+                                    );
+                                    None
+                                }
+                                Some(_) => {
+                                    self.error(
+                                        "DADL_INVALID_WORKFLOW",
+                                        &guard_path,
+                                        "`guard` must be an expression string",
+                                    );
+                                    None
+                                }
+                            };
 
                             let roles_path = child_path(&transition_path, "roles");
                             let mut roles = None;
@@ -1583,6 +1635,7 @@ impl Analyzer {
                             transitions.push(WorkflowTransitionModel {
                                 from: from.unwrap_or_default(),
                                 to: to.unwrap_or_default(),
+                                guard,
                                 roles,
                                 set,
                             });
@@ -4322,6 +4375,7 @@ workflows:
     transitions:
       - from: open
         to: in_progress
+        guard: 'title != ""'
         roles: [admin, member]
       - from: in_progress
         to: done
@@ -4341,6 +4395,10 @@ workflows:
         assert_eq!(workflow.transitions.len(), 3);
         assert_eq!(workflow.transitions[0].from, "open");
         assert_eq!(workflow.transitions[0].to, "in_progress");
+        assert_eq!(
+            workflow.transitions[0].guard.as_deref(),
+            Some("title != \"\"")
+        );
         assert_eq!(
             workflow.transitions[0].roles,
             Some(vec!["admin".to_string(), "member".to_string()])
@@ -4441,6 +4499,49 @@ workflows:
             "DADL_INVALID_WORKFLOW",
             "workflows.other.field"
         ));
+    }
+
+    #[test]
+    fn rejects_invalid_workflow_guards() {
+        let source = r#"
+version: 1
+application:
+  id: workflow-guards
+  name: Workflow Guards
+entities:
+  issue:
+    fields:
+      title:
+        type: string
+      status:
+        type: enum
+        values: [open, in_progress, done, archived]
+workflows:
+  issue:
+    field: status
+    initial: open
+    transitions:
+      - from: open
+        to: in_progress
+        guard: ""
+      - from: in_progress
+        to: done
+        guard: 123
+      - from: open
+        to: done
+        guard: "missing == 1"
+      - from: in_progress
+        to: archived
+        guard: "title"
+"#;
+        let diagnostics = diagnostics(source);
+        for index in 0..4 {
+            let path = format!("workflows.issue.transitions.{index}.guard");
+            assert!(
+                has(&diagnostics, "DADL_INVALID_WORKFLOW", &path),
+                "missing diagnostic at {path}: {diagnostics:?}"
+            );
+        }
     }
 
     #[test]

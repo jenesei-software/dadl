@@ -8,8 +8,9 @@ use crate::sql::{build_query, decode_value, encode_parameter, select_columns};
 use dadl_data::{
     ApplyOptions, BackfillTransformation, ChangeClass, ComparisonOperator, ConstraintKind,
     DataError, DataValue, FieldChange, Filter, FilterOperator, IsolationLevel, MigrationRecord,
-    MigrationStatus, NewRecord, Page, PageRequest, Query, Record, RecordId, RecordPatch,
-    SchemaChange, SchemaChangeKind, SchemaPlan, SchemaState, StorageCapabilities, StoragePort,
+    MigrationStatus, NewRecord, NewWorkflowAuditEntry, Page, PageRequest, Query, Record, RecordId,
+    RecordPatch, SchemaChange, SchemaChangeKind, SchemaPlan, SchemaState, StorageCapabilities,
+    StoragePort, WorkflowAuditEntry,
 };
 use dadl_model::{ApplicationModel, DefaultValue, EntityModel, FieldModel, FieldType};
 use serde_json::Value;
@@ -64,6 +65,19 @@ CREATE TABLE IF NOT EXISTS _dadl.schema_migrations (
     applied_at timestamptz NOT NULL DEFAULT now(),
     details text
 );
+CREATE TABLE IF NOT EXISTS _dadl.workflow_audit (
+    id bigserial PRIMARY KEY,
+    app_id text NOT NULL REFERENCES _dadl.applications(app_id) ON DELETE CASCADE,
+    entity text NOT NULL,
+    record_id uuid NOT NULL,
+    from_state text NOT NULL,
+    to_state text NOT NULL,
+    actor_id uuid,
+    actor_role text,
+    occurred_at timestamptz NOT NULL DEFAULT now()
+);
+CREATE INDEX IF NOT EXISTS workflow_audit_record_idx
+    ON _dadl.workflow_audit (app_id, entity, record_id, id);
 "#;
 
 /// PostgreSQL implementation of the logical DADL storage port.
@@ -1322,9 +1336,174 @@ impl StoragePort for PostgresStorage {
         let client: &tokio_postgres::Client = &client;
         self.query_with_client(client, entity, query).await
     }
+
+    async fn append_workflow_audit(
+        &mut self,
+        entry: NewWorkflowAuditEntry,
+    ) -> Result<WorkflowAuditEntry, DataError> {
+        self.require_transaction()?;
+        let _ = self.active_entity_model(&entry.entity, Some(entry.record_id))?;
+        let client = self.transaction_client()?;
+        let record_id = entry.record_id.to_string();
+        let actor_id = entry.actor_id.map(|id| id.to_string());
+        let row = client
+            .query_one(
+                "INSERT INTO _dadl.workflow_audit \
+                 (app_id, entity, record_id, from_state, to_state, actor_id, actor_role) \
+                 VALUES ($1, $2, $3::text::uuid, $4, $5, $6::text::uuid, $7) \
+                 RETURNING id::text, occurred_at::text",
+                &[
+                    &self.app_id,
+                    &entry.entity,
+                    &record_id,
+                    &entry.from_state,
+                    &entry.to_state,
+                    &actor_id,
+                    &entry.actor_role,
+                ],
+            )
+            .await
+            .map_err(map_pg_error)?;
+        let id_text: String = row.try_get(0).map_err(map_pg_error)?;
+        let id = id_text
+            .parse::<i64>()
+            .map_err(|error| DataError::AdapterFailure {
+                message: format!("invalid workflow audit id `{id_text}`: {error}"),
+            })?;
+        let occurred_at: String = row.try_get(1).map_err(map_pg_error)?;
+        Ok(WorkflowAuditEntry {
+            id,
+            entity: entry.entity,
+            record_id: entry.record_id,
+            from_state: entry.from_state,
+            to_state: entry.to_state,
+            actor_id: entry.actor_id,
+            actor_role: entry.actor_role,
+            occurred_at,
+        })
+    }
+
+    async fn workflow_history(
+        &mut self,
+        entity: &str,
+        record_id: RecordId,
+        page: PageRequest,
+    ) -> Result<Page<WorkflowAuditEntry>, DataError> {
+        let _ = self.active_entity_model(entity, Some(record_id))?;
+        if let Some(client) = self.transaction.as_ref() {
+            let client: &tokio_postgres::Client = client;
+            return self
+                .workflow_history_with_client(client, entity, record_id, page)
+                .await;
+        }
+        let client = self.checkout().await?;
+        let client: &tokio_postgres::Client = &client;
+        self.workflow_history_with_client(client, entity, record_id, page)
+            .await
+    }
 }
 
 impl PostgresStorage {
+    async fn workflow_history_with_client(
+        &self,
+        client: &tokio_postgres::Client,
+        entity: &str,
+        record_id: Uuid,
+        page: PageRequest,
+    ) -> Result<Page<WorkflowAuditEntry>, DataError> {
+        let id_text = record_id.to_string();
+        let record_sql = format!(
+            "SELECT 1 FROM {}.{} WHERE {} = $1::text::uuid",
+            quote_ident(&self.schema_name),
+            quote_ident(entity),
+            quote_ident("_id")
+        );
+        let record_row = client
+            .query_opt(&record_sql, &[&id_text])
+            .await
+            .map_err(map_pg_error)?;
+        if record_row.is_none() {
+            return Err(DataError::NotFound {
+                entity: entity.to_string(),
+                id: Some(record_id),
+            });
+        }
+        let count_row = client
+            .query_one(
+                "SELECT COUNT(*)::text FROM _dadl.workflow_audit \
+                 WHERE app_id = $1 AND entity = $2 AND record_id = $3::text::uuid",
+                &[&self.app_id, &entity, &id_text],
+            )
+            .await
+            .map_err(map_pg_error)?;
+        let total_text: String = count_row.try_get(0).map_err(map_pg_error)?;
+        let total = total_text
+            .parse::<usize>()
+            .map_err(|error| DataError::AdapterFailure {
+                message: format!("invalid workflow audit count `{total_text}`: {error}"),
+            })?;
+        let page_sql = format!(
+            "SELECT id::text, entity, record_id::text, from_state, to_state, \
+                    actor_id::text, actor_role, occurred_at::text \
+             FROM _dadl.workflow_audit \
+             WHERE app_id = $1 AND entity = $2 AND record_id = $3::text::uuid \
+             ORDER BY id ASC LIMIT {} OFFSET {}",
+            page.limit, page.offset
+        );
+        let rows = client
+            .query(&page_sql, &[&self.app_id, &entity, &id_text])
+            .await
+            .map_err(map_pg_error)?;
+        let mut items = Vec::with_capacity(rows.len());
+        for row in rows {
+            let id_text: String = row.try_get(0).map_err(map_pg_error)?;
+            let id = id_text
+                .parse::<i64>()
+                .map_err(|error| DataError::AdapterFailure {
+                    message: format!("invalid workflow audit id `{id_text}`: {error}"),
+                })?;
+            let item_entity: String = row.try_get(1).map_err(map_pg_error)?;
+            let record_id_text: String = row.try_get(2).map_err(map_pg_error)?;
+            let item_record_id =
+                record_id_text
+                    .parse::<Uuid>()
+                    .map_err(|error| DataError::AdapterFailure {
+                        message: format!(
+                            "invalid workflow audit record id `{record_id_text}`: {error}"
+                        ),
+                    })?;
+            let from_state: String = row.try_get(3).map_err(map_pg_error)?;
+            let to_state: String = row.try_get(4).map_err(map_pg_error)?;
+            let actor_id_text: Option<String> = row.try_get(5).map_err(map_pg_error)?;
+            let actor_id = actor_id_text
+                .map(|text| {
+                    text.parse::<Uuid>()
+                        .map_err(|error| DataError::AdapterFailure {
+                            message: format!("invalid workflow audit actor id `{text}`: {error}"),
+                        })
+                })
+                .transpose()?;
+            let actor_role: Option<String> = row.try_get(6).map_err(map_pg_error)?;
+            let occurred_at: String = row.try_get(7).map_err(map_pg_error)?;
+            items.push(WorkflowAuditEntry {
+                id,
+                entity: item_entity,
+                record_id: item_record_id,
+                from_state,
+                to_state,
+                actor_id,
+                actor_role,
+                occurred_at,
+            });
+        }
+        Ok(Page {
+            items,
+            total,
+            limit: page.limit,
+            offset: page.offset,
+        })
+    }
+
     async fn query_with_client(
         &self,
         client: &tokio_postgres::Client,

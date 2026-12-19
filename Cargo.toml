@@ -20,6 +20,7 @@ edition = "2024"
 [workspace.dependencies]
 async-trait = "0.1"
 axum = "0.8"
+chrono = { version = "0.4", default-features = false, features = ["clock", "std"] }
 clap = { version = "4", features = ["derive", "env"] }
 dadl-analyzer = { path = "crates/dadl-analyzer" }
 dadl-data = { path = "crates/dadl-data" }

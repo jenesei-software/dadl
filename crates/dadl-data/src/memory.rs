@@ -9,6 +9,7 @@ use crate::schema::{
     ApplyOptions, BackfillTransformation, FieldChange, MigrationRecord, MigrationStatus,
     SchemaChange, SchemaChangeKind, SchemaPlan, SchemaState,
 };
+use crate::workflow::{NewWorkflowAuditEntry, WorkflowAuditEntry};
 use async_trait::async_trait;
 use dadl_model::{ApplicationModel, DefaultValue, EntityModel, FieldModel, FieldType};
 use std::cmp::Ordering;
@@ -20,6 +21,7 @@ struct State {
     model: Option<ApplicationModel>,
     tables: BTreeMap<String, BTreeMap<Uuid, Record>>,
     migrations: Vec<MigrationRecord>,
+    workflow_audit: Vec<WorkflowAuditEntry>,
 }
 
 /// In-memory conformance adapter implementing the logical storage port.
@@ -341,6 +343,88 @@ impl StoragePort for InMemoryStorage {
             total,
             limit: query.page.limit,
             offset: query.page.offset,
+        })
+    }
+
+    async fn append_workflow_audit(
+        &mut self,
+        entry: NewWorkflowAuditEntry,
+    ) -> Result<WorkflowAuditEntry, DataError> {
+        let state = self.mutation_state()?;
+        let model = active_model(state)?;
+        if !model.entities.contains_key(&entry.entity) {
+            return Err(DataError::NotFound {
+                entity: entry.entity,
+                id: None,
+            });
+        }
+        if !state
+            .tables
+            .get(&entry.entity)
+            .is_some_and(|table| table.contains_key(&entry.record_id))
+        {
+            return Err(DataError::NotFound {
+                entity: entry.entity,
+                id: Some(entry.record_id),
+            });
+        }
+        let id = state
+            .workflow_audit
+            .last()
+            .map(|entry| entry.id + 1)
+            .unwrap_or(1);
+        let audit = WorkflowAuditEntry {
+            id,
+            entity: entry.entity,
+            record_id: entry.record_id,
+            from_state: entry.from_state,
+            to_state: entry.to_state,
+            actor_id: entry.actor_id,
+            actor_role: entry.actor_role,
+            occurred_at: chrono::Utc::now().to_rfc3339_opts(chrono::SecondsFormat::Millis, true),
+        };
+        state.workflow_audit.push(audit.clone());
+        Ok(audit)
+    }
+
+    async fn workflow_history(
+        &mut self,
+        entity: &str,
+        record_id: RecordId,
+        page: crate::query::PageRequest,
+    ) -> Result<Page<WorkflowAuditEntry>, DataError> {
+        let state = self.read_state();
+        let model = active_model(state)?;
+        if !model.entities.contains_key(entity) {
+            return Err(DataError::NotFound {
+                entity: entity.to_string(),
+                id: None,
+            });
+        }
+        if !state
+            .tables
+            .get(entity)
+            .is_some_and(|table| table.contains_key(&record_id))
+        {
+            return Err(DataError::NotFound {
+                entity: entity.to_string(),
+                id: Some(record_id),
+            });
+        }
+        let entries: Vec<WorkflowAuditEntry> = state
+            .workflow_audit
+            .iter()
+            .filter(|entry| entry.entity == entity && entry.record_id == record_id)
+            .cloned()
+            .collect();
+        let total = entries.len();
+        let start = (page.offset as usize).min(total);
+        let end = start.saturating_add(page.limit as usize).min(total);
+        Ok(Page {
+            items: entries[start..end].to_vec(),
+            total,
+            limit: page.limit,
+            offset: page.offset,
         })
     }
 }

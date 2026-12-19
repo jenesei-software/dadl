@@ -1,5 +1,6 @@
 use dadl_data::{
-    ApplyOptions, DataError, DataValue, NewRecord, PageRequest, Query, SchemaPlanner, StoragePort,
+    ApplyOptions, DataError, DataValue, NewRecord, NewWorkflowAuditEntry, PageRequest, Query,
+    SchemaPlanner, StoragePort,
 };
 use dadl_data_postgres::{PostgresOptions, PostgresStorage, PostgresTlsMode};
 use dadl_model::{ApplicationMeta, ApplicationModel, EntityModel, FieldModel, FieldType};
@@ -152,6 +153,104 @@ async fn pooled_transaction_pins_and_releases_connection() {
         .rollback_transaction()
         .await
         .expect("rollback outer tx");
+}
+
+#[tokio::test]
+async fn workflow_audit_is_transactional_and_paged_in_postgres() {
+    let Some(url) = test_database_url() else {
+        return;
+    };
+    let app_id = format!("pool-audit-{}", Uuid::new_v4().simple());
+    let mut storage = PostgresStorage::connect(&url, &app_id)
+        .await
+        .expect("connect postgres storage");
+    setup_note_schema(&mut storage, &app_id).await;
+
+    storage.begin_transaction().await.unwrap();
+    let rolled_back = storage
+        .insert(
+            "note",
+            NewRecord::new(BTreeMap::from([(
+                "title".to_string(),
+                DataValue::String("rolled back".to_string()),
+            )])),
+        )
+        .await
+        .unwrap();
+    storage
+        .append_workflow_audit(NewWorkflowAuditEntry {
+            entity: "note".to_string(),
+            record_id: rolled_back.id,
+            from_state: "open".to_string(),
+            to_state: "done".to_string(),
+            actor_id: None,
+            actor_role: None,
+        })
+        .await
+        .unwrap();
+    storage.rollback_transaction().await.unwrap();
+
+    storage.begin_transaction().await.unwrap();
+    let actor_id = Uuid::new_v4();
+    let committed = storage
+        .insert(
+            "note",
+            NewRecord::new(BTreeMap::from([(
+                "title".to_string(),
+                DataValue::String("committed".to_string()),
+            )])),
+        )
+        .await
+        .unwrap();
+    let first = storage
+        .append_workflow_audit(NewWorkflowAuditEntry {
+            entity: "note".to_string(),
+            record_id: committed.id,
+            from_state: "open".to_string(),
+            to_state: "in_progress".to_string(),
+            actor_id: Some(actor_id),
+            actor_role: Some("admin".to_string()),
+        })
+        .await
+        .unwrap();
+    let second = storage
+        .append_workflow_audit(NewWorkflowAuditEntry {
+            entity: "note".to_string(),
+            record_id: committed.id,
+            from_state: "in_progress".to_string(),
+            to_state: "done".to_string(),
+            actor_id: Some(actor_id),
+            actor_role: Some("admin".to_string()),
+        })
+        .await
+        .unwrap();
+    assert!(second.id > first.id);
+    storage.commit_transaction().await.unwrap();
+
+    let page = storage
+        .workflow_history("note", committed.id, PageRequest::new(1, 1))
+        .await
+        .unwrap();
+    assert_eq!(page.total, 2);
+    assert_eq!(page.items.len(), 1);
+    assert_eq!(page.items[0].from_state, "in_progress");
+    assert_eq!(page.items[0].to_state, "done");
+    assert_eq!(page.items[0].actor_id, Some(actor_id));
+    assert_eq!(page.items[0].actor_role.as_deref(), Some("admin"));
+    assert!(!page.items[0].occurred_at.is_empty());
+
+    let missing = storage
+        .workflow_history("note", rolled_back.id, PageRequest::new(50, 0))
+        .await
+        .expect_err("rolled back record history must be missing");
+    assert!(matches!(missing, DataError::NotFound { .. }));
+    let committed_history = storage
+        .workflow_history("note", committed.id, PageRequest::new(50, 0))
+        .await
+        .unwrap();
+    assert_eq!(committed_history.total, 2);
+    assert_eq!(committed_history.items[0].from_state, "open");
+    assert_eq!(committed_history.items[0].to_state, "in_progress");
 }
 
 #[tokio::test]

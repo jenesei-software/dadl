@@ -104,6 +104,57 @@ fn inspect_human_and_json_outputs() {
 }
 
 #[test]
+fn inspect_reports_workflow_guards() {
+    let directory = temp_dir("inspect-guard");
+    std::fs::create_dir_all(&directory).unwrap();
+    let model_path = directory.join("dadl.yaml");
+    std::fs::write(
+        &model_path,
+        r#"
+version: 1
+application:
+  id: guard-inspect
+  name: Guard Inspect
+entities:
+  issue:
+    fields:
+      title:
+        type: string
+      status:
+        type: enum
+        values: [open, done]
+workflows:
+  issue:
+    field: status
+    initial: open
+    transitions:
+      - from: open
+        to: done
+        guard: 'title != ""'
+"#,
+    )
+    .unwrap();
+    let path = model_path.to_string_lossy().into_owned();
+    let human = run(&["inspect", &path]);
+    assert_eq!(human.status.code(), Some(0), "{}", stderr(&human));
+    assert!(stdout(&human).contains("guard=`title != \"\"`"));
+
+    let json_output = run(&["inspect", &path, "--format", "json"]);
+    assert_eq!(
+        json_output.status.code(),
+        Some(0),
+        "{}",
+        stderr(&json_output)
+    );
+    let report: Value = serde_json::from_str(&stdout(&json_output)).unwrap();
+    assert_eq!(
+        report["workflows"][0]["transitions"][0]["guard"],
+        "title != \"\""
+    );
+    let _ = std::fs::remove_dir_all(directory);
+}
+
+#[test]
 fn graph_human_json_and_mermaid_outputs() {
     let path = example("computed-fields/dadl.yaml");
     let human = run(&["graph", &path]);

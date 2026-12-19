@@ -1,8 +1,9 @@
 use crate::capabilities::StorageCapabilities;
 use crate::error::DataError;
-use crate::query::{Page, Query};
+use crate::query::{Page, PageRequest, Query};
 use crate::record::{NewRecord, Record, RecordId, RecordPatch};
 use crate::schema::{ApplyOptions, MigrationRecord, SchemaPlan, SchemaState};
+use crate::workflow::{NewWorkflowAuditEntry, WorkflowAuditEntry};
 use async_trait::async_trait;
 
 /// Provider-neutral logical storage port.
@@ -44,4 +45,16 @@ pub trait StoragePort: Send {
     ) -> Result<(), DataError>;
 
     async fn query(&mut self, entity: &str, query: &Query) -> Result<Page<Record>, DataError>;
+
+    async fn append_workflow_audit(
+        &mut self,
+        entry: NewWorkflowAuditEntry,
+    ) -> Result<WorkflowAuditEntry, DataError>;
+
+    async fn workflow_history(
+        &mut self,
+        entity: &str,
+        record_id: RecordId,
+        page: PageRequest,
+    ) -> Result<Page<WorkflowAuditEntry>, DataError>;
 }
