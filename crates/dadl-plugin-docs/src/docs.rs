@@ -80,6 +80,7 @@ struct DocsSpec {
     title: String,
     brand: String,
     base_path: String,
+    source_root: Option<String>,
     sources: Vec<String>,
     overview: Option<String>,
     stylesheets: Vec<String>,
@@ -163,6 +164,27 @@ fn is_safe_relative_literal(path: &str) -> bool {
     })
 }
 
+fn is_safe_relative_dir(path: &str) -> bool {
+    if path.is_empty()
+        || path.starts_with('/')
+        || path.contains('\\')
+        || path.contains('?')
+        || path.contains('#')
+        || path.contains('*')
+        || path.ends_with('/')
+    {
+        return false;
+    }
+    path.split('/').all(|segment| {
+        segment == ".."
+            || (!segment.is_empty()
+                && segment != "."
+                && segment
+                    .chars()
+                    .all(|ch| ch.is_ascii_alphanumeric() || matches!(ch, '.' | '_' | '-')))
+    })
+}
+
 fn is_safe_source_pattern(pattern: &str) -> bool {
     if pattern.is_empty()
         || pattern.starts_with('/')
@@ -217,7 +239,14 @@ fn parse_docs_section(root: &RawValue, diagnostics: &mut Vec<Diagnostic>) -> Opt
     for (key, _) in entries {
         if !matches!(
             key.as_str(),
-            "title" | "brand" | "base_path" | "sources" | "overview" | "stylesheets" | "scripts"
+            "title"
+                | "brand"
+                | "base_path"
+                | "source_root"
+                | "sources"
+                | "overview"
+                | "stylesheets"
+                | "scripts"
         ) {
             error(
                 diagnostics,
@@ -264,6 +293,30 @@ fn parse_docs_section(root: &RawValue, diagnostics: &mut Vec<Diagnostic>) -> Opt
                     "`base_path` must be a non-empty string",
                 );
                 "/docs".to_string()
+            }
+        },
+    };
+    let source_root = match value.get("source_root") {
+        None => None,
+        Some(raw) => match raw.as_str() {
+            Some(path) if is_safe_relative_dir(path) => Some(path.to_string()),
+            Some(path) => {
+                error(
+                    diagnostics,
+                    "docs.source_root",
+                    format!(
+                        "docs source_root `{path}` must be a relative directory path without trailing slash, wildcards, or backslashes"
+                    ),
+                );
+                None
+            }
+            None => {
+                error(
+                    diagnostics,
+                    "docs.source_root",
+                    "`source_root` must be a non-empty string",
+                );
+                None
             }
         },
     };
@@ -363,6 +416,7 @@ fn parse_docs_section(root: &RawValue, diagnostics: &mut Vec<Diagnostic>) -> Opt
         title,
         brand,
         base_path,
+        source_root,
         sources,
         overview,
         stylesheets,
@@ -795,7 +849,22 @@ pub fn build_docs(
         return Err(diagnostics);
     }
     let base_dir = model_dir.unwrap_or_else(|| Path::new("."));
-    let sources = resolve_sources(&spec, base_dir, &mut diagnostics);
+    let source_dir = match &spec.source_root {
+        Some(root) => {
+            let dir = base_dir.join(root);
+            if !dir.is_dir() {
+                error(
+                    &mut diagnostics,
+                    "docs.source_root",
+                    format!("docs source_root `{root}` does not exist or is not a directory"),
+                );
+                return Err(diagnostics);
+            }
+            dir
+        }
+        None => base_dir.to_path_buf(),
+    };
+    let sources = resolve_sources(&spec, &source_dir, &mut diagnostics);
     if !diagnostics.is_empty() {
         return Err(diagnostics);
     }
@@ -956,6 +1025,7 @@ docs:
   title: Documentation
   brand: DADL
   base_path: /docs
+  source_root: ../..
   sources: [README.md, docs/*.md]
   overview: README.md
   stylesheets: [/custom.css]
@@ -977,6 +1047,7 @@ application:
 docs:
   unknown: true
   base_path: /../docs
+  source_root: /abs/root
   sources: []
   overview: ../README.md
   stylesheets: [123]
@@ -989,6 +1060,7 @@ docs:
         for path in [
             "docs.unknown",
             "docs.base_path",
+            "docs.source_root",
             "docs.sources",
             "docs.overview",
             "docs.stylesheets.0",
@@ -1060,6 +1132,67 @@ docs:
         assert!(out.join("docs/docs.css").is_file());
         let _ = fs::remove_dir_all(dir);
         let _ = fs::remove_dir_all(out);
+    }
+
+    #[test]
+    fn resolves_sources_from_explicit_source_root() {
+        let root = temp_dir("source-root");
+        let model_dir = root.join("examples/website");
+        fs::create_dir_all(model_dir.join("docs")).unwrap();
+        fs::create_dir_all(root.join("docs")).unwrap();
+        fs::write(
+            root.join("README.md"),
+            "# Repo Overview\n\nSee [language](docs/language.md).\n",
+        )
+        .unwrap();
+        fs::write(
+            root.join("docs/language.md"),
+            "# Repo Language\n\nBack to [overview](../README.md).\n",
+        )
+        .unwrap();
+        fs::write(model_dir.join("docs/local.md"), "# Local ignored\n").unwrap();
+        let model = r#"
+version: 1
+application:
+  id: docs-root
+  name: Docs Root
+docs:
+  source_root: ../..
+  sources: [README.md, docs/*.md]
+  overview: README.md
+"#;
+        let out = temp_dir("source-root-out");
+        let report =
+            build_docs(model, DocumentFormat::Yaml, Some(&model_dir), &out).expect("build docs");
+        assert_eq!(
+            report.pages,
+            vec!["docs/index.html", "docs/language/index.html"]
+        );
+        let overview = fs::read_to_string(out.join("docs/index.html")).unwrap();
+        assert!(overview.contains("Repo Overview"));
+        assert!(overview.contains("href=\"/docs/language/\""));
+        let language = fs::read_to_string(out.join("docs/language/index.html")).unwrap();
+        assert!(language.contains("Repo Language"));
+        assert!(language.contains("href=\"/docs/\""));
+        let _ = fs::remove_dir_all(out);
+
+        let missing_model = r#"
+version: 1
+application:
+  id: docs-root-missing
+  name: Docs Root Missing
+docs:
+  source_root: ../missing-root
+  sources: [README.md]
+"#;
+        let out = temp_dir("source-root-missing-out");
+        let diagnostics = build_docs(missing_model, DocumentFormat::Yaml, Some(&model_dir), &out)
+            .expect_err("missing source root");
+        assert!(diagnostics.iter().any(|diagnostic| {
+            diagnostic.code == "DADL_INVALID_DOCS" && diagnostic.path == "docs.source_root"
+        }));
+        assert!(!out.exists());
+        let _ = fs::remove_dir_all(root);
     }
 
     #[test]

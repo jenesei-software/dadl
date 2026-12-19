@@ -237,16 +237,30 @@ fn build_renders_declarative_website_landing_and_docs() {
     assert_eq!(output.status.code(), Some(0), "{}", stderr(&output));
     let report: Value = serde_json::from_str(&stdout(&output)).unwrap();
     assert_eq!(report["valid"], true);
-    assert_eq!(
-        report["pages"],
-        serde_json::json!([
-            "404.html",
-            "docs/index.html",
-            "docs/language/index.html",
-            "docs/plugins/index.html",
-            "index.html"
-        ])
-    );
+    let mut expected_pages = vec![
+        "404.html".to_string(),
+        "docs/index.html".to_string(),
+        "index.html".to_string(),
+    ];
+    for entry in std::fs::read_dir(workspace_root().join("docs")).unwrap() {
+        let path = entry.unwrap().path();
+        if path.extension().and_then(|ext| ext.to_str()) == Some("md") {
+            let stem = path
+                .file_stem()
+                .and_then(|stem| stem.to_str())
+                .unwrap()
+                .to_ascii_lowercase();
+            expected_pages.push(format!("docs/{stem}/index.html"));
+        }
+    }
+    expected_pages.sort();
+    let report_pages: Vec<String> = report["pages"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .map(|page| page.as_str().unwrap().to_string())
+        .collect();
+    assert_eq!(report_pages, expected_pages);
     assert_eq!(
         report["assets"],
         serde_json::json!([
@@ -280,9 +294,14 @@ fn build_renders_declarative_website_landing_and_docs() {
     assert!(overview.contains("Documentation"));
     assert!(overview.contains("Declarative Application Definition Language"));
     assert!(overview.contains("href=\"/docs/language/\""));
+    assert!(overview.contains("href=\"/docs/runtime/\""));
+    assert!(overview.contains("href=\"/docs/wordmark-plugin/\""));
     let language = std::fs::read_to_string(out.join("docs/language/index.html")).unwrap();
-    assert!(language.contains("Language Reference"));
-    assert!(language.contains("href=\"/docs/\""));
+    assert!(language.contains("DADL MVP language reference"));
+    assert!(language.contains("<a href=\"/docs/\">DADL</a>"));
+    let wordmark = std::fs::read_to_string(out.join("docs/wordmark-plugin/index.html")).unwrap();
+    assert!(wordmark.contains("Particle Wordmark Plugin"));
+    assert!(wordmark.contains("href=\"/docs/docs-plugin/\""));
     let not_found = std::fs::read_to_string(out.join("404.html")).unwrap();
     assert!(not_found.contains("<main class=\"not-found-page\">"));
     assert!(not_found.contains("<h1 id=\"not-found-title\">Page not found</h1>"));

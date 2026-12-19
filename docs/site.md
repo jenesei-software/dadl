@@ -11,8 +11,9 @@ The site plugin package (`crates/dadl-plugin-site`) provides:
 - `@dadl/preset-site` — explicit preset including html, site, docs, and
   particle-wordmark plugins.
 
-See [`docs-plugin.md`](docs-plugin.md) for the optional `docs` section and
-[`wordmark-plugin.md`](wordmark-plugin.md) for the `particle_wordmark` component.
+See [`docs-plugin.md`](docs-plugin.md) for the optional `docs` section (including
+`source_root` for repository-relative Markdown bundles) and [`wordmark-plugin.md`](wordmark-plugin.md)
+for the `particle_wordmark` component.
 
 Enable it in a model with:
 

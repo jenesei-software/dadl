@@ -300,7 +300,8 @@ Enabling `@dadl/preset-site` (or explicit `@dadl/plugin-html` + `@dadl/plugin-si
 `docs` sections. `site` declares head, pages with HTML element trees and plugin
 component nodes (for example `component: particle_wordmark` with `props`), static
 routes, and inline/file assets (`DADL_INVALID_SITE`/`DADL_INVALID_WORDMARK`); `docs`
-declares Markdown sources/title/base path/overview (`DADL_INVALID_DOCS`). Both are
+declares Markdown sources/title/base path/overview and optional model-relative
+`source_root` (`DADL_INVALID_DOCS`). Both are
 built with `dadl build <model> --out <dir>`; see [`docs/site.md`](site.md),
 [`docs-plugin.md`](docs-plugin.md), and [`wordmark-plugin.md`](wordmark-plugin.md) for
 schemas, path/escaping/link rules, and the `examples/website/dadl.yaml` example.

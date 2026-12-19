@@ -70,17 +70,19 @@ components or unsafe asset paths fail site build before any pages are written.
 ## Example website model
 
 `examples/website/dadl.yaml` uses `@dadl/preset-site`, the particle wordmark component,
-inline `site.css` (stage/landing/docs-link styling), Google Fonts `Bricolage Grotesque`,
-and a `docs` section from local `README.md` + `docs/*.md`:
+inline `site.css` (stage/landing/not-found styling), Google Fonts `Bricolage Grotesque`,
+a `not_found` page, and a `docs` section with `source_root: ../..` bundling the
+repository `README.md` + every `docs/*.md` page:
 
 ```bash
 cargo run -p dadl-cli -- check examples/website/dadl.yaml
 cargo run -p dadl-cli -- build examples/website/dadl.yaml --out dist
 ```
 
-This emits `index.html`, `404.html`, `docs/index.html`, docs slug pages, `site.css`,
-`assets/site.js`, `assets/particle-wordmark.css`, `assets/particle-wordmark.js`, and
-`docs/docs.css`. The model declares `not_found` for the styled not-found page; its
+This emits `index.html`, `404.html`, `docs/index.html` (repository README), every
+repository docs slug page, `site.css`, `assets/site.js`,
+`assets/particle-wordmark.css`, `assets/particle-wordmark.js`, and `docs/docs.css`.
+The model declares `not_found` for the styled not-found page; its
 `assets/site.js` updates the message/slug for `/docs/...` paths. Serving the built
 directory through `dadl-runtime --web-dir <dist>` returns `/docs/...` pages directly,
 assets with their content types, and `404.html` with HTTP 404 for unknown non-API

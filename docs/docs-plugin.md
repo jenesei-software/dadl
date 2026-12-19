@@ -19,6 +19,7 @@ docs:
   title: Documentation
   brand: DADL
   base_path: /docs
+  # source_root: ../.. # optional, model-relative trusted directory
   sources:
     - README.md
     - docs/*.md
@@ -37,9 +38,15 @@ fails with `DADL_MISSING_CAPABILITY` at `docs`.
 - `brand`: optional non-empty string, default `DADL`.
 - `base_path`: safe absolute non-root path (default `/docs`); no `..`, queries, or
   wildcards.
+- `source_root`: optional model-relative directory path (default: model directory).
+  `..` segments are allowed so a model under `examples/website` can bundle repository
+  docs with `source_root: ../..`; absolute paths, backslashes, wildcards, queries, and
+  trailing slashes are rejected. Missing/non-directory roots fail
+  `DADL_INVALID_DOCS` at `docs.source_root` before writes.
 - `sources`: required non-empty sequence of safe relative `.md` paths or a single-`*`
   filename pattern such as `docs/*.md` (the wildcard is only allowed in the final
-  component).
+  component); paths/patterns resolve relative to `source_root` (or the model directory
+  when unset).
 - `overview`: optional safe relative `.md` path choosing which matched source becomes
   the `overview` doc (default: `README.md` if matched, otherwise the first sorted file).
 - `stylesheets` / `scripts`: optional sequences of non-empty URLs added to docs pages.

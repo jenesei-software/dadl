@@ -201,6 +201,7 @@ docs:
   title: Documentation
   brand: DADL
   base_path: /docs
+  source_root: ../..
   sources:
     - README.md
     - docs/*.md

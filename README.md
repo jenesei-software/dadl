@@ -260,9 +260,10 @@ cargo run -p dadl-runtime -- \
   --web-dir examples/website/dist
 ```
 
-The generated directory includes landing `index.html`, docs pages/assets, wordmark
-CSS/JS, site CSS/script, and `404.html` (served with HTTP 404 by `--web-dir` for unknown
-routes).
+The generated directory includes landing `index.html`, `docs/index.html` from the
+repository README plus every `docs/*.md` slug page (via `source_root: ../..`), docs
+CSS, wordmark CSS/JS, site CSS/script, and `404.html` (served with HTTP 404 by
+`--web-dir` for unknown routes).
 
 Invalid examples live under `examples/invalid/`.
 

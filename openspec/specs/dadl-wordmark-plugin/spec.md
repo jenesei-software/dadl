@@ -28,16 +28,21 @@ particle behavior and reduced-motion fallback.
 ### Requirement: Declarative DADL website example
 
 The repository SHALL include `examples/website/dadl.yaml` enabling
-`@dadl/preset-site` with landing route `/` (stage element, particle wordmark component
-with prototype text/palette, Docs link to `/docs`, Google font/head and site CSS asset)
-and `docs` sources `README.md` + `docs/*.md` with overview `README.md` at base path
-`/docs`. Building it MUST emit the landing page plus docs overview/slug pages and all
-site/wordmark/docs assets in the merged report.
+`@dadl/preset-site` with landing route `/` (stage, particle wordmark with prototype
+text/palette, Docs link to `/docs`, Google font/head, site CSS/scripts, not-found page)
+and `docs` using `source_root: ../..` with sources `README.md` + `docs/*.md`, overview
+`README.md`, base path `/docs`. Building MUST emit landing, `404.html`, repository docs
+pages, and site/wordmark/docs assets in the merged report.
 
 #### Scenario: Website model builds static landing and docs
 
 - **WHEN** `dadl build examples/website/dadl.yaml --out <dist>` runs
-- **THEN** validation/build succeed and `<dist>/index.html`, `<dist>/docs/index.html`, docs slug pages, `<dist>/site.css`, and wordmark CSS/JS assets contain the expected landing/docs content and links
+- **THEN** validation/build succeed and outputs include landing, `404.html`, docs index, every repository `docs/*.md` slug page, site CSS/JS, and wordmark CSS/JS
+
+#### Scenario: Website docs bundle repository Markdown
+
+- **WHEN** the example website docs are built
+- **THEN** the docs sidebar/pages cover `README.md` as overview plus all repository `docs/*.md` pages with rewritten internal `.md` links
 
 #### Scenario: Website model rejects invalid component capability
 
