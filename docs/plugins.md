@@ -72,11 +72,21 @@ Implemented kernel slice (`crates/dadl-kernel`, `crates/dadl-standard-plugins`,
 - `dadl-plugin-wordmark` provides `@dadl/plugin-particle-wordmark` (`particle_wordmark`
   component markup, head links, and bundled CSS/JS particle behavior); schema/example in
   [`wordmark-plugin.md`](wordmark-plugin.md);
+- external plugin packages can be loaded from repeatable global
+  `--plugin-dir <dir>` flags (JSON manifest + `.wasm` artifact, next to standard
+  plugins). Manifest shape matches the flattened listing (`id`, `version`, `dadl`,
+  `description`, `sections`, `components`, `commands`, `includes`, `requires`) plus
+  optional `permissions` (`filesystem`: `read:<safe-rel|*>`/`write:<safe-rel|*>`,
+  `network`: `http:<host|*>`, `environment`: env name/`*`), required safe relative
+  `entry` (`*.wasm`), and required `integrity` (`sha256:<64 lowercase hex>` matching
+  artifact bytes). Unknown fields, invalid permissions, unsafe/missing entries, and
+  digest mismatches report `DADL_INVALID_PLUGIN` at `external.<manifest>...` paths;
 - declarations accept string ids or `{id, version?, config?}` mappings; unknown,
   malformed, duplicate, cyclic, and version-incompatible plugins report path-scoped
   diagnostics (`DADL_UNKNOWN_PLUGIN`/`DADL_INVALID_PLUGIN`);
 - resolution expands includes/requires with dependencies before dependents and emits a
-  deterministic `sha256:` lock hash over ordered id/version/config lines;
+  deterministic `sha256:` lock hash over ordered id/version/config/permissions/integrity
+  lines;
 - model validation is capability-gated: a bare `version`+`application` envelope is
   valid, feature sections without enabled providers fail with
   `DADL_MISSING_CAPABILITY` naming provider/preset plugins, and existing section

@@ -1,25 +1,66 @@
 //! Plugin-first DADL kernel: manifests, capability resolution, and lock metadata.
 
+mod external;
+
 use dadl_model::Diagnostic;
 use dadl_parser::RawValue;
 use semver::{Version, VersionReq};
-use serde::Serialize;
+use serde::{Deserialize, Serialize};
 use serde_json::{Map, Value};
 use sha2::{Digest, Sha256};
 use std::collections::{BTreeMap, BTreeSet};
 use std::fmt;
 use std::sync::Arc;
 
+pub use external::{
+    ExternalPluginPackage, load_external_plugin_dir, load_external_plugin_manifest,
+    sha256_integrity,
+};
+
 pub const KERNEL_VERSION: &str = "0.1.0";
 
 /// Capability descriptor for a plugin manifest.
-#[derive(Debug, Clone, PartialEq, Eq, Serialize)]
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 pub struct PluginCapabilities {
+    #[serde(default)]
     pub sections: Vec<String>,
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub components: Vec<String>,
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub commands: Vec<String>,
+}
+
+/// Declared external-plugin permissions. Host imports must be granted by these lists.
+#[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize)]
+pub struct PluginPermissions {
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub filesystem: Vec<String>,
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub network: Vec<String>,
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub environment: Vec<String>,
+}
+
+impl PluginPermissions {
+    pub fn is_empty(&self) -> bool {
+        self.filesystem.is_empty() && self.network.is_empty() && self.environment.is_empty()
+    }
+
+    /// Canonical lock representation used in plugin lock lines.
+    pub fn lock_value(&self) -> String {
+        fn sorted(items: &[String]) -> String {
+            let mut sorted: Vec<&str> = items.iter().map(String::as_str).collect();
+            sorted.sort_unstable();
+            sorted.dedup();
+            sorted.join(",")
+        }
+        format!(
+            "filesystem[{}];network[{}];environment[{}]",
+            sorted(&self.filesystem),
+            sorted(&self.network),
+            sorted(&self.environment)
+        )
+    }
 }
 
 impl PluginCapabilities {
@@ -33,7 +74,7 @@ impl PluginCapabilities {
 }
 
 /// Static plugin manifest registered in the kernel.
-#[derive(Debug, Clone, PartialEq, Eq, Serialize)]
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 pub struct PluginManifest {
     pub id: String,
     pub version: String,
@@ -45,6 +86,12 @@ pub struct PluginManifest {
     pub includes: Vec<String>,
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub requires: Vec<String>,
+    #[serde(default, skip_serializing_if = "PluginPermissions::is_empty")]
+    pub permissions: PluginPermissions,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub entry: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub integrity: Option<String>,
 }
 
 impl PluginManifest {
@@ -63,6 +110,9 @@ impl PluginManifest {
             capabilities: PluginCapabilities::sections(sections),
             includes: Vec::new(),
             requires: Vec::new(),
+            permissions: PluginPermissions::default(),
+            entry: None,
+            integrity: None,
         }
     }
 
@@ -97,6 +147,10 @@ pub struct ResolvedPlugin {
     pub includes: Vec<String>,
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub requires: Vec<String>,
+    #[serde(default, skip_serializing_if = "PluginPermissions::is_empty")]
+    pub permissions: PluginPermissions,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub integrity: Option<String>,
     #[serde(skip_serializing_if = "Option::is_none")]
     pub config: Option<Value>,
 }
@@ -492,6 +546,8 @@ impl PluginRegistry {
             capabilities: manifest.capabilities.clone(),
             includes: manifest.includes.clone(),
             requires: manifest.requires.clone(),
+            permissions: manifest.permissions.clone(),
+            integrity: manifest.integrity.clone(),
             config,
         });
         true
@@ -517,14 +573,18 @@ fn finalize_resolution(state: ResolveState) -> ResolvedPlugins {
     let lock_lines: Vec<String> = state
         .plugins
         .iter()
-        .map(|plugin| match &plugin.config {
-            Some(config) => format!(
-                "{}@{}#config={}",
-                plugin.id,
-                plugin.version,
-                canonical_json(config)
-            ),
-            None => format!("{}@{}", plugin.id, plugin.version),
+        .map(|plugin| {
+            let mut line = format!("{}@{}", plugin.id, plugin.version);
+            if let Some(config) = &plugin.config {
+                line.push_str(&format!("#config={}", canonical_json(config)));
+            }
+            if !plugin.permissions.is_empty() {
+                line.push_str(&format!("#permissions={}", plugin.permissions.lock_value()));
+            }
+            if let Some(integrity) = &plugin.integrity {
+                line.push_str(&format!("#integrity={integrity}"));
+            }
+            line
         })
         .collect();
     let mut hasher = Sha256::new();

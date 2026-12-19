@@ -325,7 +325,8 @@ npx --yes @fission-ai/openspec@1.15.0 validate --all --strict --no-interactive
   `pnpm website:dev`, `website:test`, and `website:build`.
 - [`docs/plugins.md`](docs/plugins.md) - Plugin-first kernel architecture (bare
   `dadl-kernel`, `crates/dadl-standard-plugins`, capability gating,
-  `plugins: ["@dadl/preset-app"]`, section hooks, `dadl plugins`) and extension model.
+  `plugins: ["@dadl/preset-app"]`, section hooks, `dadl plugins`, external
+  `--plugin-dir` manifests/permissions/integrity) and extension model.
 - [`docs/site.md`](docs/site.md) - HTML/site plugin (`@dadl/preset-site`) `site`
   schema and static `dadl build` output.
 - [`docs/docs-plugin.md`](docs/docs-plugin.md) - Markdown docs plugin

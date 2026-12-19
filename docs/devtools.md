@@ -25,8 +25,13 @@ cargo run -p dadl-cli -- plugins --model examples/issue-tracker/dadl.yaml
 cargo run -p dadl-cli -- plugins --model examples/issue-tracker/dadl.yaml --format json
 ```
 
+All plugin-aware commands (`check`, `build`, `plugins`, `inspect`, `graph`, `eval`,
+`dev`) accept repeatable global `--plugin-dir <dir>` to add external JSON manifests and
+`sha256:`-verified `.wasm` artifacts to the registry.
+
 Without `--model`, human output lists each plugin `id@version`, description,
-sections/includes/requires; JSON emits `{ "plugins": [manifest...] }`. With `--model`,
+sections/includes/requires (plus `permissions`/`integrity` for external plugins); JSON
+emits `{ "plugins": [manifest...] }`. With `--model`,
 the model document is parsed and its `plugins` declarations are resolved against the
 standard registry (preset/dependency expansion) and output includes resolved plugins
 and `lock_hash` (`sha256:...` over ordered id/version/config material). Resolution

@@ -1,3 +1,4 @@
+use dadl_kernel::sha256_integrity;
 use serde_json::Value;
 use std::path::PathBuf;
 use std::process::{Command, Output};
@@ -124,6 +125,128 @@ fn plugins_resolves_model_and_emits_lock_hash() {
     let text = stdout(&human);
     assert!(text.contains("Resolved plugins:"));
     assert!(text.contains("Lock hash: sha256:"));
+}
+
+#[test]
+fn plugins_loads_external_manifest_directory_and_reports_integrity() {
+    let nanos = SystemTime::now()
+        .duration_since(UNIX_EPOCH)
+        .expect("clock")
+        .as_nanos();
+    let dir =
+        std::env::temp_dir().join(format!("dadl-external-cli-{}-{nanos}", std::process::id()));
+    std::fs::create_dir_all(&dir).unwrap();
+    let wasm = b"\0asm\x01\0\0\0";
+    std::fs::write(dir.join("plugin.wasm"), wasm).unwrap();
+    let integrity = sha256_integrity(wasm);
+    let manifest = serde_json::json!({
+        "id": "@acme/plugin-extra",
+        "version": "0.1.0",
+        "dadl": "^0.1",
+        "description": "External CLI plugin",
+        "sections": ["extra"],
+        "permissions": {
+            "filesystem": ["read:data/config.txt"],
+            "network": ["http:api.example.com"],
+            "environment": ["DADL_TEST_TOKEN"]
+        },
+        "entry": "plugin.wasm",
+        "integrity": integrity
+    });
+    std::fs::write(
+        dir.join("plugin.json"),
+        serde_json::to_string_pretty(&manifest).unwrap(),
+    )
+    .unwrap();
+    let dir_arg = dir.to_string_lossy().into_owned();
+
+    let json_output = run(&["plugins", "--plugin-dir", &dir_arg, "--format", "json"]);
+    assert_eq!(
+        json_output.status.code(),
+        Some(0),
+        "{}",
+        stderr(&json_output)
+    );
+    let report: Value = serde_json::from_str(&stdout(&json_output)).unwrap();
+    let plugins = report["plugins"].as_array().unwrap();
+    assert_eq!(plugins.len(), 11);
+    let external = plugins
+        .iter()
+        .find(|plugin| plugin["id"] == "@acme/plugin-extra")
+        .expect("external plugin listed");
+    assert_eq!(external["sections"][0], "extra");
+    assert_eq!(
+        external["permissions"]["filesystem"][0],
+        "read:data/config.txt"
+    );
+    assert_eq!(external["integrity"], integrity);
+
+    let human = run(&["plugins", "--plugin-dir", &dir_arg]);
+    assert_eq!(human.status.code(), Some(0), "{}", stderr(&human));
+    let text = stdout(&human);
+    assert!(text.contains("@acme/plugin-extra@0.1.0"));
+    assert!(text.contains("permissions=filesystem[read:data/config.txt]"));
+    assert!(text.contains(&format!("integrity={integrity}")));
+
+    let model = temp_model(
+        "external",
+        "version: 1\napplication:\n  id: external\n  name: External\nplugins:\n  - \"@acme/plugin-extra\"\nextra:\n  enabled: true\n",
+    );
+    let model_arg = model.to_string_lossy().into_owned();
+    let check = run(&[
+        "check",
+        &model_arg,
+        "--plugin-dir",
+        &dir_arg,
+        "--format",
+        "json",
+    ]);
+    assert_eq!(check.status.code(), Some(0), "{}", stderr(&check));
+    let check_report: Value = serde_json::from_str(&stdout(&check)).unwrap();
+    assert_eq!(check_report["valid"], true);
+
+    let resolved = run(&[
+        "plugins",
+        "--model",
+        &model_arg,
+        "--plugin-dir",
+        &dir_arg,
+        "--format",
+        "json",
+    ]);
+    assert_eq!(resolved.status.code(), Some(0), "{}", stderr(&resolved));
+    let resolved_report: Value = serde_json::from_str(&stdout(&resolved)).unwrap();
+    assert_eq!(resolved_report["plugins"][0]["id"], "@acme/plugin-extra");
+    assert_eq!(resolved_report["plugins"][0]["integrity"], integrity);
+    assert!(
+        resolved_report["lock_hash"]
+            .as_str()
+            .unwrap()
+            .starts_with("sha256:")
+    );
+    let _ = std::fs::remove_file(model);
+
+    // Tampered artifact must fail before plugin commands do any work.
+    std::fs::write(dir.join("plugin.wasm"), b"\0asm\x01\0\0\x01").unwrap();
+    let bad = run(&["plugins", "--plugin-dir", &dir_arg, "--format", "json"]);
+    assert_eq!(bad.status.code(), Some(1));
+    let bad_report: Value = serde_json::from_str(&stdout(&bad)).unwrap();
+    assert_eq!(bad_report["valid"], false);
+    assert!(
+        bad_report["diagnostics"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .any(|d| {
+                d["code"] == "DADL_INVALID_PLUGIN"
+                    && d["path"] == "external.plugin.json.integrity"
+                    && d["message"]
+                        .as_str()
+                        .unwrap()
+                        .contains("integrity mismatch")
+            })
+    );
+    let _ = std::fs::remove_dir_all(dir);
 }
 
 #[test]

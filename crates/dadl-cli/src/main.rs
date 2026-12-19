@@ -1,12 +1,12 @@
 use clap::{Parser, Subcommand, ValueEnum};
-use dadl_analyzer::{CheckResult, check_document};
+use dadl_analyzer::{CheckResult, check_document_with_registry};
 use dadl_data::{DataValue, NewRecord, PageRequest, Query, StoragePort};
 use dadl_data_postgres::{PostgresOptions, PostgresStorage};
 use dadl_devtools::{
     GraphReport, InspectReport, ToolError, dependency_graph, evaluate_expression, inspect_model,
     template_by_name,
 };
-use dadl_kernel::PluginManifest;
+use dadl_kernel::{PluginManifest, PluginPermissions, PluginRegistry, load_external_plugin_dir};
 use dadl_model::{ApplicationModel, Diagnostic, FieldModel, FieldType};
 use dadl_parser::{DocumentFormat, parse_document};
 use dadl_runtime::{
@@ -22,6 +22,9 @@ use uuid::Uuid;
 #[derive(Parser)]
 #[command(name = "dadl", version, about = "DADL language toolchain")]
 struct Cli {
+    /// Directory containing external plugin manifests (*.json) and artifacts
+    #[arg(long = "plugin-dir", global = true, value_name = "DIR")]
+    plugin_dirs: Vec<PathBuf>,
     #[command(subcommand)]
     command: Commands,
 }
@@ -213,7 +216,34 @@ struct JsonResult<'a> {
     model: Option<&'a ApplicationModel>,
 }
 
-fn check_path(path: &PathBuf) -> CheckResult {
+fn build_registry(plugin_dirs: &[PathBuf]) -> Result<PluginRegistry, Vec<Diagnostic>> {
+    let mut registry = dadl_standard_plugins::standard_registry();
+    for directory in plugin_dirs {
+        let packages = load_external_plugin_dir(directory)?;
+        for package in packages {
+            registry.register(package.manifest).map_err(|message| {
+                vec![Diagnostic::error(
+                    "DADL_INVALID_PLUGIN",
+                    "external.plugin_dir",
+                    message,
+                )]
+            })?;
+        }
+    }
+    Ok(registry)
+}
+
+fn registry_or_report(
+    plugin_dirs: &[PathBuf],
+    format: OutputFormat,
+) -> Result<PluginRegistry, ExitCode> {
+    build_registry(plugin_dirs).map_err(|diagnostics| {
+        emit_invalid(&diagnostics, format);
+        ExitCode::from(1)
+    })
+}
+
+fn check_path(path: &PathBuf, registry: &PluginRegistry) -> CheckResult {
     let Some(document_format) = DocumentFormat::from_path(path) else {
         return CheckResult {
             valid: false,
@@ -246,7 +276,7 @@ fn check_path(path: &PathBuf) -> CheckResult {
             };
         }
     };
-    check_document(&source, document_format)
+    check_document_with_registry(&source, document_format, registry)
 }
 
 fn emit_valid(model: &ApplicationModel, format: OutputFormat, print_model: bool) {
@@ -316,8 +346,13 @@ fn emit_tool_error(error: &ToolError, format: OutputFormat) {
     }
 }
 
-fn load_valid_model(path: &PathBuf, format: OutputFormat) -> Result<ApplicationModel, ExitCode> {
-    let result = check_path(path);
+fn load_valid_model(
+    path: &PathBuf,
+    format: OutputFormat,
+    plugin_dirs: &[PathBuf],
+) -> Result<ApplicationModel, ExitCode> {
+    let registry = registry_or_report(plugin_dirs, format)?;
+    let result = check_path(path, &registry);
     if result.valid {
         Ok(result.model.expect("valid result has a model"))
     } else {
@@ -486,8 +521,8 @@ fn print_graph_mermaid(report: &GraphReport) {
     print!("{output}");
 }
 
-fn run_inspect(path: &PathBuf, format: OutputFormat) -> ExitCode {
-    let model = match load_valid_model(path, format) {
+fn run_inspect(path: &PathBuf, format: OutputFormat, plugin_dirs: &[PathBuf]) -> ExitCode {
+    let model = match load_valid_model(path, format, plugin_dirs) {
         Ok(model) => model,
         Err(code) => return code,
     };
@@ -502,12 +537,12 @@ fn run_inspect(path: &PathBuf, format: OutputFormat) -> ExitCode {
     ExitCode::SUCCESS
 }
 
-fn run_graph(path: &PathBuf, format: GraphFormat) -> ExitCode {
+fn run_graph(path: &PathBuf, format: GraphFormat, plugin_dirs: &[PathBuf]) -> ExitCode {
     let diagnostic_format = match format {
         GraphFormat::Json => OutputFormat::Json,
         GraphFormat::Human | GraphFormat::Mermaid => OutputFormat::Human,
     };
-    let model = match load_valid_model(path, diagnostic_format) {
+    let model = match load_valid_model(path, diagnostic_format, plugin_dirs) {
         Ok(model) => model,
         Err(code) => return code,
     };
@@ -535,8 +570,9 @@ fn run_eval(
     expression: &str,
     context: &str,
     format: OutputFormat,
+    plugin_dirs: &[PathBuf],
 ) -> ExitCode {
-    let model = match load_valid_model(path, format) {
+    let model = match load_valid_model(path, format, plugin_dirs) {
         Ok(model) => model,
         Err(code) => return code,
     };
@@ -985,6 +1021,7 @@ fn run_dev(
     seed_email: String,
     no_seed: bool,
     database_options: DatabaseOptionsArgs,
+    plugin_dirs: &[PathBuf],
 ) -> ExitCode {
     let database_options = match database_options.resolve() {
         Ok(options) => options,
@@ -994,7 +1031,11 @@ fn run_dev(
         }
     };
     let model_path = model.unwrap_or_else(default_model_path);
-    let result = check_path(&model_path);
+    let registry = match registry_or_report(plugin_dirs, OutputFormat::Human) {
+        Ok(registry) => registry,
+        Err(code) => return code,
+    };
+    let result = check_path(&model_path, &registry);
     if !result.valid {
         emit_invalid(&result.diagnostics, OutputFormat::Human);
         return ExitCode::from(1);
@@ -1052,6 +1093,8 @@ fn print_plugin_summary_human(
     commands: &[String],
     includes: &[String],
     requires: &[String],
+    permissions: &PluginPermissions,
+    integrity: Option<&str>,
 ) {
     println!("{id}@{version} — {description}");
     let mut details = Vec::new();
@@ -1070,6 +1113,12 @@ fn print_plugin_summary_human(
     if !requires.is_empty() {
         details.push(format!("requires={}", requires.join(",")));
     }
+    if !permissions.is_empty() {
+        details.push(format!("permissions={}", permissions.lock_value()));
+    }
+    if let Some(integrity) = integrity {
+        details.push(format!("integrity={integrity}"));
+    }
     if !details.is_empty() {
         println!("  {}", details.join(" | "));
     }
@@ -1085,10 +1134,21 @@ fn print_plugin_manifest_human(manifest: &PluginManifest) {
         &manifest.capabilities.commands,
         &manifest.includes,
         &manifest.requires,
+        &manifest.permissions,
+        manifest.integrity.as_deref(),
     );
 }
 
-fn run_build(path: &PathBuf, out: &Path, format: OutputFormat) -> ExitCode {
+fn run_build(
+    path: &PathBuf,
+    out: &Path,
+    format: OutputFormat,
+    plugin_dirs: &[PathBuf],
+) -> ExitCode {
+    let registry = match registry_or_report(plugin_dirs, format) {
+        Ok(registry) => registry,
+        Err(code) => return code,
+    };
     let Some(document_format) = DocumentFormat::from_path(path) else {
         emit_invalid(
             &[Diagnostic::error(
@@ -1117,13 +1177,12 @@ fn run_build(path: &PathBuf, out: &Path, format: OutputFormat) -> ExitCode {
             return ExitCode::from(1);
         }
     };
-    let result = check_document(&source, document_format);
+    let result = check_document_with_registry(&source, document_format, &registry);
     if !result.valid {
         emit_invalid(&result.diagnostics, format);
         return ExitCode::from(1);
     }
     let model_dir = path.parent();
-    let registry = dadl_standard_plugins::standard_registry();
     let site_report = match dadl_plugin_site::build_site_with_registry(
         &source,
         document_format,
@@ -1173,8 +1232,11 @@ fn run_build(path: &PathBuf, out: &Path, format: OutputFormat) -> ExitCode {
     ExitCode::SUCCESS
 }
 
-fn run_plugins(model: Option<PathBuf>, format: OutputFormat) -> ExitCode {
-    let registry = dadl_standard_plugins::standard_registry();
+fn run_plugins(model: Option<PathBuf>, format: OutputFormat, plugin_dirs: &[PathBuf]) -> ExitCode {
+    let registry = match registry_or_report(plugin_dirs, format) {
+        Ok(registry) => registry,
+        Err(code) => return code,
+    };
     let Some(path) = model else {
         let manifests: Vec<&PluginManifest> = registry.manifests();
         match format {
@@ -1246,6 +1308,8 @@ fn run_plugins(model: Option<PathBuf>, format: OutputFormat) -> ExitCode {
                     &plugin.capabilities.commands,
                     &plugin.includes,
                     &plugin.requires,
+                    &plugin.permissions,
+                    plugin.integrity.as_deref(),
                 );
             }
             println!("Lock hash: {}", resolved.lock_hash);
@@ -1293,14 +1357,21 @@ fn run_token(actor: &str, secret: Option<String>, ttl_seconds: u64) -> ExitCode 
 }
 
 fn main() -> ExitCode {
-    let cli = Cli::parse();
-    match cli.command {
+    let Cli {
+        plugin_dirs,
+        command,
+    } = Cli::parse();
+    match command {
         Commands::Check {
             path,
             format,
             print_model,
         } => {
-            let result = check_path(&path);
+            let registry = match registry_or_report(&plugin_dirs, format) {
+                Ok(registry) => registry,
+                Err(code) => return code,
+            };
+            let result = check_path(&path, &registry);
             if result.valid {
                 emit_valid(
                     result.model.as_ref().expect("valid result has a model"),
@@ -1313,21 +1384,21 @@ fn main() -> ExitCode {
                 ExitCode::from(1)
             }
         }
-        Commands::Build { path, out, format } => run_build(&path, &out, format),
-        Commands::Inspect { path, format } => run_inspect(&path, format),
-        Commands::Graph { path, format } => run_graph(&path, format),
+        Commands::Build { path, out, format } => run_build(&path, &out, format, &plugin_dirs),
+        Commands::Inspect { path, format } => run_inspect(&path, format, &plugin_dirs),
+        Commands::Graph { path, format } => run_graph(&path, format, &plugin_dirs),
         Commands::Eval {
             path,
             entity,
             expression,
             context,
             format,
-        } => run_eval(&path, &entity, &expression, &context, format),
+        } => run_eval(&path, &entity, &expression, &context, format, &plugin_dirs),
         Commands::Init {
             directory,
             template,
         } => run_init(&directory, template),
-        Commands::Plugins { model, format } => run_plugins(model, format),
+        Commands::Plugins { model, format } => run_plugins(model, format, &plugin_dirs),
         Commands::Token {
             actor,
             secret,
@@ -1359,6 +1430,7 @@ fn main() -> ExitCode {
             seed_email,
             no_seed,
             database_options,
+            &plugin_dirs,
         ),
     }
 }
