@@ -59,7 +59,7 @@ manifests, resolving to a static `dist/` that matches the current site one-to-on
 | P-02 | Missing-capability diagnostics and bare-kernel `dadl check` behavior | Done in `add-plugin-kernel` (`DADL_MISSING_CAPABILITY`, bare envelope valid) |
 | P-03 | Extract standard plugins + explicit presets (`preset-app`, `preset-site`) | Standard manifests/preset extracted to `dadl-standard-plugins` (kernel empty); feature implementation extraction can proceed incrementally; `preset-site` waits for site plugins |
 | P-04 | Frontend/site plugin host (Node/Vite ESM plugins, components, assets, HTML/CSS/JS primitives) | Static HTML/site plugin foundation done in `add-site-html-plugin` (`dadl-plugin-site`, `dadl build`, plugin section hooks); component/Node/Vite plugin host remains |
-| P-05 | Docs plugin (Markdown collections/layout/routes/link rewriting) | Reuse/port `apps/website` docs behavior |
+| P-05 | Docs plugin (Markdown collections/layout/routes/link rewriting) | Done in `add-docs-plugin` (`@dadl/plugin-docs`, static docs pages/sidebar/TOC/link routing, merged CLI build report) |
 | P-06 | Particle-wordmark plugin + DADL landing example + parity tests | North-star acceptance slice |
 | P-07 | External plugin loading/sandbox (WASM runtime plugins, capability permissions, integrity) | After in-repo plugin boundaries stabilize |
 | P-08 | Standard plugin docs, templates, scaffolding for plugin authors | Developer adoption |
@@ -104,9 +104,9 @@ manifests, resolving to a static `dist/` that matches the current site one-to-on
 
 ## Recommended next step
 
-`add-plugin-kernel` (P-01/P-02), `extract-standard-plugins` (P-03), and the static
-HTML/site foundation (P-04) are implemented; next are the docs plugin (P-05), the
-wordmark component plugin and landing model/parity tests (P-06), and optional
+`add-plugin-kernel` (P-01/P-02), `extract-standard-plugins` (P-03), the static HTML/site
+foundation (P-04), and the docs plugin (P-05) are implemented; next is the wordmark
+component plugin and declarative landing model/parity tests (P-06), then optional
 Node/Vite plugin loading. The landing model is the acceptance test for the plugin
 architecture: if it cannot describe the current site without kernel special cases, the
 plugin boundaries are wrong.

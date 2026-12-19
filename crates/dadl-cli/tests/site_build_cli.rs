@@ -150,6 +150,70 @@ fn build_renders_site_pages_assets_and_json_report() {
 }
 
 #[test]
+fn build_generates_docs_pages_and_merges_report() {
+    let dir = temp_dir("docs");
+    std::fs::create_dir_all(dir.join("docs")).unwrap();
+    std::fs::write(
+        dir.join("README.md"),
+        "# Docs Home\n\nSee [language](docs/language.md).\n\n## Overview Section\n\nContent.\n",
+    )
+    .unwrap();
+    std::fs::write(
+        dir.join("docs/language.md"),
+        "# Language\n\n## Rules\n\nBack to [home](../README.md).\n",
+    )
+    .unwrap();
+    let model = r#"
+version: 1
+application:
+  id: docs-build
+  name: Docs Build
+plugins:
+  - "@dadl/preset-site"
+site:
+  pages:
+    landing:
+      body:
+        - element: main
+          text: Landing
+  routes:
+    - path: /
+      page: landing
+docs:
+  title: Documentation
+  sources: [README.md, docs/*.md]
+  overview: README.md
+"#;
+    let model_path = dir.join("dadl.yaml");
+    std::fs::write(&model_path, model).unwrap();
+    let out = dir.join("dist");
+    let output = run(&[
+        "build",
+        &model_path.to_string_lossy(),
+        "--out",
+        &out.to_string_lossy(),
+        "--format",
+        "json",
+    ]);
+    assert_eq!(output.status.code(), Some(0), "{}", stderr(&output));
+    let report: Value = serde_json::from_str(&stdout(&output)).unwrap();
+    assert_eq!(report["valid"], true);
+    assert_eq!(
+        report["pages"],
+        serde_json::json!(["docs/index.html", "docs/language/index.html", "index.html"])
+    );
+    assert_eq!(report["assets"], serde_json::json!(["docs/docs.css"]));
+    let overview = std::fs::read_to_string(out.join("docs/index.html")).unwrap();
+    assert!(overview.contains("<h2 id=\"overview-section\">Overview Section</h2>"));
+    assert!(overview.contains("href=\"/docs/language/\""));
+    let language = std::fs::read_to_string(out.join("docs/language/index.html")).unwrap();
+    assert!(language.contains("<h2 id=\"rules\">Rules</h2>"));
+    assert!(language.contains("href=\"/docs/\">home</a>"));
+    assert!(out.join("docs/docs.css").is_file());
+    let _ = std::fs::remove_dir_all(dir);
+}
+
+#[test]
 fn build_rejects_missing_plugin_invalid_site_and_traversal() {
     let dir = temp_dir("invalid");
     std::fs::create_dir_all(&dir).unwrap();

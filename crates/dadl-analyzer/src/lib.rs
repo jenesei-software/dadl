@@ -5412,6 +5412,62 @@ site:
     }
 
     #[test]
+    fn kernel_invokes_docs_plugin_validation_hook() {
+        let valid = r#"
+version: 1
+application:
+  id: docs-site
+  name: Docs Site
+plugins:
+  - "@dadl/preset-site"
+site:
+  pages:
+    home:
+      body:
+        - element: p
+          text: Home
+  routes:
+    - path: /
+      page: home
+docs:
+  title: Documentation
+  sources: [README.md, docs/*.md]
+"#;
+        let result = super::check_document(valid, DocumentFormat::Yaml);
+        assert!(result.valid, "{:?}", result.diagnostics);
+        assert!(result.plugins.contains(&"@dadl/plugin-docs".to_string()));
+
+        let invalid = valid.replace("sources: [README.md, docs/*.md]", "sources: []");
+        let result = super::check_document(&invalid, DocumentFormat::Yaml);
+        assert!(!result.valid);
+        assert!(has(
+            &result.diagnostics,
+            "DADL_INVALID_DOCS",
+            "docs.sources"
+        ));
+
+        let no_docs_plugin = r#"
+version: 1
+application:
+  id: docs-missing
+  name: Docs Missing
+plugins:
+  - "@dadl/plugin-data-core"
+docs:
+  sources: []
+"#;
+        let result = super::check_document(no_docs_plugin, DocumentFormat::Yaml);
+        assert!(!result.valid);
+        assert!(has(&result.diagnostics, "DADL_MISSING_CAPABILITY", "docs"));
+        assert!(
+            !result
+                .diagnostics
+                .iter()
+                .any(|diagnostic| diagnostic.code == "DADL_INVALID_DOCS")
+        );
+    }
+
+    #[test]
     fn kernel_reports_unknown_and_invalid_plugin_declarations() {
         let source = r#"
 version: 1

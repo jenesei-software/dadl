@@ -44,10 +44,10 @@ pub fn preset_site_manifest() -> PluginManifest {
         PRESET_SITE_ID,
         "0.1.0",
         "^0.1",
-        "Site preset: HTML primitives and static site builder",
+        "Site preset: HTML primitives, static site builder, and docs",
         &[],
     )
-    .with_includes(&[HTML_PLUGIN_ID, SITE_PLUGIN_ID])
+    .with_includes(&[HTML_PLUGIN_ID, SITE_PLUGIN_ID, "@dadl/plugin-docs"])
 }
 
 pub fn manifests() -> Vec<PluginManifest> {
@@ -110,12 +110,32 @@ mod tests {
     fn manifests_and_preset_site_are_registered() {
         let mut registry = PluginRegistry::new();
         register(&mut registry).expect("register site plugins");
+        registry
+            .register(
+                PluginManifest::new(
+                    "@dadl/plugin-docs",
+                    "0.1.0",
+                    "^0.1",
+                    "Docs test descriptor",
+                    &["docs"],
+                )
+                .with_requires(&[HTML_PLUGIN_ID, SITE_PLUGIN_ID]),
+            )
+            .expect("register docs test descriptor");
         let ids: Vec<String> = registry
             .manifests()
             .into_iter()
             .map(|manifest| manifest.id.clone())
             .collect();
-        assert_eq!(ids, vec![HTML_PLUGIN_ID, SITE_PLUGIN_ID, PRESET_SITE_ID]);
+        assert_eq!(
+            ids,
+            vec![
+                "@dadl/plugin-docs",
+                HTML_PLUGIN_ID,
+                SITE_PLUGIN_ID,
+                PRESET_SITE_ID,
+            ]
+        );
         assert_eq!(KERNEL_VERSION, "0.1.0");
         let resolved = registry
             .resolve_declarations(&[PluginDeclaration {
@@ -126,7 +146,12 @@ mod tests {
             .expect("resolve preset-site");
         assert_eq!(
             resolved.ids(),
-            vec![HTML_PLUGIN_ID, SITE_PLUGIN_ID, PRESET_SITE_ID]
+            vec![
+                HTML_PLUGIN_ID,
+                SITE_PLUGIN_ID,
+                "@dadl/plugin-docs",
+                PRESET_SITE_ID,
+            ]
         );
         assert!(resolved.provides_section("site"));
     }

@@ -113,6 +113,7 @@ fn app_manifests() -> Vec<PluginManifest> {
 pub fn standard_manifests() -> Vec<PluginManifest> {
     let mut manifests = app_manifests();
     manifests.extend(dadl_plugin_site::manifests());
+    manifests.extend(dadl_plugin_docs::manifests());
     manifests
 }
 
@@ -125,6 +126,7 @@ pub fn standard_registry() -> PluginRegistry {
             .expect("standard plugin manifests are valid");
     }
     dadl_plugin_site::register(&mut registry).expect("site plugin manifests are valid");
+    dadl_plugin_docs::register(&mut registry).expect("docs plugin manifests are valid");
     registry
 }
 
@@ -162,6 +164,7 @@ mod tests {
             ids,
             vec![
                 data_core::ID,
+                dadl_plugin_docs::DOCS_PLUGIN_ID,
                 dadl_plugin_site::HTML_PLUGIN_ID,
                 permissions::ID,
                 dadl_plugin_site::SITE_PLUGIN_ID,

@@ -42,11 +42,13 @@ cargo run -p dadl-cli -- build examples/site/dadl.yaml --out dist
 cargo run -p dadl-cli -- build examples/site/dadl.yaml --out dist --format json
 ```
 
-The command validates the model with plugin gating, renders routes/pages and head/body
-HTML, writes inline or relative-file assets, and prints a human summary or JSON
-`{valid, output, pages, assets}` report. Invalid models, missing site capability/section,
-unsafe paths, and missing asset files exit `1` with diagnostics and write no output.
-See `docs/site.md` for the `site` schema.
+The command validates the model with plugin gating, renders site routes/pages and head/
+body HTML, writes inline or relative-file assets, then builds `docs` Markdown pages
+(sidebar/TOC/link routing/docs.css) via `@dadl/plugin-docs` when `docs` is declared.
+The merged human summary or JSON `{valid, output, pages, assets}` report lists all site
+and docs outputs. Invalid models, missing site/docs capabilities or sections, unsafe
+paths, and missing asset/source files exit `1` with diagnostics. See `docs/site.md` and
+`docs/docs-plugin.md` for schemas.
 
 ## `dadl dev` — one-command demo bootstrap
 

@@ -1,0 +1,11 @@
+[package]
+name = "dadl-plugin-docs"
+version.workspace = true
+edition.workspace = true
+
+[dependencies]
+dadl-kernel.workspace = true
+dadl-model.workspace = true
+dadl-parser.workspace = true
+pulldown-cmark.workspace = true
+serde.workspace = true

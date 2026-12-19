@@ -9,6 +9,7 @@ members = [
   "crates/dadl-expressions",
   "crates/dadl-dependencies",
   "crates/dadl-kernel",
+  "crates/dadl-plugin-docs",
   "crates/dadl-plugin-site",
   "crates/dadl-standard-plugins",
   "crates/dadl-devtools",
@@ -34,6 +35,7 @@ dadl-expressions = { path = "crates/dadl-expressions" }
 dadl-kernel = { path = "crates/dadl-kernel" }
 dadl-model = { path = "crates/dadl-model" }
 dadl-parser = { path = "crates/dadl-parser" }
+dadl-plugin-docs = { path = "crates/dadl-plugin-docs" }
 dadl-plugin-site = { path = "crates/dadl-plugin-site" }
 dadl-runtime = { path = "crates/dadl-runtime" }
 dadl-standard-plugins = { path = "crates/dadl-standard-plugins" }
@@ -41,6 +43,7 @@ deadpool-postgres = "0.15"
 native-tls = "0.2"
 pollster = "1.0"
 postgres-native-tls = "0.5"
+pulldown-cmark = "0.13"
 rust_decimal = "1"
 semver = "1"
 serde = { version = "1", features = ["derive"] }

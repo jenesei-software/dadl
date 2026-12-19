@@ -308,6 +308,8 @@ npx --yes @fission-ai/openspec@1.15.0 validate --all --strict --no-interactive
   `plugins: ["@dadl/preset-app"]`, section hooks, `dadl plugins`) and extension model.
 - [`docs/site.md`](docs/site.md) - HTML/site plugin (`@dadl/preset-site`) `site`
   schema and static `dadl build` output.
+- [`docs/docs-plugin.md`](docs/docs-plugin.md) - Markdown docs plugin
+  (`@dadl/plugin-docs`): docs schema, sidebar/TOC/link routing, merged build output.
 - [`docs/roadmap.md`](docs/roadmap.md) - remaining backlog including the declarative
   DADL landing task.
 - [`openspec/`](openspec/) — SDD specs, changes, and the `sdd-loop` schema.

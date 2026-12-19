@@ -16,6 +16,7 @@ dadl-devtools.workspace = true
 dadl-kernel.workspace = true
 dadl-model.workspace = true
 dadl-parser.workspace = true
+dadl-plugin-docs.workspace = true
 dadl-plugin-site.workspace = true
 dadl-runtime.workspace = true
 dadl-standard-plugins.workspace = true

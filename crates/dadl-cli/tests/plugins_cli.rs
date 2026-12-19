@@ -53,6 +53,8 @@ fn plugins_lists_registry_in_human_and_json() {
     assert!(text.contains("Available plugins:"));
     assert!(text.contains("@dadl/plugin-data-core@0.1.0"));
     assert!(text.contains("sections=entities"));
+    assert!(text.contains("@dadl/plugin-docs@0.1.0"));
+    assert!(text.contains("sections=docs"));
     assert!(text.contains("@dadl/plugin-html@0.1.0"));
     assert!(text.contains("@dadl/plugin-site@0.1.0"));
     assert!(text.contains("sections=site"));
@@ -69,13 +71,14 @@ fn plugins_lists_registry_in_human_and_json() {
     );
     let report: Value = serde_json::from_str(&stdout(&json_output)).unwrap();
     let plugins = report["plugins"].as_array().unwrap();
-    assert_eq!(plugins.len(), 8);
+    assert_eq!(plugins.len(), 9);
     assert_eq!(plugins[0]["id"], "@dadl/plugin-data-core");
     assert_eq!(plugins[0]["sections"][0], "entities");
-    assert_eq!(plugins[1]["id"], "@dadl/plugin-html");
-    assert_eq!(plugins[3]["id"], "@dadl/plugin-site");
-    assert_eq!(plugins[6]["id"], "@dadl/preset-app");
-    assert_eq!(plugins[7]["id"], "@dadl/preset-site");
+    assert_eq!(plugins[1]["id"], "@dadl/plugin-docs");
+    assert_eq!(plugins[2]["id"], "@dadl/plugin-html");
+    assert_eq!(plugins[4]["id"], "@dadl/plugin-site");
+    assert_eq!(plugins[7]["id"], "@dadl/preset-app");
+    assert_eq!(plugins[8]["id"], "@dadl/preset-site");
 }
 
 #[test]

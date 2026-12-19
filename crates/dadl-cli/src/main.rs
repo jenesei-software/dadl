@@ -1123,33 +1123,47 @@ fn run_build(path: &PathBuf, out: &Path, format: OutputFormat) -> ExitCode {
         return ExitCode::from(1);
     }
     let model_dir = path.parent();
-    match dadl_plugin_site::build_site(&source, document_format, model_dir, out) {
-        Ok(report) => {
-            match format {
-                OutputFormat::Human => println!(
-                    "Built site to {} ({} pages, {} assets)",
-                    out.display(),
-                    report.pages.len(),
-                    report.assets.len()
-                ),
-                OutputFormat::Json => println!(
-                    "{}",
-                    serde_json::to_string(&json!({
-                        "valid": true,
-                        "output": out.display().to_string(),
-                        "pages": report.pages,
-                        "assets": report.assets,
-                    }))
-                    .expect("build report is serializable")
-                ),
-            }
-            ExitCode::SUCCESS
-        }
+    let site_report = match dadl_plugin_site::build_site(&source, document_format, model_dir, out) {
+        Ok(report) => report,
         Err(diagnostics) => {
             emit_invalid(&diagnostics, format);
-            ExitCode::from(1)
+            return ExitCode::from(1);
         }
+    };
+    let docs_report = match dadl_plugin_docs::build_docs(&source, document_format, model_dir, out) {
+        Ok(report) => report,
+        Err(diagnostics) => {
+            emit_invalid(&diagnostics, format);
+            return ExitCode::from(1);
+        }
+    };
+    let mut pages = site_report.pages;
+    pages.extend(docs_report.pages);
+    pages.sort();
+    pages.dedup();
+    let mut assets = site_report.assets;
+    assets.extend(docs_report.assets);
+    assets.sort();
+    assets.dedup();
+    match format {
+        OutputFormat::Human => println!(
+            "Built site to {} ({} pages, {} assets)",
+            out.display(),
+            pages.len(),
+            assets.len()
+        ),
+        OutputFormat::Json => println!(
+            "{}",
+            serde_json::to_string(&json!({
+                "valid": true,
+                "output": out.display().to_string(),
+                "pages": pages,
+                "assets": assets,
+            }))
+            .expect("build report is serializable")
+        ),
     }
+    ExitCode::SUCCESS
 }
 
 fn run_plugins(model: Option<PathBuf>, format: OutputFormat) -> ExitCode {

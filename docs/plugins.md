@@ -1,8 +1,9 @@
 # Plugin Architecture
 
-Status: kernel + standard plugin package + HTML/site plugin foundation implemented
-(`add-plugin-kernel`, `extract-standard-plugins`, `add-site-html-plugin`); components,
-docs/wordmark plugins and external loading are still proposed follow-ups.
+Status: kernel + standard plugin package + HTML/site/docs plugin foundation implemented
+(`add-plugin-kernel`, `extract-standard-plugins`, `add-site-html-plugin`,
+`add-docs-plugin`); wordmark/components and external loading are still proposed
+follow-ups.
 
 DADL should grow into a **plugin-first kernel**: the core knows how to load a
 document, resolve plugins, validate plugin contributions, and host a build/runtime.
@@ -61,8 +62,11 @@ Implemented kernel slice (`crates/dadl-kernel`, `crates/dadl-standard-plugins`,
   enabled plugin-provided root sections (used by `@dadl/plugin-site`);
 - `dadl-plugin-site` provides `@dadl/plugin-html` (HTML primitives/assets),
   `@dadl/plugin-site` (`site` section static builder) and `@dadl/preset-site`
-  including both; `dadl build <model> --out <dir>` renders static pages/assets using
-  the site model schema in [`docs/site.md`](site.md);
+  including html, site, and docs; `dadl build <model> --out <dir>` renders static
+  pages/assets using the site model schema in [`docs/site.md`](site.md);
+- `dadl-plugin-docs` provides `@dadl/plugin-docs` (`docs` Markdown collection/sidebar/
+  TOC/link-routing/static docs pages) integrated into `dadl build`; schema in
+  [`docs-plugin.md`](docs-plugin.md);
 - declarations accept string ids or `{id, version?, config?}` mappings; unknown,
   malformed, duplicate, cyclic, and version-incompatible plugins report path-scoped
   diagnostics (`DADL_UNKNOWN_PLUGIN`/`DADL_INVALID_PLUGIN`);
