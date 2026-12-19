@@ -1,0 +1,285 @@
+use dadl_data::{
+    ApplyOptions, DataError, DataValue, NewRecord, PageRequest, Query, SchemaPlanner, StoragePort,
+};
+use dadl_data_postgres::{PostgresOptions, PostgresStorage, PostgresTlsMode};
+use dadl_model::{ApplicationMeta, ApplicationModel, EntityModel, FieldModel, FieldType};
+use std::collections::BTreeMap;
+use tokio_postgres::NoTls;
+use uuid::Uuid;
+
+fn test_database_url() -> Option<String> {
+    match std::env::var("DADL_TEST_DATABASE_URL") {
+        Ok(value) if !value.trim().is_empty() => Some(value),
+        _ => {
+            eprintln!("skipping postgres pool/TLS test: DADL_TEST_DATABASE_URL is not set");
+            None
+        }
+    }
+}
+
+fn with_application_name(url: &str, application_name: &str) -> String {
+    let separator = if url.contains('?') { '&' } else { '?' };
+    format!("{url}{separator}application_name={application_name}")
+}
+
+fn note_model(app_id: &str) -> ApplicationModel {
+    let mut title = FieldModel::new("field:note.title", FieldType::String);
+    title.required = true;
+    let note = EntityModel {
+        id: "entity:note".to_string(),
+        fields: BTreeMap::from([("title".to_string(), title)]),
+    };
+    ApplicationModel {
+        version: 1,
+        application: ApplicationMeta {
+            id: app_id.to_string(),
+            name: "Pool Test".to_string(),
+        },
+        entities: BTreeMap::from([("note".to_string(), note)]),
+        permissions: None,
+        workflows: BTreeMap::new(),
+        views: None,
+    }
+}
+
+async fn setup_note_schema(storage: &mut PostgresStorage, app_id: &str) {
+    let plan = SchemaPlanner::plan(None, &note_model(app_id));
+    storage
+        .apply_schema_plan(plan, ApplyOptions::default())
+        .await
+        .expect("apply note schema");
+}
+
+async fn raw_client(url: &str) -> tokio_postgres::Client {
+    let (client, connection) = tokio_postgres::connect(url, NoTls)
+        .await
+        .expect("raw postgres connection");
+    tokio::spawn(async move {
+        let _ = connection.await;
+    });
+    client
+}
+
+async fn note_count(storage: &mut PostgresStorage) -> usize {
+    storage
+        .query("note", &Query::new(PageRequest::new(100, 0)))
+        .await
+        .expect("query notes")
+        .total
+}
+
+#[tokio::test]
+async fn pooled_transaction_pins_and_releases_connection() {
+    let Some(url) = test_database_url() else {
+        return;
+    };
+    let app_id = format!("pool-tx-{}", Uuid::new_v4().simple());
+    let options = PostgresOptions {
+        pool_size: 1,
+        connect_timeout_seconds: 5,
+        connect_retries: 0,
+        ..Default::default()
+    };
+    let mut storage = PostgresStorage::connect_with_options(&url, &app_id, options)
+        .await
+        .expect("connect pooled storage");
+    setup_note_schema(&mut storage, &app_id).await;
+
+    let outside_transaction = storage
+        .insert(
+            "note",
+            NewRecord::new(BTreeMap::from([(
+                "title".to_string(),
+                DataValue::String("outside".to_string()),
+            )])),
+        )
+        .await
+        .expect_err("mutation outside transaction must fail");
+    assert!(matches!(
+        outside_transaction,
+        DataError::AdapterFailure { .. }
+    ));
+
+    storage
+        .begin_transaction()
+        .await
+        .expect("begin rollback transaction");
+    storage
+        .insert(
+            "note",
+            NewRecord::new(BTreeMap::from([(
+                "title".to_string(),
+                DataValue::String("rolled back".to_string()),
+            )])),
+        )
+        .await
+        .expect("insert in transaction");
+    assert_eq!(
+        note_count(&mut storage).await,
+        1,
+        "transaction should read its pinned connection"
+    );
+    storage.rollback_transaction().await.expect("rollback");
+    assert_eq!(note_count(&mut storage).await, 0);
+
+    storage
+        .begin_transaction()
+        .await
+        .expect("begin commit transaction");
+    storage
+        .insert(
+            "note",
+            NewRecord::new(BTreeMap::from([(
+                "title".to_string(),
+                DataValue::String("committed".to_string()),
+            )])),
+        )
+        .await
+        .expect("insert in transaction");
+    storage.commit_transaction().await.expect("commit");
+    assert_eq!(note_count(&mut storage).await, 1);
+
+    storage
+        .begin_transaction()
+        .await
+        .expect("begin outer transaction");
+    let error = storage
+        .begin_transaction()
+        .await
+        .expect_err("nested begin must fail");
+    assert!(matches!(error, DataError::UnsupportedCapability { .. }));
+    storage
+        .rollback_transaction()
+        .await
+        .expect("rollback outer tx");
+}
+
+#[tokio::test]
+async fn tls_required_fails_instead_of_plaintext_fallback_on_non_tls_server() {
+    let Some(url) = test_database_url() else {
+        return;
+    };
+    let admin = raw_client(&url).await;
+    let ssl: String = admin
+        .query_one("SHOW ssl", &[])
+        .await
+        .expect("read server ssl setting")
+        .get(0);
+    if ssl != "off" {
+        eprintln!("skipping non-TLS server assertion: PostgreSQL ssl is `{ssl}`");
+        return;
+    }
+    for tls in [PostgresTlsMode::Require, PostgresTlsMode::VerifyFull] {
+        let app_id = format!("pool-tls-{}", Uuid::new_v4().simple());
+        let options = PostgresOptions {
+            pool_size: 1,
+            connect_timeout_seconds: 2,
+            connect_retries: 0,
+            tls,
+            ..Default::default()
+        };
+        let error = PostgresStorage::connect_with_options(&url, &app_id, options)
+            .await
+            .err()
+            .expect("TLS mode must not fall back to plaintext");
+        assert!(matches!(error, DataError::AdapterFailure { .. }));
+    }
+}
+
+#[tokio::test]
+async fn pool_reconnects_after_backend_termination() {
+    let Some(base_url) = test_database_url() else {
+        return;
+    };
+    let application_name = format!("dadl_pool_{}", Uuid::new_v4().simple());
+    let url = with_application_name(&base_url, &application_name);
+    let app_id = format!("pool-reconnect-{}", Uuid::new_v4().simple());
+    let options = PostgresOptions {
+        pool_size: 1,
+        connect_timeout_seconds: 5,
+        connect_retries: 0,
+        ..Default::default()
+    };
+    let mut storage = PostgresStorage::connect_with_options(&url, &app_id, options)
+        .await
+        .expect("connect pooled storage");
+    setup_note_schema(&mut storage, &app_id).await;
+    let _ = storage.schema_state().await.expect("initial schema state");
+
+    let admin = raw_client(&base_url).await;
+    let mut terminated = 0u64;
+    for _ in 0..20 {
+        let rows = admin
+            .query(
+                "SELECT pg_terminate_backend(pid)::text \
+                 FROM pg_stat_activity \
+                 WHERE application_name = $1::text AND pid <> pg_backend_pid()",
+                &[&application_name],
+            )
+            .await
+            .expect("terminate pooled backend");
+        for row in rows {
+            let did_terminate: String = row.get(0);
+            if did_terminate == "true" {
+                terminated += 1;
+            }
+        }
+        if terminated > 0 {
+            break;
+        }
+        tokio::time::sleep(std::time::Duration::from_millis(50)).await;
+    }
+    assert!(
+        terminated > 0,
+        "expected to terminate at least one pooled backend"
+    );
+
+    for _ in 0..20 {
+        let remaining: i64 = admin
+            .query_one(
+                "SELECT COUNT(*)::bigint FROM pg_stat_activity \
+                 WHERE application_name = $1::text AND pid <> pg_backend_pid()",
+                &[&application_name],
+            )
+            .await
+            .expect("count remaining backends")
+            .get(0);
+        if remaining == 0 {
+            break;
+        }
+        tokio::time::sleep(std::time::Duration::from_millis(50)).await;
+    }
+
+    storage
+        .schema_state()
+        .await
+        .expect("adapter reconnects without recreation");
+    storage
+        .begin_transaction()
+        .await
+        .expect("begin after reconnect");
+    let record = storage
+        .insert(
+            "note",
+            NewRecord::new(BTreeMap::from([(
+                "title".to_string(),
+                DataValue::String("after reconnect".to_string()),
+            )])),
+        )
+        .await
+        .expect("insert after reconnect");
+    storage
+        .commit_transaction()
+        .await
+        .expect("commit after reconnect");
+    assert_eq!(
+        storage
+            .get("note", record.id)
+            .await
+            .expect("get after reconnect")
+            .expect("inserted note")
+            .version,
+        1
+    );
+    assert_eq!(note_count(&mut storage).await, 1);
+}

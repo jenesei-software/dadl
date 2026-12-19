@@ -1,14 +1,16 @@
 use clap::{Parser, Subcommand, ValueEnum};
 use dadl_analyzer::{CheckResult, check_document};
 use dadl_data::{DataValue, NewRecord, PageRequest, Query, StoragePort};
-use dadl_data_postgres::PostgresStorage;
+use dadl_data_postgres::{PostgresOptions, PostgresStorage};
 use dadl_devtools::{
     GraphReport, InspectReport, ToolError, dependency_graph, evaluate_expression, inspect_model,
     template_by_name,
 };
 use dadl_model::{ApplicationModel, Diagnostic, FieldModel, FieldType};
 use dadl_parser::DocumentFormat;
-use dadl_runtime::{Runtime, RuntimeOptions, SecurityOptions, issue_actor_token};
+use dadl_runtime::{
+    DatabaseOptionsArgs, Runtime, RuntimeOptions, SecurityOptions, issue_actor_token,
+};
 use serde::Serialize;
 use serde_json::json;
 use std::collections::BTreeMap;
@@ -124,6 +126,8 @@ enum Commands {
         /// Skip demo actor seeding
         #[arg(long)]
         no_seed: bool,
+        #[command(flatten)]
+        database_options: DatabaseOptionsArgs,
     },
 }
 
@@ -693,8 +697,13 @@ async fn connect_with_compose_retry(
     database_url: &str,
     app_id: &str,
     no_docker: bool,
+    options: &PostgresOptions,
 ) -> Result<PostgresStorage, String> {
-    match PostgresStorage::connect(database_url, app_id).await {
+    let probe_options = PostgresOptions {
+        connect_retries: 0,
+        ..options.clone()
+    };
+    match PostgresStorage::connect_with_options(database_url, app_id, probe_options).await {
         Ok(storage) => Ok(storage),
         Err(first_error) => {
             if no_docker {
@@ -715,7 +724,7 @@ async fn connect_with_compose_retry(
                     "`docker compose up -d --wait` failed with status {status}; start PostgreSQL manually"
                 ));
             }
-            PostgresStorage::connect(database_url, app_id)
+            PostgresStorage::connect_with_options(database_url, app_id, options.clone())
                 .await
                 .map_err(|error| {
                     format!("database still unavailable after docker compose: {error}")
@@ -780,6 +789,7 @@ async fn seed_demo_actor(
     app_id: &str,
     model: &ApplicationModel,
     options: &SeedOptions,
+    database_options: &PostgresOptions,
 ) -> Result<Option<SeedOutcome>, String> {
     if !options.enabled {
         return Ok(None);
@@ -804,9 +814,10 @@ async fn seed_demo_actor(
         .get(&role_entity_name)
         .ok_or_else(|| format!("permissions role entity `{role_entity_name}` is not declared"))?;
 
-    let mut storage = PostgresStorage::connect(database_url, app_id)
-        .await
-        .map_err(|error| format!("cannot connect for actor seeding: {error}"))?;
+    let mut storage =
+        PostgresStorage::connect_with_options(database_url, app_id, database_options.clone())
+            .await
+            .map_err(|error| format!("cannot connect for actor seeding: {error}"))?;
     let query = Query::new(PageRequest::new(1000, 0));
     let roles = storage
         .query(&role_entity_name, &query)
@@ -876,6 +887,7 @@ async fn seed_demo_actor(
     }))
 }
 
+#[allow(clippy::too_many_arguments)]
 async fn run_dev_server(
     model: ApplicationModel,
     model_path: PathBuf,
@@ -884,9 +896,11 @@ async fn run_dev_server(
     web_dir: Option<PathBuf>,
     no_docker: bool,
     seed_options: SeedOptions,
+    database_options: PostgresOptions,
 ) -> Result<(), String> {
     let app_id = model.application.id.clone();
-    let storage = connect_with_compose_retry(&database_url, &app_id, no_docker).await?;
+    let storage =
+        connect_with_compose_retry(&database_url, &app_id, no_docker, &database_options).await?;
     let runtime = Runtime::new(
         Box::new(storage),
         model.clone(),
@@ -900,7 +914,14 @@ async fn run_dev_server(
     )
     .await
     .map_err(|error| format!("failed to start runtime: {error}"))?;
-    let seeded = seed_demo_actor(&database_url, &app_id, &model, &seed_options).await?;
+    let seeded = seed_demo_actor(
+        &database_url,
+        &app_id,
+        &model,
+        &seed_options,
+        &database_options,
+    )
+    .await?;
     let url = normalize_ui_url(&bind);
     println!("DADL dev server ready");
     println!("Model: {}", model_path.display());
@@ -933,7 +954,15 @@ fn run_dev(
     seed_name: String,
     seed_email: String,
     no_seed: bool,
+    database_options: DatabaseOptionsArgs,
 ) -> ExitCode {
+    let database_options = match database_options.resolve() {
+        Ok(options) => options,
+        Err(message) => {
+            eprintln!("error: {message}");
+            return ExitCode::from(1);
+        }
+    };
     let model_path = model.unwrap_or_else(default_model_path);
     let result = check_path(&model_path);
     if !result.valid {
@@ -973,6 +1002,7 @@ fn run_dev(
         web_dir,
         no_docker,
         seed_options,
+        database_options,
     )) {
         Ok(()) => ExitCode::SUCCESS,
         Err(message) => {
@@ -1062,6 +1092,7 @@ fn main() -> ExitCode {
             seed_name,
             seed_email,
             no_seed,
+            database_options,
         } => run_dev(
             model,
             database_url,
@@ -1074,6 +1105,7 @@ fn main() -> ExitCode {
             seed_name,
             seed_email,
             no_seed,
+            database_options,
         ),
     }
 }

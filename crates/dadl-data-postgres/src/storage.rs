@@ -3,6 +3,7 @@ use crate::ddl::{
     create_table_sql, default_literal, drop_column_sql, drop_constraint_sql, drop_table_sql,
     pg_type, quote_ident, schema_name_for_app,
 };
+use crate::options::{PostgresOptions, PostgresTlsMode};
 use crate::sql::{build_query, decode_value, encode_parameter, select_columns};
 use dadl_data::{
     ApplyOptions, BackfillTransformation, ChangeClass, ComparisonOperator, ConstraintKind,
@@ -14,9 +15,14 @@ use dadl_model::{ApplicationModel, DefaultValue, EntityModel, FieldModel, FieldT
 use serde_json::Value;
 use sha2::{Digest, Sha256};
 use std::collections::{BTreeMap, BTreeSet};
+use std::time::Duration;
 use tokio_postgres::Row;
+use tokio_postgres::config::SslMode;
 use tokio_postgres::types::ToSql;
 use uuid::Uuid;
+
+const CONNECT_RETRY_BASE_DELAY: Duration = Duration::from_millis(200);
+const CONNECT_RETRY_MAX_DELAY: Duration = Duration::from_secs(2);
 
 const BOOTSTRAP_SQL: &str = r#"
 CREATE SCHEMA IF NOT EXISTS _dadl;
@@ -62,35 +68,61 @@ CREATE TABLE IF NOT EXISTS _dadl.schema_migrations (
 
 /// PostgreSQL implementation of the logical DADL storage port.
 pub struct PostgresStorage {
-    client: tokio_postgres::Client,
+    pool: deadpool_postgres::Pool,
+    options: PostgresOptions,
+    transaction: Option<deadpool_postgres::Object>,
     app_id: String,
     schema_name: String,
     active_model: Option<ApplicationModel>,
-    in_transaction: bool,
 }
 
 impl PostgresStorage {
-    /// Connect to PostgreSQL, bootstrap `_dadl`, register the app schema, and load
-    /// the active Application Model if one exists.
+    /// Connect to PostgreSQL with default local-friendly options, bootstrap `_dadl`,
+    /// register the app schema, and load the active Application Model if one exists.
     pub async fn connect(database_url: &str, app_id: impl Into<String>) -> Result<Self, DataError> {
-        let app_id = app_id.into();
-        let (client, connection) = tokio_postgres::connect(database_url, tokio_postgres::NoTls)
-            .await
-            .map_err(map_pg_error)?;
-        tokio::spawn(async move {
-            let _ = connection.await;
-        });
+        Self::connect_with_options(database_url, app_id, PostgresOptions::default()).await
+    }
+
+    /// Connect to PostgreSQL with explicit pool, timeout, retry, and TLS options.
+    pub async fn connect_with_options(
+        database_url: &str,
+        app_id: impl Into<String>,
+        options: PostgresOptions,
+    ) -> Result<Self, DataError> {
+        options.validate()?;
+        let pool = build_pool(database_url, &options)?;
         let mut storage = Self {
-            client,
-            app_id,
+            pool,
+            options,
+            transaction: None,
+            app_id: app_id.into(),
             schema_name: String::new(),
             active_model: None,
-            in_transaction: false,
         };
-        storage.bootstrap_dadl().await?;
-        storage.schema_name = storage.ensure_application().await?;
-        storage.active_model = storage.load_active_model().await?;
-        Ok(storage)
+        let attempts = storage.options.connect_retries as usize + 1;
+        let mut last_error = None;
+        for attempt in 0..attempts {
+            match storage.initialize_once().await {
+                Ok(()) => return Ok(storage),
+                Err(error) => {
+                    last_error = Some(error);
+                    if attempt + 1 < attempts {
+                        let delay = CONNECT_RETRY_BASE_DELAY
+                            .saturating_mul(1u32 << attempt.min(4))
+                            .min(CONNECT_RETRY_MAX_DELAY);
+                        tokio::time::sleep(delay).await;
+                    }
+                }
+            }
+        }
+        Err(DataError::AdapterFailure {
+            message: format!(
+                "failed to connect to PostgreSQL after {attempts} attempt(s): {}",
+                last_error
+                    .map(|error| error.to_string())
+                    .unwrap_or_else(|| "unknown error".to_string())
+            ),
+        })
     }
 
     pub fn app_id(&self) -> &str {
@@ -101,17 +133,48 @@ impl PostgresStorage {
         &self.schema_name
     }
 
-    async fn bootstrap_dadl(&self) -> Result<(), DataError> {
-        self.client
+    async fn initialize_once(&mut self) -> Result<(), DataError> {
+        let client = self.checkout().await?;
+        self.bootstrap_dadl(&client).await?;
+        self.schema_name = self.ensure_application(&client).await?;
+        self.active_model = self.load_active_model(&client).await?;
+        Ok(())
+    }
+
+    async fn checkout(&self) -> Result<deadpool_postgres::Object, DataError> {
+        self.pool
+            .get()
+            .await
+            .map_err(|error| DataError::AdapterFailure {
+                message: format!("cannot acquire PostgreSQL connection: {error}"),
+            })
+    }
+
+    fn transaction_client(&self) -> Result<&tokio_postgres::Client, DataError> {
+        self.transaction
+            .as_ref()
+            .map(|client| {
+                let client: &tokio_postgres::Client = client.as_ref();
+                client
+            })
+            .ok_or_else(|| DataError::AdapterFailure {
+                message: "mutations require an active transaction".to_string(),
+            })
+    }
+
+    async fn bootstrap_dadl(&self, client: &tokio_postgres::Client) -> Result<(), DataError> {
+        client
             .batch_execute(BOOTSTRAP_SQL)
             .await
             .map_err(map_pg_error)
     }
 
-    async fn ensure_application(&self) -> Result<String, DataError> {
+    async fn ensure_application(
+        &self,
+        client: &tokio_postgres::Client,
+    ) -> Result<String, DataError> {
         let schema_name = schema_name_for_app(&self.app_id);
-        let row = self
-            .client
+        let row = client
             .query_one(
                 "INSERT INTO _dadl.applications (app_id, schema_name) VALUES ($1, $2) \
                  ON CONFLICT (app_id) DO UPDATE SET app_id = EXCLUDED.app_id RETURNING schema_name",
@@ -122,9 +185,11 @@ impl PostgresStorage {
         row.try_get::<_, String>(0).map_err(map_pg_error)
     }
 
-    async fn load_active_model(&self) -> Result<Option<ApplicationModel>, DataError> {
-        let rows = self
-            .client
+    async fn load_active_model(
+        &self,
+        client: &tokio_postgres::Client,
+    ) -> Result<Option<ApplicationModel>, DataError> {
+        let rows = client
             .query(
                 "SELECT model_json::text FROM _dadl.model_versions WHERE app_id = $1 AND is_active",
                 &[&self.app_id],
@@ -142,11 +207,15 @@ impl PostgresStorage {
             })
     }
 
-    async fn record_failed_migration(&self, plan: &SchemaPlan, message: &str) {
+    async fn record_failed_migration(
+        &self,
+        client: &tokio_postgres::Client,
+        plan: &SchemaPlan,
+        message: &str,
+    ) {
         let from_version = plan.from_version.map(|version| version as i32);
         let to_version = plan.to_version as i32;
-        let _ = self
-            .client
+        let _ = client
             .execute(
                 "INSERT INTO _dadl.schema_migrations \
                  (app_id, from_version, to_version, plan_hash, status, details) \
@@ -164,10 +233,14 @@ impl PostgresStorage {
 
     async fn apply_plan_inner(
         &mut self,
+        client: &tokio_postgres::Client,
         plan: &SchemaPlan,
         options: ApplyOptions,
     ) -> Result<MigrationRecord, DataError> {
-        let current_version = self.load_active_model().await?.map(|model| model.version);
+        let current_version = self
+            .load_active_model(client)
+            .await?
+            .map(|model| model.version);
         if plan.from_version != current_version {
             return Err(DataError::MigrationRequired {
                 message: format!(
@@ -201,19 +274,16 @@ impl PostgresStorage {
             }
         }
 
-        self.client
-            .batch_execute("BEGIN")
-            .await
-            .map_err(map_pg_error)?;
-        match self.apply_plan_ddl_and_metadata(plan).await {
+        client.batch_execute("BEGIN").await.map_err(map_pg_error)?;
+        match self.apply_plan_ddl_and_metadata(client, plan).await {
             Ok(()) => {
-                if let Err(error) = self.client.batch_execute("COMMIT").await {
-                    let _ = self.client.batch_execute("ROLLBACK").await;
+                if let Err(error) = client.batch_execute("COMMIT").await {
+                    let _ = client.batch_execute("ROLLBACK").await;
                     return Err(map_pg_error(error));
                 }
             }
             Err(error) => {
-                let _ = self.client.batch_execute("ROLLBACK").await;
+                let _ = client.batch_execute("ROLLBACK").await;
                 return Err(error);
             }
         }
@@ -228,9 +298,13 @@ impl PostgresStorage {
         })
     }
 
-    async fn apply_plan_ddl_and_metadata(&self, plan: &SchemaPlan) -> Result<(), DataError> {
+    async fn apply_plan_ddl_and_metadata(
+        &self,
+        client: &tokio_postgres::Client,
+        plan: &SchemaPlan,
+    ) -> Result<(), DataError> {
         let schema = &self.schema_name;
-        self.client
+        client
             .batch_execute(&format!(
                 "CREATE SCHEMA IF NOT EXISTS {}",
                 quote_ident(schema)
@@ -248,10 +322,7 @@ impl PostgresStorage {
                         }
                     })?;
                     let sql = create_table_sql(schema, entity, entity_model);
-                    self.client
-                        .batch_execute(&sql)
-                        .await
-                        .map_err(map_pg_error)?;
+                    client.batch_execute(&sql).await.map_err(map_pg_error)?;
                     for (field_name, field) in &entity_model.fields {
                         if field.field_type == FieldType::Reference && field.target.is_some() {
                             deferred_foreign_keys.push((
@@ -288,14 +359,12 @@ impl PostgresStorage {
                     } else {
                         add_column_sql(schema, entity, field, field_model)
                     };
-                    self.client
-                        .batch_execute(&sql)
-                        .await
-                        .map_err(map_pg_error)?;
+                    client.batch_execute(&sql).await.map_err(map_pg_error)?;
                     if is_backfill {
                         match &change.transformation {
                             Some(BackfillTransformation::FillWith(value)) => {
                                 self.fill_column_with_value(
+                                    client,
                                     schema,
                                     entity,
                                     field,
@@ -305,8 +374,14 @@ impl PostgresStorage {
                                 .await?;
                             }
                             Some(BackfillTransformation::FillNulls) | None => {
-                                self.fill_column_with_default(schema, entity, field, field_model)
-                                    .await?;
+                                self.fill_column_with_default(
+                                    client,
+                                    schema,
+                                    entity,
+                                    field,
+                                    field_model,
+                                )
+                                .await?;
                             }
                             Some(_) => {
                                 return Err(DataError::SchemaConflict {
@@ -323,10 +398,7 @@ impl PostgresStorage {
                                 quote_ident(entity),
                                 quote_ident(field)
                             );
-                            self.client
-                                .batch_execute(&sql)
-                                .await
-                                .map_err(map_pg_error)?;
+                            client.batch_execute(&sql).await.map_err(map_pg_error)?;
                         }
                     }
                     if field_model.field_type == FieldType::Reference
@@ -341,17 +413,11 @@ impl PostgresStorage {
                 }
                 SchemaChangeKind::DropField { entity, field } => {
                     let sql = drop_column_sql(schema, entity, field);
-                    self.client
-                        .batch_execute(&sql)
-                        .await
-                        .map_err(map_pg_error)?;
+                    client.batch_execute(&sql).await.map_err(map_pg_error)?;
                 }
                 SchemaChangeKind::DropEntity { entity } => {
                     let sql = drop_table_sql(schema, entity);
-                    self.client
-                        .batch_execute(&sql)
-                        .await
-                        .map_err(map_pg_error)?;
+                    client.batch_execute(&sql).await.map_err(map_pg_error)?;
                 }
                 SchemaChangeKind::RenameEntity { from, to } => {
                     let sql = format!(
@@ -360,10 +426,7 @@ impl PostgresStorage {
                         quote_ident(from),
                         quote_ident(to)
                     );
-                    self.client
-                        .batch_execute(&sql)
-                        .await
-                        .map_err(map_pg_error)?;
+                    client.batch_execute(&sql).await.map_err(map_pg_error)?;
                 }
                 SchemaChangeKind::RenameField { entity, from, to } => {
                     if plan
@@ -386,10 +449,7 @@ impl PostgresStorage {
                         quote_ident(from),
                         quote_ident(to)
                     );
-                    self.client
-                        .batch_execute(&sql)
-                        .await
-                        .map_err(map_pg_error)?;
+                    client.batch_execute(&sql).await.map_err(map_pg_error)?;
                 }
                 SchemaChangeKind::AlterField {
                     entity,
@@ -427,10 +487,7 @@ impl PostgresStorage {
                                 "ALTER TABLE {table} ALTER COLUMN {} {action}",
                                 quote_ident(field)
                             );
-                            self.client
-                                .batch_execute(&sql)
-                                .await
-                                .map_err(map_pg_error)?;
+                            client.batch_execute(&sql).await.map_err(map_pg_error)?;
                         }
                         FieldChange::Required {
                             from: true,
@@ -440,23 +497,17 @@ impl PostgresStorage {
                                 "ALTER TABLE {table} ALTER COLUMN {} DROP NOT NULL",
                                 quote_ident(field)
                             );
-                            self.client
-                                .batch_execute(&sql)
-                                .await
-                                .map_err(map_pg_error)?;
+                            client.batch_execute(&sql).await.map_err(map_pg_error)?;
                         }
                         FieldChange::Type { from, to: _ } => {
                             if change.class == ChangeClass::Destructive {
                                 let drop_sql = drop_column_sql(schema, entity, field);
-                                self.client
+                                client
                                     .batch_execute(&drop_sql)
                                     .await
                                     .map_err(map_pg_error)?;
                                 let add_sql = add_column_sql(schema, entity, field, field_model);
-                                self.client
-                                    .batch_execute(&add_sql)
-                                    .await
-                                    .map_err(map_pg_error)?;
+                                client.batch_execute(&add_sql).await.map_err(map_pg_error)?;
                                 if field_model.field_type == FieldType::Reference
                                     && field_model.target.is_some()
                                 {
@@ -481,13 +532,13 @@ impl PostgresStorage {
                                         ),
                                     });
                                 }
-                                self.drop_column_constraints(schema, entity, field, "c")
+                                self.drop_column_constraints(client, schema, entity, field, "c")
                                     .await?;
                                 let drop_default = format!(
                                     "ALTER TABLE {table} ALTER COLUMN {} DROP DEFAULT",
                                     quote_ident(field)
                                 );
-                                self.client
+                                client
                                     .batch_execute(&drop_default)
                                     .await
                                     .map_err(map_pg_error)?;
@@ -499,10 +550,7 @@ impl PostgresStorage {
                                         quote_ident(field),
                                         quote_ident(field)
                                     );
-                                    self.client
-                                        .batch_execute(&sql)
-                                        .await
-                                        .map_err(map_pg_error)?;
+                                    client.batch_execute(&sql).await.map_err(map_pg_error)?;
                                 }
                                 if let Some(default) = &field_model.default {
                                     let sql = format!(
@@ -510,19 +558,13 @@ impl PostgresStorage {
                                         quote_ident(field),
                                         default_literal(field_model.field_type, default)
                                     );
-                                    self.client
-                                        .batch_execute(&sql)
-                                        .await
-                                        .map_err(map_pg_error)?;
+                                    client.batch_execute(&sql).await.map_err(map_pg_error)?;
                                 }
                                 if field_model.field_type == FieldType::Enum
                                     && let Some(sql) =
                                         add_enum_check_sql(schema, entity, field, field_model)
                                 {
-                                    self.client
-                                        .batch_execute(&sql)
-                                        .await
-                                        .map_err(map_pg_error)?;
+                                    client.batch_execute(&sql).await.map_err(map_pg_error)?;
                                 }
                             } else {
                                 return Err(DataError::SchemaConflict {
@@ -537,46 +579,43 @@ impl PostgresStorage {
                             from: false,
                             to: true,
                         } => {
-                            self.fill_column_with_default(schema, entity, field, field_model)
-                                .await?;
+                            self.fill_column_with_default(
+                                client,
+                                schema,
+                                entity,
+                                field,
+                                field_model,
+                            )
+                            .await?;
                             let sql = format!(
                                 "ALTER TABLE {table} ALTER COLUMN {} SET NOT NULL",
                                 quote_ident(field)
                             );
-                            self.client
-                                .batch_execute(&sql)
-                                .await
-                                .map_err(map_pg_error)?;
+                            client.batch_execute(&sql).await.map_err(map_pg_error)?;
                         }
                         FieldChange::Unique {
                             from: false,
                             to: true,
                         } => {
                             let sql = add_unique_constraint_sql(schema, entity, field);
-                            self.client
-                                .batch_execute(&sql)
-                                .await
-                                .map_err(map_pg_error)?;
+                            client.batch_execute(&sql).await.map_err(map_pg_error)?;
                         }
                         FieldChange::Unique { .. } => {
-                            self.drop_column_constraints(schema, entity, field, "u")
+                            self.drop_column_constraints(client, schema, entity, field, "u")
                                 .await?;
                         }
                         FieldChange::Values { .. } => {
-                            self.drop_column_constraints(schema, entity, field, "c")
+                            self.drop_column_constraints(client, schema, entity, field, "c")
                                 .await?;
                             if field_model.field_type == FieldType::Enum
                                 && let Some(sql) =
                                     add_enum_check_sql(schema, entity, field, field_model)
                             {
-                                self.client
-                                    .batch_execute(&sql)
-                                    .await
-                                    .map_err(map_pg_error)?;
+                                client.batch_execute(&sql).await.map_err(map_pg_error)?;
                             }
                         }
                         FieldChange::Target { .. } => {
-                            self.drop_column_constraints(schema, entity, field, "f")
+                            self.drop_column_constraints(client, schema, entity, field, "f")
                                 .await?;
                             if field_model.target.is_some() {
                                 deferred_foreign_keys.push((
@@ -599,17 +638,14 @@ impl PostgresStorage {
         }
         for (entity, field_name, field_model) in deferred_foreign_keys {
             if let Some(sql) = add_foreign_key_sql(schema, &entity, &field_name, &field_model) {
-                self.client
-                    .batch_execute(&sql)
-                    .await
-                    .map_err(map_pg_error)?;
+                client.batch_execute(&sql).await.map_err(map_pg_error)?;
             }
         }
 
         let model_json = plan.target_model.to_canonical_json();
         let model_hash = hex_sha256(model_json.as_bytes());
         let version = plan.to_version as i32;
-        self.client
+        client
             .execute(
                 "INSERT INTO _dadl.model_versions \
                  (app_id, version, model_hash, model_json, status, is_active) \
@@ -619,8 +655,7 @@ impl PostgresStorage {
             .await
             .map_err(map_pg_error)?;
 
-        let existing_ids: BTreeSet<String> = self
-            .client
+        let existing_ids: BTreeSet<String> = client
             .query(
                 "SELECT logical_id FROM _dadl.schema_objects \
                  WHERE app_id = $1 AND dropped_version IS NULL",
@@ -636,14 +671,22 @@ impl PostgresStorage {
         let mut target_ids = BTreeSet::new();
         for (entity_name, entity_model) in &plan.target_model.entities {
             target_ids.insert(entity_model.id.clone());
-            self.upsert_schema_object(&entity_model.id, "entity", entity_name, "table", version)
-                .await?;
+            self.upsert_schema_object(
+                client,
+                &entity_model.id,
+                "entity",
+                entity_name,
+                "table",
+                version,
+            )
+            .await?;
             for (field_name, field_model) in &entity_model.fields {
                 if field_model.is_computed() {
                     continue;
                 }
                 target_ids.insert(field_model.id.clone());
                 self.upsert_schema_object(
+                    client,
                     &field_model.id,
                     "field",
                     field_name,
@@ -654,7 +697,7 @@ impl PostgresStorage {
             }
         }
         for logical_id in existing_ids.difference(&target_ids) {
-            self.client
+            client
                 .execute(
                     "UPDATE _dadl.schema_objects SET dropped_version = $1 \
                      WHERE app_id = $2 AND logical_id = $3",
@@ -664,7 +707,7 @@ impl PostgresStorage {
                 .map_err(map_pg_error)?;
         }
 
-        self.client
+        client
             .execute(
                 "UPDATE _dadl.model_versions SET is_active = FALSE \
                  WHERE app_id = $1 AND is_active = TRUE",
@@ -672,7 +715,7 @@ impl PostgresStorage {
             )
             .await
             .map_err(map_pg_error)?;
-        self.client
+        client
             .execute(
                 "UPDATE _dadl.model_versions SET is_active = TRUE, status = 'applied', \
                  activated_at = now() WHERE app_id = $1 AND version = $2",
@@ -683,7 +726,7 @@ impl PostgresStorage {
 
         let from_version = plan.from_version.map(|version| version as i32);
         let to_version = plan.to_version as i32;
-        self.client
+        client
             .execute(
                 "INSERT INTO _dadl.schema_migrations \
                  (app_id, from_version, to_version, plan_hash, status) \
@@ -697,13 +740,14 @@ impl PostgresStorage {
 
     async fn upsert_schema_object(
         &self,
+        client: &tokio_postgres::Client,
         logical_id: &str,
         kind: &str,
         physical_name: &str,
         physical_type: &str,
         version: i32,
     ) -> Result<(), DataError> {
-        self.client
+        client
             .execute(
                 "INSERT INTO _dadl.schema_objects \
                  (app_id, logical_id, kind, physical_name, physical_type, created_version, dropped_version) \
@@ -727,13 +771,13 @@ impl PostgresStorage {
 
     async fn drop_column_constraints(
         &self,
+        client: &tokio_postgres::Client,
         schema: &str,
         entity: &str,
         field: &str,
         constraint_type: &str,
     ) -> Result<(), DataError> {
-        let rows = self
-            .client
+        let rows = client
             .query(
                 "SELECT con.conname::text FROM pg_constraint con \
                  JOIN pg_class rel ON rel.oid = con.conrelid \
@@ -749,16 +793,14 @@ impl PostgresStorage {
         for row in rows {
             let constraint: String = row.try_get(0).map_err(map_pg_error)?;
             let sql = drop_constraint_sql(schema, entity, &constraint);
-            self.client
-                .batch_execute(&sql)
-                .await
-                .map_err(map_pg_error)?;
+            client.batch_execute(&sql).await.map_err(map_pg_error)?;
         }
         Ok(())
     }
 
     async fn fill_column_with_value(
         &self,
+        client: &tokio_postgres::Client,
         schema: &str,
         entity: &str,
         field: &str,
@@ -774,15 +816,13 @@ impl PostgresStorage {
         );
         let encoded = encode_parameter(value);
         let param: &(dyn ToSql + Sync) = &encoded;
-        self.client
-            .execute(&sql, &[param])
-            .await
-            .map_err(map_pg_error)?;
+        client.execute(&sql, &[param]).await.map_err(map_pg_error)?;
         Ok(())
     }
 
     async fn fill_column_with_default(
         &self,
+        client: &tokio_postgres::Client,
         schema: &str,
         entity: &str,
         field: &str,
@@ -799,15 +839,12 @@ impl PostgresStorage {
             default_literal(field_model.field_type, default),
             quote_ident(field)
         );
-        self.client
-            .batch_execute(&sql)
-            .await
-            .map_err(map_pg_error)?;
+        client.batch_execute(&sql).await.map_err(map_pg_error)?;
         Ok(())
     }
 
     fn require_transaction(&self) -> Result<(), DataError> {
-        if self.in_transaction {
+        if self.transaction.is_some() {
             Ok(())
         } else {
             Err(DataError::AdapterFailure {
@@ -839,6 +876,7 @@ impl PostgresStorage {
 
     async fn get_existing(
         &self,
+        client: &tokio_postgres::Client,
         entity: &str,
         entity_model: &EntityModel,
         id: Uuid,
@@ -851,8 +889,7 @@ impl PostgresStorage {
             quote_ident("_id")
         );
         let id_text = id.to_string();
-        let row = self
-            .client
+        let row = client
             .query_opt(&sql, &[&id_text])
             .await
             .map_err(map_pg_error)?;
@@ -860,48 +897,13 @@ impl PostgresStorage {
             .map(|row| row_to_record(row, entity_model))
             .transpose()
     }
-}
 
-#[async_trait::async_trait]
-impl StoragePort for PostgresStorage {
-    fn capabilities(&self) -> StorageCapabilities {
-        let filter_operators = BTreeSet::from([
-            FilterOperator::Eq,
-            FilterOperator::Ne,
-            FilterOperator::Lt,
-            FilterOperator::Lte,
-            FilterOperator::Gt,
-            FilterOperator::Gte,
-            FilterOperator::In,
-            FilterOperator::IsNull,
-        ]);
-        let isolation_levels = BTreeSet::from([
-            IsolationLevel::ReadCommitted,
-            IsolationLevel::RepeatableRead,
-            IsolationLevel::Serializable,
-        ]);
-        let schema_change_classes = BTreeSet::from([
-            ChangeClass::Additive,
-            ChangeClass::Backfill,
-            ChangeClass::Destructive,
-        ]);
-        StorageCapabilities {
-            transactions: true,
-            isolation_levels,
-            transactional_ddl: true,
-            json_extension: true,
-            filter_operators,
-            sort: true,
-            pagination: true,
-            optimistic_concurrency: true,
-            schema_change_classes,
-        }
-    }
-
-    async fn schema_state(&self) -> Result<SchemaState, DataError> {
-        let active_model = self.load_active_model().await?;
-        let rows = self
-            .client
+    async fn schema_state_with_client(
+        &self,
+        client: &tokio_postgres::Client,
+    ) -> Result<SchemaState, DataError> {
+        let active_model = self.load_active_model(client).await?;
+        let rows = client
             .query(
                 "SELECT from_version, to_version, plan_hash, status, details \
                  FROM _dadl.schema_migrations WHERE app_id = $1 ORDER BY id ASC",
@@ -948,17 +950,67 @@ impl StoragePort for PostgresStorage {
             migrations,
         })
     }
+}
+
+#[async_trait::async_trait]
+impl StoragePort for PostgresStorage {
+    fn capabilities(&self) -> StorageCapabilities {
+        let filter_operators = BTreeSet::from([
+            FilterOperator::Eq,
+            FilterOperator::Ne,
+            FilterOperator::Lt,
+            FilterOperator::Lte,
+            FilterOperator::Gt,
+            FilterOperator::Gte,
+            FilterOperator::In,
+            FilterOperator::IsNull,
+        ]);
+        let isolation_levels = BTreeSet::from([
+            IsolationLevel::ReadCommitted,
+            IsolationLevel::RepeatableRead,
+            IsolationLevel::Serializable,
+        ]);
+        let schema_change_classes = BTreeSet::from([
+            ChangeClass::Additive,
+            ChangeClass::Backfill,
+            ChangeClass::Destructive,
+        ]);
+        StorageCapabilities {
+            transactions: true,
+            isolation_levels,
+            transactional_ddl: true,
+            json_extension: true,
+            filter_operators,
+            sort: true,
+            pagination: true,
+            optimistic_concurrency: true,
+            schema_change_classes,
+        }
+    }
+
+    async fn schema_state(&self) -> Result<SchemaState, DataError> {
+        if let Some(client) = self.transaction.as_ref() {
+            let client: &tokio_postgres::Client = client;
+            self.schema_state_with_client(client).await
+        } else {
+            let client = self.checkout().await?;
+            let client: &tokio_postgres::Client = &client;
+            self.schema_state_with_client(client).await
+        }
+    }
 
     async fn apply_schema_plan(
         &mut self,
         plan: SchemaPlan,
         options: ApplyOptions,
     ) -> Result<MigrationRecord, DataError> {
-        if self.in_transaction {
+        if self.transaction.is_some() {
             return Err(DataError::SchemaConflict {
                 message: "schema cannot change while a transaction is open".to_string(),
             });
         }
+        let client = self.checkout().await?;
+        let client: &tokio_postgres::Client = &client;
         if plan.target_model.application.id != self.app_id {
             let error = DataError::SchemaConflict {
                 message: format!(
@@ -966,14 +1018,14 @@ impl StoragePort for PostgresStorage {
                     plan.target_model.application.id, self.app_id
                 ),
             };
-            self.record_failed_migration(&plan, &error.to_string())
+            self.record_failed_migration(client, &plan, &error.to_string())
                 .await;
             return Err(error);
         }
-        match self.apply_plan_inner(&plan, options).await {
+        match self.apply_plan_inner(client, &plan, options).await {
             Ok(record) => Ok(record),
             Err(error) => {
-                self.record_failed_migration(&plan, &error.to_string())
+                self.record_failed_migration(client, &plan, &error.to_string())
                     .await;
                 Err(error)
             }
@@ -981,49 +1033,50 @@ impl StoragePort for PostgresStorage {
     }
 
     async fn begin_transaction(&mut self) -> Result<(), DataError> {
-        if self.in_transaction {
+        if self.transaction.is_some() {
             return Err(DataError::UnsupportedCapability {
                 capability: "nested transactions".to_string(),
             });
         }
-        self.client
-            .batch_execute("BEGIN")
-            .await
-            .map_err(map_pg_error)?;
-        self.in_transaction = true;
+        let client = self.checkout().await?;
+        if let Err(error) = client.batch_execute("BEGIN").await {
+            return Err(map_pg_error(error));
+        }
+        self.transaction = Some(client);
         Ok(())
     }
 
     async fn commit_transaction(&mut self) -> Result<(), DataError> {
-        if !self.in_transaction {
-            return Err(DataError::AdapterFailure {
+        let client = self
+            .transaction
+            .take()
+            .ok_or_else(|| DataError::AdapterFailure {
                 message: "no active transaction to commit".to_string(),
-            });
+            })?;
+        if let Err(error) = client.batch_execute("COMMIT").await {
+            let _ = client.batch_execute("ROLLBACK").await;
+            return Err(map_pg_error(error));
         }
-        self.client
-            .batch_execute("COMMIT")
-            .await
-            .map_err(map_pg_error)?;
-        self.in_transaction = false;
         Ok(())
     }
 
     async fn rollback_transaction(&mut self) -> Result<(), DataError> {
-        if !self.in_transaction {
-            return Err(DataError::AdapterFailure {
+        let client = self
+            .transaction
+            .take()
+            .ok_or_else(|| DataError::AdapterFailure {
                 message: "no active transaction to roll back".to_string(),
-            });
-        }
-        self.client
+            })?;
+        client
             .batch_execute("ROLLBACK")
             .await
             .map_err(map_pg_error)?;
-        self.in_transaction = false;
         Ok(())
     }
 
     async fn insert(&mut self, entity: &str, record: NewRecord) -> Result<Record, DataError> {
         self.require_transaction()?;
+        let client = self.transaction_client()?;
         let entity_model = self.active_entity_model(entity, None)?;
         reject_unknown_fields(entity, &entity_model, &record.fields)?;
         let mut fields = BTreeMap::new();
@@ -1085,7 +1138,7 @@ impl StoragePort for PostgresStorage {
             .iter()
             .map(|value| value as &(dyn ToSql + Sync))
             .collect();
-        self.client
+        client
             .execute(&sql, &param_refs)
             .await
             .map_err(map_pg_error)?;
@@ -1100,7 +1153,13 @@ impl StoragePort for PostgresStorage {
 
     async fn get(&mut self, entity: &str, id: RecordId) -> Result<Option<Record>, DataError> {
         let entity_model = self.active_entity_model(entity, Some(id))?;
-        self.get_existing(entity, &entity_model, id).await
+        if let Some(client) = self.transaction.as_ref() {
+            let client: &tokio_postgres::Client = client;
+            return self.get_existing(client, entity, &entity_model, id).await;
+        }
+        let client = self.checkout().await?;
+        let client: &tokio_postgres::Client = &client;
+        self.get_existing(client, entity, &entity_model, id).await
     }
 
     async fn update(
@@ -1111,10 +1170,11 @@ impl StoragePort for PostgresStorage {
         patch: RecordPatch,
     ) -> Result<Record, DataError> {
         self.require_transaction()?;
+        let client = self.transaction_client()?;
         let entity_model = self.active_entity_model(entity, Some(id))?;
         reject_unknown_fields(entity, &entity_model, &patch.fields)?;
         let existing = self
-            .get_existing(entity, &entity_model, id)
+            .get_existing(client, entity, &entity_model, id)
             .await?
             .ok_or_else(|| DataError::NotFound {
                 entity: entity.to_string(),
@@ -1185,8 +1245,7 @@ impl StoragePort for PostgresStorage {
             .iter()
             .map(|value| value as &(dyn ToSql + Sync))
             .collect();
-        let affected = self
-            .client
+        let affected = client
             .execute(&sql, &param_refs)
             .await
             .map_err(map_pg_error)?;
@@ -1213,9 +1272,10 @@ impl StoragePort for PostgresStorage {
         expected_version: i64,
     ) -> Result<(), DataError> {
         self.require_transaction()?;
+        let client = self.transaction_client()?;
         let entity_model = self.active_entity_model(entity, Some(id))?;
         let existing = self
-            .get_existing(entity, &entity_model, id)
+            .get_existing(client, entity, &entity_model, id)
             .await?
             .ok_or_else(|| DataError::NotFound {
                 entity: entity.to_string(),
@@ -1238,8 +1298,7 @@ impl StoragePort for PostgresStorage {
         );
         let id_text = id.to_string();
         let version_text = expected_version.to_string();
-        let affected = self
-            .client
+        let affected = client
             .execute(&sql, &[&id_text, &version_text])
             .await
             .map_err(map_pg_error)?;
@@ -1255,6 +1314,23 @@ impl StoragePort for PostgresStorage {
     }
 
     async fn query(&mut self, entity: &str, query: &Query) -> Result<Page<Record>, DataError> {
+        if let Some(client) = self.transaction.as_ref() {
+            let client: &tokio_postgres::Client = client;
+            return self.query_with_client(client, entity, query).await;
+        }
+        let client = self.checkout().await?;
+        let client: &tokio_postgres::Client = &client;
+        self.query_with_client(client, entity, query).await
+    }
+}
+
+impl PostgresStorage {
+    async fn query_with_client(
+        &self,
+        client: &tokio_postgres::Client,
+        entity: &str,
+        query: &Query,
+    ) -> Result<Page<Record>, DataError> {
         let model = self
             .active_model
             .as_ref()
@@ -1275,8 +1351,7 @@ impl StoragePort for PostgresStorage {
             .iter()
             .map(|value| value as &(dyn ToSql + Sync))
             .collect();
-        let count_row = self
-            .client
+        let count_row = client
             .query_one(&built.count_sql, &param_refs)
             .await
             .map_err(map_pg_error)?;
@@ -1286,8 +1361,7 @@ impl StoragePort for PostgresStorage {
             .map_err(|error| DataError::AdapterFailure {
                 message: format!("invalid count `{total_text}`: {error}"),
             })?;
-        let rows = self
-            .client
+        let rows = client
             .query(&built.page_sql, &param_refs)
             .await
             .map_err(map_pg_error)?;
@@ -1302,6 +1376,62 @@ impl StoragePort for PostgresStorage {
             offset: query.page.offset,
         })
     }
+}
+
+fn build_pool(
+    database_url: &str,
+    options: &PostgresOptions,
+) -> Result<deadpool_postgres::Pool, DataError> {
+    let mut pg_config = database_url
+        .parse::<tokio_postgres::Config>()
+        .map_err(|error| DataError::AdapterFailure {
+            message: format!("invalid PostgreSQL database URL: {error}"),
+        })?;
+    let timeout = Duration::from_secs(options.connect_timeout_seconds);
+    pg_config.connect_timeout(timeout);
+    let manager = match options.tls {
+        PostgresTlsMode::Disable => {
+            pg_config.ssl_mode(SslMode::Disable);
+            deadpool_postgres::Manager::new(pg_config, tokio_postgres::NoTls)
+        }
+        PostgresTlsMode::Require => {
+            pg_config.ssl_mode(SslMode::Require);
+            let connector = native_tls::TlsConnector::builder()
+                .danger_accept_invalid_certs(true)
+                .danger_accept_invalid_hostnames(true)
+                .build()
+                .map_err(|error| DataError::AdapterFailure {
+                    message: format!("failed to build PostgreSQL TLS connector: {error}"),
+                })?;
+            deadpool_postgres::Manager::new(
+                pg_config,
+                postgres_native_tls::MakeTlsConnector::new(connector),
+            )
+        }
+        PostgresTlsMode::VerifyFull => {
+            pg_config.ssl_mode(SslMode::Require);
+            let mut builder = native_tls::TlsConnector::builder();
+            if let Some(certificate) = options.load_ca_certificate()? {
+                builder.add_root_certificate(certificate);
+            }
+            let connector = builder.build().map_err(|error| DataError::AdapterFailure {
+                message: format!("failed to build PostgreSQL TLS connector: {error}"),
+            })?;
+            deadpool_postgres::Manager::new(
+                pg_config,
+                postgres_native_tls::MakeTlsConnector::new(connector),
+            )
+        }
+    };
+    deadpool_postgres::Pool::builder(manager)
+        .max_size(options.pool_size)
+        .wait_timeout(Some(timeout))
+        .create_timeout(Some(timeout))
+        .runtime(deadpool_postgres::Runtime::Tokio1)
+        .build()
+        .map_err(|error| DataError::AdapterFailure {
+            message: format!("failed to build PostgreSQL connection pool: {error}"),
+        })
 }
 
 fn class_matches_change(change: &SchemaChange) -> bool {

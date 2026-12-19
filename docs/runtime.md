@@ -8,11 +8,13 @@ endpoints, and attaches evaluated computed fields to record responses.
 
 - Library crate `dadl-runtime` (`Runtime`, `RuntimeOptions`, `RuntimeError`, `router`)
   works with any `StoragePort` (in-memory for tests, PostgreSQL for real runs).
-- Binary `dadl-runtime` connects to PostgreSQL through `dadl-data-postgres` and serves
-  the axum router.
+- Binary `dadl-runtime` connects to PostgreSQL through `dadl-data-postgres` using a
+  pooled connection manager with configurable reconnect/retry and TLS options
+  (`PostgresOptions`) and serves the axum router.
 - `Runtime` owns `Arc<tokio::sync::Mutex<Box<dyn StoragePort>>>`; mutating endpoints
   run inside `begin_transaction`/`commit_transaction` (rollback on error) and all
-  storage access is serialized by the runtime mutex.
+  storage access is serialized by the runtime mutex. The PostgreSQL adapter pools
+  connections and reconnects after dropped connections within that serialized model.
 - Per-entity computed expressions are compiled with `dadl-expressions` and ordered
   with a `dadl-dependencies` `DependencyGraph` at startup.
 
@@ -39,10 +41,38 @@ Flags:
 | `--dev-endpoints` | Enable local `/api/dev/*` endpoints (disabled by default) |
 | `--cors-origin <origin>` | Allowed CORS origin (repeatable; env `DADL_CORS_ORIGINS` comma list) |
 | `--rate-limit-rps <n>` | Global rate limit in requests/second (`0`/unset disables) |
+| `--database-pool-size <n>` | PostgreSQL pool size, default `8` (`1..=64`; env `DADL_DATABASE_POOL_SIZE`) |
+| `--database-connect-timeout-seconds <n>` | Connect/create/checkout timeout in seconds, default `10` (`1..=300`; env `DADL_DATABASE_CONNECT_TIMEOUT_SECONDS`) |
+| `--database-connect-retries <n>` | Startup connect retries, default `3` (`0..=20`; env `DADL_DATABASE_CONNECT_RETRIES`) |
+| `--database-tls-mode <mode>` | `disable` (default), `require`, or `verify-full` (env `DADL_DATABASE_TLS_MODE`) |
+| `--database-ca-cert <path>` | Optional PEM CA certificate for `verify-full` only (env `DADL_DATABASE_CA_CERT`) |
 
 The binary has no backfill-value CLI flag; library users can supply
 `RuntimeOptions.backfills` (`BTreeMap<String, DataValue>`, keyed by
 `"<entity>.<field>"`).
+
+### Database pool and TLS
+
+`dadl-runtime` and `dadl dev` share the same PostgreSQL options through flags or
+matching environment variables; explicit flags override environment variables, which
+override defaults. Invalid numeric values, unknown TLS modes, and out-of-range options
+fail startup with a clear configuration error and non-zero exit before binding or
+starting Docker Compose/UI builds.
+
+- `disable` uses `NoTls` (`SslMode::Disable`); `require` forces TLS encryption without
+  certificate verification; `verify-full` forces TLS with certificate and hostname
+  verification against system roots plus optional `--database-ca-cert`. There is no
+  silent plaintext fallback. A CA certificate is accepted only with `verify-full`; a
+  missing, unreadable, or malformed PEM fails startup.
+- The adapter checks out pooled connections per operation, pins one connection for the
+  lifetime of a transaction, and returns it on commit/rollback. Startup retries
+  establish the initial connection with 200ms exponential backoff (capped at 2s);
+  `dadl dev` uses a zero-retry reachability probe before deciding to run
+  `docker compose`.
+- Closed/broken pooled connections are discarded by `deadpool-postgres` recycling and
+  replaced on the next operation (including after a PostgreSQL restart); in-flight
+  transactions are not retried automatically. Runtime request execution remains
+  serialized by the runtime storage mutex.
 
 ## Startup and schema synchronization
 
@@ -387,6 +417,9 @@ CLI parity/inspect, and PostgreSQL schema validation tests.
   guard expressions, non-literal actions, and audit/history tables are deferred.
 - Computed filter/sort/materialization/pushdown is not implemented; the API rejects
   computed fields in queries and writes.
-- One mutex-serialized storage connection; no connection pooling or reconnect logic.
+- HTTP runtime request execution remains serialized by the storage mutex; PostgreSQL
+  connections are pooled/reconnected/TLS-enabled, but concurrent storage sessions and
+  SQL permission/computed pushdown remain follow-ups. HTTP server TLS termination is
+  still expected at a reverse proxy.
 - Backfill values and destructive opt-in are configured at library startup; no
   workflow-driven schema migration UI.

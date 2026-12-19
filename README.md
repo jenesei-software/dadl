@@ -162,6 +162,29 @@ cargo run -p dadl-runtime -- --model examples/issue-tracker/dadl.yaml \
 `/api/dev/*` endpoints are disabled by default; CORS allowlist and global rate limit
 (`429 RATE_LIMITED`) are opt-in (`docs/runtime.md`).
 
+PostgreSQL pool/TLS/reconnect options are shared by `dadl-runtime` and `dadl dev`:
+
+```bash
+# flags override matching DADL_DATABASE_* environment variables
+cargo run -p dadl-runtime -- --model examples/issue-tracker/dadl.yaml \
+  --database-url postgres://postgres:postgres@localhost:55432/dadl_test \
+  --database-pool-size 16 --database-connect-timeout-seconds 10 \
+  --database-connect-retries 3 --database-tls-mode verify-full \
+  --database-ca-cert ./certs/postgres-ca.pem
+
+# env-only example
+$env:DADL_DATABASE_TLS_MODE = "require"
+$env:DADL_DATABASE_POOL_SIZE = "8"
+```
+
+Supported env variables: `DADL_DATABASE_POOL_SIZE`,
+`DADL_DATABASE_CONNECT_TIMEOUT_SECONDS`, `DADL_DATABASE_CONNECT_RETRIES`,
+`DADL_DATABASE_TLS_MODE` (`disable` default, `require`, `verify-full`), and
+`DADL_DATABASE_CA_CERT` (PEM, `verify-full` only). Invalid values fail startup before
+binding or starting Compose; TLS never falls back to plaintext. Pooled connections
+reconnect automatically after PostgreSQL drops them (`docs/runtime.md`,
+`docs/data-engine.md`).
+
 ## Usage
 
 ```bash

@@ -20,7 +20,7 @@ edition = "2024"
 [workspace.dependencies]
 async-trait = "0.1"
 axum = "0.8"
-clap = { version = "4", features = ["derive"] }
+clap = { version = "4", features = ["derive", "env"] }
 dadl-analyzer = { path = "crates/dadl-analyzer" }
 dadl-data = { path = "crates/dadl-data" }
 dadl-data-postgres = { path = "crates/dadl-data-postgres" }
@@ -30,7 +30,10 @@ dadl-expressions = { path = "crates/dadl-expressions" }
 dadl-model = { path = "crates/dadl-model" }
 dadl-parser = { path = "crates/dadl-parser" }
 dadl-runtime = { path = "crates/dadl-runtime" }
+deadpool-postgres = "0.15"
+native-tls = "0.2"
 pollster = "1.0"
+postgres-native-tls = "0.5"
 rust_decimal = "1"
 serde = { version = "1", features = ["derive"] }
 serde_json = { version = "1", features = ["arbitrary_precision"] }

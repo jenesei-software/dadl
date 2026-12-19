@@ -1,6 +1,8 @@
 use clap::Parser;
 use dadl_data_postgres::PostgresStorage;
-use dadl_runtime::{Runtime, RuntimeError, RuntimeOptions, SecurityOptions, load_model};
+use dadl_runtime::{
+    DatabaseOptionsArgs, Runtime, RuntimeError, RuntimeOptions, SecurityOptions, load_model,
+};
 use std::collections::BTreeMap;
 use std::path::PathBuf;
 use tokio::net::TcpListener;
@@ -38,6 +40,8 @@ struct Args {
     /// Global rate limit in requests per second (0 or unset disables)
     #[arg(long)]
     rate_limit_rps: Option<u32>,
+    #[command(flatten)]
+    database_options: DatabaseOptionsArgs,
 }
 
 fn resolve_token_secret(argument: Option<String>) -> Option<String> {
@@ -77,11 +81,16 @@ async fn main() {
 
 async fn run() -> Result<(), RuntimeError> {
     let args = Args::parse();
+    let database_options = args
+        .database_options
+        .resolve()
+        .map_err(RuntimeError::Config)?;
     let model = load_model(&args.model)?;
     let app_id = args.app_id.unwrap_or_else(|| model.application.id.clone());
-    let storage = PostgresStorage::connect(&args.database_url, &app_id)
-        .await
-        .map_err(RuntimeError::Storage)?;
+    let storage =
+        PostgresStorage::connect_with_options(&args.database_url, &app_id, database_options)
+            .await
+            .map_err(RuntimeError::Storage)?;
     let runtime = Runtime::new(
         Box::new(storage),
         model,

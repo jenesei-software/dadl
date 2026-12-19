@@ -369,11 +369,12 @@ The logical port and adapters implemented so far:
 - **`crates/dadl-data`** — `StoragePort`, logical DTOs, capability/error types,
   query/schema-plan types, and `InMemoryStorage` conformance adapter (no provider
   dependency).
-- **`crates/dadl-data-postgres`** — `PostgresStorage` over `tokio-postgres` + `tokio`
-  (`NoTls`), `_dadl` bootstrap and app schema isolation, PostgreSQL DDL mapping,
-  safe schema-plan application with migration history/model activation, transactional
-  CRUD/queries, PostgreSQL SQLSTATE error mapping, and env-gated conformance tests
-  against real PostgreSQL (`DADL_TEST_DATABASE_URL`).
+- **`crates/dadl-data-postgres`** — `PostgresStorage` over `tokio-postgres` with
+  `deadpool-postgres` pooling, configurable reconnect/retry policy and TLS
+  (`disable`/`require`/`verify-full`), `_dadl` bootstrap and app schema isolation,
+  PostgreSQL DDL mapping, safe schema-plan application with migration history/model
+  activation, transactional CRUD/queries, PostgreSQL SQLSTATE error mapping, and
+  env-gated conformance/pool tests against real PostgreSQL (`DADL_TEST_DATABASE_URL`).
 - **`crates/dadl-runtime`** — `Runtime` startup schema synchronization, computed-field
   evaluation on API reads (dependency chains and nested reference paths with
   null-object/cycle/depth guards), axum CRUD/list/query endpoints with transactional
@@ -390,7 +391,8 @@ Planned/remaining follow-ups:
    automatic schema planner (`SchemaPlanner` in `dadl-data`), rename/additive alteration
    execution, and backfill transformations (`BackfillTransformation`,
    `plan_with_backfills`, adapter conversion/fill/constraint rebuild) are implemented in
-   both adapters. Connection pooling/reconnect/TLS remain follow-ups.
+   both adapters. Connection pooling, reconnect, and TLS are implemented in
+   `harden-postgres-storage` (see below).
 4. **`add-expression-engine`** — standalone typed expression engine implemented in
    `crates/dadl-expressions`; **`add-dependency-engine`** — dependency graph/order and
    incremental recomputation implemented in `crates/dadl-dependencies`;
@@ -407,8 +409,10 @@ Planned/remaining follow-ups:
    (`docs/runtime.md`), covered by PostgreSQL and in-memory tests. Declarative UI
    `views` definitions (`docs/language.md`) are rendered by the React web runtime in
    `apps/web-runtime` (`docs/web-runtime.md`) and can be served same-origin from
-   `dadl-runtime --web-dir`. Record-level filtering, transition guard expressions, workflow audit, TLS, and
-   pooling/reconnect remain follow-ups (bearer auth/CORS/rate limiting added in item 8).
+   `dadl-runtime --web-dir`. Record-level filtering SQL pushdown, transition guard
+   expressions, workflow audit, and runtime request concurrency remain follow-ups
+   (bearer auth/CORS/rate limiting added in item 8; PostgreSQL pool/TLS added in item
+   8).
 7. **Stage 9 Developer Experience / Studio** — implemented: `dadl-devtools` crate,
    `dadl inspect`/`graph`/`eval`/`init` CLI commands and templates
    (`docs/devtools.md`), local `/api/dev/*` runtime endpoints, and DADL Studio React
@@ -416,9 +420,35 @@ Planned/remaining follow-ups:
    debugger (`docs/studio.md`). Browser save/multi-file workspace, HTTP LSP, and
    authenticated dev endpoints remain follow-ups.
 8. **Production runtime hardening** — signed HMAC bearer-token authentication
-   (dadl token), /api/dev/* disabled by default (--dev-endpoints), CORS allowlist
-   and global rate limiting (docs/runtime.md); OIDC/JWKS, distributed rate limiting,
-   and PostgreSQL pooling/TLS remain follow-ups.
+   (dadl token), /api/dev/* disabled by default (--dev-endpoints), CORS allowlist,
+   global rate limiting, and PostgreSQL connection pool/reconnect/TLS
+   (`harden-postgres-storage`, docs/runtime.md); OIDC/JWKS, distributed rate limiting,
+   SQL filter pushdown, and concurrent runtime storage sessions remain follow-ups.
+
+### PostgreSQL pool, reconnect, and TLS
+
+`PostgresOptions` configures `PostgresStorage::connect_with_options` (while
+`PostgresStorage::connect` keeps local defaults):
+
+| Option | Default | Valid range / meaning |
+|---|---|---|
+| `pool_size` | `8` | `1..=64` pooled connections |
+| `connect_timeout_seconds` | `10` | `1..=300` seconds for connect, create, and checkout |
+| `connect_retries` | `3` | `0..=20` startup retries after the initial attempt (200ms exponential backoff capped at 2s) |
+| `tls` | `disable` | `disable` (`NoTls`), `require` (encrypt, no certificate checks), `verify-full` (verify certificate and hostname) |
+| `ca_cert_path` | none | Optional PEM CA certificate; valid only with `verify-full` |
+
+Non-transaction reads check out a pooled connection per operation and return it.
+Transactions pin one checked-out connection until commit or rollback releases it;
+`apply_schema_plan` uses its own checked-out connection. Closed/broken pooled
+connections are discarded by the pool and replaced on the next operation, so a
+dropped PostgreSQL connection or restart does not require recreating storage. TLS
+never silently downgrades to plaintext: `require` and `verify-full` force
+`SslMode::Require`; invalid modes, unreadable/malformed CA files, and out-of-range
+options fail `PostgresOptions::validate` / `connect_with_options` with
+`DataError::AdapterFailure`. Runtime request serialization still uses the existing
+storage mutex and `StoragePort` transaction API; concurrent HTTP sessions remain a
+later change.
 
 ## 10. Adapter conformance checklist
 
