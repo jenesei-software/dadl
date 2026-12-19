@@ -1,11 +1,12 @@
 # Plugin Architecture
 
 Status: kernel + standard plugin package + HTML/site/docs/wordmark plugin foundation,
-declarative landing example, external manifests/integrity, and sandboxed WASM plugin
-host implemented (`add-plugin-kernel`, `extract-standard-plugins`,
-`add-site-html-plugin`, `add-docs-plugin`, `add-wordmark-landing`,
-`add-external-plugin-manifests`, `add-wasm-plugin-runtime`); external JS/TS UI plugin
-loading and network host imports remain follow-ups.
+declarative landing example, external manifests/integrity, sandboxed WASM plugin host,
+and plugin author scaffolding/authoring guide implemented (`add-plugin-kernel`,
+`extract-standard-plugins`, `add-site-html-plugin`, `add-docs-plugin`,
+`add-wordmark-landing`, `add-external-plugin-manifests`, `add-wasm-plugin-runtime`,
+`add-plugin-scaffolding`); external JS/TS UI plugin loading and network host imports
+remain follow-ups. Start authoring with [`plugin-authoring.md`](plugin-authoring.md).
 
 DADL should grow into a **plugin-first kernel**: the core knows how to load a
 document, resolve plugins, validate plugin contributions, and host a build/runtime.
@@ -109,7 +110,11 @@ Implemented kernel slice (`crates/dadl-kernel`, `crates/dadl-standard-plugins`,
   validators run only for enabled/declared sections;
 - `dadl plugins [--model <path>] [--format human|json]` lists registry manifests or
   resolves a model's plugin lock; existing examples/templates declare
-  `plugins: ["@dadl/preset-app"]`.
+  `plugins: ["@dadl/preset-app"]`;
+- plugin authors can scaffold and rebuild external WASM packages with
+  `dadl plugin init <dir> [--id <id>]` and `dadl plugin build <dir>`; see
+  [`plugin-authoring.md`](plugin-authoring.md) for the full manifest/WASM ABI,
+  permissions, limits, and troubleshooting guide.
 
 Still proposed: moving the existing analyzer/runtime implementation files into
 capability plugin modules incrementally, external JS/TS UI plugin loading, process

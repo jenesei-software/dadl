@@ -447,9 +447,11 @@ dependencies = [
  "dadl-analyzer",
  "dadl-dependencies",
  "dadl-expressions",
+ "dadl-kernel",
  "dadl-model",
  "serde",
  "serde_json",
+ "wat",
 ]
 
 [[package]]

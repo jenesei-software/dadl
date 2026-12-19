@@ -3,8 +3,8 @@ use dadl_analyzer::{CheckResult, check_document_with_registry};
 use dadl_data::{DataValue, NewRecord, PageRequest, Query, StoragePort};
 use dadl_data_postgres::{PostgresOptions, PostgresStorage};
 use dadl_devtools::{
-    GraphReport, InspectReport, ToolError, dependency_graph, evaluate_expression, inspect_model,
-    template_by_name,
+    GraphReport, InspectReport, ToolError, build_plugin_wat, dependency_graph, evaluate_expression,
+    inspect_model, template_by_name, write_plugin_scaffold,
 };
 use dadl_kernel::{PluginManifest, PluginPermissions, PluginRegistry, load_external_plugin_dir};
 use dadl_model::{ApplicationModel, Diagnostic, FieldModel, FieldType};
@@ -105,6 +105,11 @@ enum Commands {
         #[arg(long, value_enum, default_value_t = OutputFormat::Human)]
         format: OutputFormat,
     },
+    /// Scaffold or rebuild external WebAssembly plugins
+    Plugin {
+        #[command(subcommand)]
+        command: PluginCommands,
+    },
     /// Issue a signed bearer token for an actor UUID
     Token {
         /// Actor user record UUID (`sub` claim)
@@ -180,6 +185,23 @@ impl UiTarget {
             Self::Api => "api",
         }
     }
+}
+
+#[derive(Subcommand)]
+enum PluginCommands {
+    /// Create a new external WebAssembly plugin scaffold
+    Init {
+        /// Target directory for the plugin package
+        directory: PathBuf,
+        /// Plugin id recorded in manifest.json and model.yaml
+        #[arg(long, default_value = "@acme/plugin-example")]
+        id: String,
+    },
+    /// Compile plugin.wat and refresh manifest.json integrity
+    Build {
+        /// Plugin package directory containing plugin.wat and manifest.json
+        directory: PathBuf,
+    },
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, ValueEnum)]
@@ -624,6 +646,48 @@ fn run_eval(
             emit_tool_error(&error, format);
             ExitCode::from(1)
         }
+    }
+}
+
+fn run_plugin_command(command: PluginCommands) -> ExitCode {
+    match command {
+        PluginCommands::Init { directory, id } => match write_plugin_scaffold(&directory, &id) {
+            Ok(written) => {
+                println!(
+                    "Created {} files in {} (plugin: {})",
+                    written.len(),
+                    directory.display(),
+                    id
+                );
+                for path in written {
+                    println!("- {path}");
+                }
+                ExitCode::SUCCESS
+            }
+            Err(error) => {
+                eprintln!("error: {error}");
+                ExitCode::from(1)
+            }
+        },
+        PluginCommands::Build { directory } => match build_plugin_wat(&directory) {
+            Ok(report) => {
+                println!(
+                    "Built {} ({} bytes)",
+                    report.wasm_path.display(),
+                    report.wasm_bytes
+                );
+                println!(
+                    "Updated {} (integrity: {})",
+                    report.manifest_path.display(),
+                    report.integrity
+                );
+                ExitCode::SUCCESS
+            }
+            Err(error) => {
+                eprintln!("error: {error}");
+                ExitCode::from(1)
+            }
+        },
     }
 }
 
@@ -1404,6 +1468,7 @@ fn main() -> ExitCode {
             template,
         } => run_init(&directory, template),
         Commands::Plugins { model, format } => run_plugins(model, format, &plugin_dirs),
+        Commands::Plugin { command } => run_plugin_command(command),
         Commands::Token {
             actor,
             secret,

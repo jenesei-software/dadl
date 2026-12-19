@@ -269,6 +269,18 @@ directory and compares every docs page (titles/sidebar/TOC/headings/links) plus 
 semantic DOM, head tags, and key CSS tokens/declarations against `apps/website` and the
 prototype styles.
 
+Create and run a new external WebAssembly plugin scaffold:
+
+```bash
+cargo run -p dadl-cli -- plugin init my-plugin --id @acme/my-plugin
+cargo run -p dadl-cli -- check my-plugin/model.yaml --plugin-dir my-plugin
+cargo run -p dadl-cli -- build my-plugin/model.yaml --out my-plugin/dist --plugin-dir my-plugin
+cargo run -p dadl-cli -- plugin build my-plugin
+```
+
+See [`docs/plugin-authoring.md`](docs/plugin-authoring.md) for the complete authoring
+guide.
+
 Invalid examples live under `examples/invalid/`.
 
 ## Development
@@ -328,6 +340,9 @@ npx --yes @fission-ai/openspec@1.15.0 validate --all --strict --no-interactive
   `plugins: ["@dadl/preset-app"]`, section/component hooks, `dadl plugins`, external
   `--plugin-dir` manifests/permissions/integrity, sandboxed WASM plugin ABI/limits) and
   extension model.
+- [`docs/plugin-authoring.md`](docs/plugin-authoring.md) - Plugin author guide:
+  `dadl plugin init`/`build` scaffolding, manifest/permissions/integrity, WASM ABI and
+  host imports, in-repo Rust plugins, diagnostics/troubleshooting.
 - [`docs/site.md`](docs/site.md) - HTML/site plugin (`@dadl/preset-site`) `site`
   schema and static `dadl build` output.
 - [`docs/docs-plugin.md`](docs/docs-plugin.md) - Markdown docs plugin

@@ -383,6 +383,134 @@ fn init_creates_templates_and_refuses_overwrite() {
 }
 
 #[test]
+fn plugin_init_scaffolds_external_wasm_plugin_and_build_refreshes_integrity() {
+    let dir = temp_dir("plugin-scaffold");
+    let dir_arg = dir.to_string_lossy().into_owned();
+    let init = run(&["plugin", "init", &dir_arg, "--id", "@acme/demo"]);
+    assert_eq!(init.status.code(), Some(0), "{}", stderr(&init));
+    assert!(stdout(&init).contains("Created 5 files"));
+    for file in [
+        "manifest.json",
+        "plugin.wat",
+        "plugin.wasm",
+        "model.yaml",
+        "README.md",
+    ] {
+        assert!(dir.join(file).is_file(), "missing scaffold file {file}");
+    }
+    let manifest_path = dir.join("manifest.json");
+    let manifest: Value =
+        serde_json::from_str(&std::fs::read_to_string(&manifest_path).unwrap()).unwrap();
+    let integrity = manifest["integrity"].as_str().unwrap().to_string();
+    assert_eq!(manifest["id"], "@acme/demo");
+    assert_eq!(manifest["sections"][0], "example");
+    assert_eq!(manifest["components"][0], "example_widget");
+    assert!(integrity.starts_with("sha256:"));
+
+    let listed = run(&["plugins", "--plugin-dir", &dir_arg, "--format", "json"]);
+    assert_eq!(listed.status.code(), Some(0), "{}", stderr(&listed));
+    let listed_report: Value = serde_json::from_str(&stdout(&listed)).unwrap();
+    let external = listed_report["plugins"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .find(|plugin| plugin["id"] == "@acme/demo")
+        .expect("scaffold plugin listed");
+    assert_eq!(external["components"][0], "example_widget");
+    assert_eq!(external["integrity"], integrity);
+
+    let model = dir.join("model.yaml");
+    let model_arg = model.to_string_lossy().into_owned();
+    let check = run(&["check", &model_arg, "--plugin-dir", &dir_arg]);
+    assert_eq!(check.status.code(), Some(0), "{}", stderr(&check));
+    assert!(stdout(&check).contains("OK: plugin-example-app"));
+
+    let resolved = run(&[
+        "plugins",
+        "--model",
+        &model_arg,
+        "--plugin-dir",
+        &dir_arg,
+        "--format",
+        "json",
+    ]);
+    assert_eq!(resolved.status.code(), Some(0), "{}", stderr(&resolved));
+    let resolved_report: Value = serde_json::from_str(&stdout(&resolved)).unwrap();
+    assert!(
+        resolved_report["plugins"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .any(|plugin| plugin["id"] == "@acme/demo" && plugin["integrity"] == integrity)
+    );
+    assert!(
+        resolved_report["lock_hash"]
+            .as_str()
+            .unwrap()
+            .starts_with("sha256:")
+    );
+
+    let out = temp_dir("plugin-scaffold-out");
+    let out_arg = out.to_string_lossy().into_owned();
+    let build = run(&[
+        "build",
+        &model_arg,
+        "--out",
+        &out_arg,
+        "--plugin-dir",
+        &dir_arg,
+        "--format",
+        "json",
+    ]);
+    assert_eq!(build.status.code(), Some(0), "{}", stderr(&build));
+    let build_report: Value = serde_json::from_str(&stdout(&build)).unwrap();
+    assert_eq!(build_report["valid"], true);
+    assert_eq!(build_report["pages"], serde_json::json!(["index.html"]));
+    let html = std::fs::read_to_string(out.join("index.html")).unwrap();
+    assert!(html.contains("<div class=\"example-widget\">Rendered by wasm plugin</div>"));
+    assert!(html.contains(
+        "<style>.example-widget{padding:1rem;border:1px solid #7cc2f5;border-radius:8px}</style>"
+    ));
+
+    // Tamper manifest integrity; `plugin build` must recompile and refresh it.
+    let mut tampered: Value =
+        serde_json::from_str(&std::fs::read_to_string(&manifest_path).unwrap()).unwrap();
+    tampered["integrity"] = serde_json::json!(
+        "sha256:0000000000000000000000000000000000000000000000000000000000000000"
+    );
+    std::fs::write(
+        &manifest_path,
+        serde_json::to_string_pretty(&tampered).unwrap(),
+    )
+    .unwrap();
+    let rebuild = run(&["plugin", "build", &dir_arg]);
+    assert_eq!(rebuild.status.code(), Some(0), "{}", stderr(&rebuild));
+    assert!(stdout(&rebuild).contains("Updated"));
+    let refreshed: Value =
+        serde_json::from_str(&std::fs::read_to_string(&manifest_path).unwrap()).unwrap();
+    assert_eq!(refreshed["integrity"], integrity);
+    let reload = run(&["plugins", "--plugin-dir", &dir_arg, "--format", "json"]);
+    assert_eq!(reload.status.code(), Some(0), "{}", stderr(&reload));
+
+    let overwrite = run(&["plugin", "init", &dir_arg]);
+    assert_eq!(overwrite.status.code(), Some(1));
+    assert!(stderr(&overwrite).contains("refusing to overwrite"));
+    assert_eq!(
+        serde_json::from_str::<Value>(&std::fs::read_to_string(&manifest_path).unwrap()).unwrap()["integrity"],
+        integrity
+    );
+
+    let empty = temp_dir("plugin-scaffold-empty");
+    std::fs::create_dir_all(&empty).unwrap();
+    let missing = run(&["plugin", "build", &empty.to_string_lossy()]);
+    assert_eq!(missing.status.code(), Some(1));
+    assert!(stderr(&missing).contains("cannot read"));
+    let _ = std::fs::remove_dir_all(&dir);
+    let _ = std::fs::remove_dir_all(&out);
+    let _ = std::fs::remove_dir_all(&empty);
+}
+
+#[test]
 fn token_command_issues_signed_token_and_reports_errors() {
     let actor = "33333333-3333-3333-3333-333333333333";
     let output = run(&[

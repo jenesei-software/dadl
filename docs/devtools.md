@@ -203,6 +203,23 @@ Behavior:
   `DADL_UNKNOWN_ENTITY`, `DADL_INVALID_CONTEXT`, `DADL_INVALID_EXPRESSION`, and
   `DADL_EVAL_ERROR` (invalid models print normal diagnostics).
 
+## `dadl plugin` — external plugin scaffolding
+
+Create an external WASM plugin package and rebuild its artifact after editing
+`plugin.wat`:
+
+```bash
+cargo run -p dadl-cli -- plugin init my-plugin --id @acme/my-plugin
+cargo run -p dadl-cli -- plugin build my-plugin
+```
+
+`plugin init` writes `manifest.json`, `plugin.wat`, compiled `plugin.wasm`,
+`model.yaml`, and `README.md`; it refuses to overwrite existing files. `plugin build`
+compiles `plugin.wat`, writes the manifest `entry` artifact, and refreshes the SHA-256
+`integrity` field. Run the generated plugin with `--plugin-dir my-plugin`; see
+`docs/plugin-authoring.md` for the manifest/WASM ABI, permissions, limits, and
+troubleshooting.
+
 ## `dadl init` — project templates
 
 Create a new project directory with a valid `dadl.yaml`:
