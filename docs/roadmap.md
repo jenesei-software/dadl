@@ -95,7 +95,7 @@ manifests, resolving to a static `dist/` that matches the current site one-to-on
 | ID | Task | Notes |
 |---|---|---|
 | X-01 | Studio multi-file workspace, save-to-disk, LSP/autocomplete, breakpoint debugger | Current editor validates/evals in API |
-| X-02 | Authenticated `/api/dev/*`, runtime model watcher/hot reload | Dev endpoints disabled by default |
+| X-02 | Authenticated `/api/dev/*`, runtime model watcher/hot reload | Auth partially done in `add-dev-endpoint-auth` (optional `--dev-token`/`DADL_DEV_TOKEN` bearer on `/api/dev/*`; dev endpoints disabled by default); runtime model watcher/hot reload remains follow-up |
 | X-03 | Web runtime themes/custom components/nested layouts/token UI/permission hints | Current views table/form/card |
 | X-04 | Website SSR/SEO/OG/social previews, docs search, Mermaid diagram rendering | Current website is static SPA; Mermaid shows as code |
 | X-05 | Deployment/CI for website (GitHub Pages/static host) and browser E2E suite | Build output exists; hosting pipeline not set |

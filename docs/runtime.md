@@ -42,6 +42,7 @@ Flags:
 | `--web-dir <dir>` | Serve built web assets (404 page when present, else SPA fallback) |
 | `--token-secret <secret>` | Enable signed bearer-token auth (env `DADL_AUTH_SECRET`) |
 | `--dev-endpoints` | Enable local `/api/dev/*` endpoints (disabled by default) |
+| `--dev-token <token>` | Require bearer token on `/api/dev/*` (env `DADL_DEV_TOKEN`) |
 | `--cors-origin <origin>` | Allowed CORS origin (repeatable; env `DADL_CORS_ORIGINS` comma list) |
 | `--rate-limit-rps <n>` | Rate limit in requests/second (`0`/unset disables) |
 | `--rate-limit-per-ip` | Use independent token buckets per client IP instead of one global bucket |
@@ -263,9 +264,13 @@ per runtime process (distributed/shared limiter storage is a future extension).
 ## Developer endpoints (local Studio)
 
 When enabled with `--dev-endpoints` (or automatically by `dadl dev`), the runtime
-exposes local unauthenticated dev endpoints consumed by DADL Studio
-(`docs/studio.md`). They are independent of the active model permissions and
-`X-DADL-Actor`; do not expose them publicly without an access boundary.
+exposes local dev endpoints consumed by DADL Studio (`docs/studio.md`). They are
+independent of the active model permissions and `X-DADL-Actor`. By default they are
+unauthenticated for local workflows; set `--dev-token <token>` (or env
+`DADL_DEV_TOKEN`, or `DADL_DEV_TOKEN` for `dadl dev`) to require
+`Authorization: Bearer <token>` on all `/api/dev/*` requests (`401 UNAUTHENTICATED`
+on missing/wrong token; empty token fails startup config). Do not expose dev endpoints
+publicly without an access boundary.
 
 | Method | Path | Request / response |
 |---|---|---|

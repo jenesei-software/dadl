@@ -34,6 +34,9 @@ struct Args {
     /// Enable local `/api/dev/*` endpoints (disabled by default)
     #[arg(long)]
     dev_endpoints: bool,
+    /// Optional bearer token required on `/api/dev/*` (env DADL_DEV_TOKEN)
+    #[arg(long, env = "DADL_DEV_TOKEN")]
+    dev_token: Option<String>,
     /// Allowed CORS origin (repeatable, or env DADL_CORS_ORIGINS comma list)
     #[arg(long = "cors-origin")]
     cors_origins: Vec<String>,
@@ -103,6 +106,7 @@ async fn run() -> Result<(), RuntimeError> {
             security: SecurityOptions {
                 token_secret: resolve_token_secret(args.token_secret),
                 dev_endpoints: args.dev_endpoints,
+                dev_token: args.dev_token.filter(|token| !token.trim().is_empty()),
                 cors_origins: resolve_cors_origins(args.cors_origins),
                 rate_limit_rps: args.rate_limit_rps,
                 rate_limit_per_ip: args.rate_limit_per_ip,

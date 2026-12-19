@@ -549,6 +549,76 @@ async fn metrics_endpoint_reports_request_counters() {
 }
 
 #[tokio::test]
+async fn dev_endpoints_require_configured_bearer_token() {
+    let runtime = minimal_runtime(SecurityOptions {
+        dev_endpoints: true,
+        dev_token: Some("dev-secret".to_string()),
+        ..Default::default()
+    })
+    .await;
+    let app = runtime.router();
+    let body = json!({"source": "version: 1\napplication:\n  id: dev-auth\n  name: Dev Auth\n"});
+    let (status, _, response) = send(
+        &app,
+        Method::POST,
+        "/api/dev/check",
+        &[],
+        Some(body.clone()),
+    )
+    .await;
+    assert_eq!(status, StatusCode::UNAUTHORIZED);
+    assert_eq!(response["error"]["code"], "UNAUTHENTICATED");
+    let (status, _, _) = send(
+        &app,
+        Method::POST,
+        "/api/dev/check",
+        &[("authorization", "Bearer wrong")],
+        Some(body.clone()),
+    )
+    .await;
+    assert_eq!(status, StatusCode::UNAUTHORIZED);
+    let (status, _, response) = send(
+        &app,
+        Method::POST,
+        "/api/dev/check",
+        &[("authorization", "Bearer dev-secret")],
+        Some(body),
+    )
+    .await;
+    assert_eq!(status, StatusCode::OK);
+    assert_eq!(response["valid"], true);
+    let (status, _, _) = send(
+        &app,
+        Method::GET,
+        "/api/dev/templates",
+        &[("authorization", "Bearer dev-secret")],
+        None,
+    )
+    .await;
+    assert_eq!(status, StatusCode::OK);
+
+    let model = load_model_str(
+        "version: 1\napplication:\n  id: dev-auth-empty\n  name: Dev Auth Empty\n",
+        DocumentFormat::Yaml,
+    )
+    .unwrap();
+    let empty_token = Runtime::new(
+        Box::new(InMemoryStorage::new()),
+        model,
+        RuntimeOptions {
+            security: SecurityOptions {
+                dev_endpoints: true,
+                dev_token: Some(String::new()),
+                ..Default::default()
+            },
+            ..Default::default()
+        },
+    )
+    .await;
+    assert!(matches!(empty_token, Err(RuntimeError::Config(_))));
+}
+
+#[tokio::test]
 async fn per_ip_rate_limit_isolates_clients() {
     let runtime = minimal_runtime(SecurityOptions {
         rate_limit_rps: Some(1),

@@ -67,6 +67,16 @@ impl Runtime {
                 "token secret must not be empty".to_string(),
             ));
         }
+        if options
+            .security
+            .dev_token
+            .as_deref()
+            .is_some_and(|token| token.trim().is_empty())
+        {
+            return Err(RuntimeError::Config(
+                "dev token must not be empty".to_string(),
+            ));
+        }
         validate_cors_origins(&options.security.cors_origins)?;
         let rate_limit_per_ip = options.security.rate_limit_per_ip;
         let rate_limiter = options

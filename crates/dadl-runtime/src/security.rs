@@ -17,6 +17,8 @@ pub struct SecurityOptions {
     pub token_secret: Option<String>,
     /// Register `/api/dev/*` local developer endpoints (default false).
     pub dev_endpoints: bool,
+    /// Optional bearer token required on `/api/dev/*` when dev endpoints are enabled.
+    pub dev_token: Option<String>,
     /// Allowed CORS origins; empty disables CORS, `*` allows any origin.
     pub cors_origins: Vec<String>,
     /// Token-bucket rate limit in requests per second; unset/0 disables it.
@@ -94,6 +96,39 @@ fn allow_bucket(bucket: &mut Bucket, rate: f64, capacity: f64, now: Instant) -> 
     } else {
         false
     }
+}
+
+pub(crate) async fn dev_auth_middleware(
+    State(runtime): State<Runtime>,
+    request: Request,
+    next: Next,
+) -> Response {
+    if let Some(expected) = &runtime.inner.security.dev_token {
+        let provided = request
+            .headers()
+            .get("authorization")
+            .and_then(|value| value.to_str().ok())
+            .and_then(|value| value.strip_prefix("Bearer "));
+        let authorized = provided.is_some_and(|token| constant_time_eq(token, expected));
+        if !authorized {
+            return ApiError::unauthenticated("dev endpoint requires a valid bearer token")
+                .into_response();
+        }
+    }
+    next.run(request).await
+}
+
+fn constant_time_eq(left: &str, right: &str) -> bool {
+    let left = left.as_bytes();
+    let right = right.as_bytes();
+    let mut difference = left.len() ^ right.len();
+    let max = left.len().max(right.len());
+    for index in 0..max {
+        let a = left.get(index).copied().unwrap_or(0);
+        let b = right.get(index).copied().unwrap_or(0);
+        difference |= usize::from(a ^ b);
+    }
+    difference == 0
 }
 
 fn client_rate_key(request: &Request) -> Option<String> {

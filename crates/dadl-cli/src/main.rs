@@ -1343,6 +1343,9 @@ async fn run_dev_server(
         RuntimeOptions {
             security: SecurityOptions {
                 dev_endpoints: true,
+                dev_token: std::env::var("DADL_DEV_TOKEN")
+                    .ok()
+                    .filter(|token| !token.trim().is_empty()),
                 ..Default::default()
             },
             ..Default::default()

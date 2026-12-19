@@ -39,11 +39,16 @@ pub fn router(runtime: Runtime) -> Router {
         )
         .route("/api/entities/{entity}/{id}/history", get(history_entity));
     if runtime.inner.security.dev_endpoints {
-        router = router
+        let dev_router = Router::new()
             .route("/api/dev/templates", get(crate::dev::templates))
             .route("/api/dev/check", post(crate::dev::check))
             .route("/api/dev/graph", post(crate::dev::graph))
-            .route("/api/dev/eval", post(crate::dev::eval));
+            .route("/api/dev/eval", post(crate::dev::eval))
+            .layer(middleware::from_fn_with_state(
+                runtime.clone(),
+                crate::security::dev_auth_middleware,
+            ));
+        router = router.merge(dev_router);
     } else {
         router = router
             .route("/api/dev", any(crate::dev::disabled))
