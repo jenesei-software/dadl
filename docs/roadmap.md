@@ -1,0 +1,110 @@
+# Roadmap and Remaining Tasks
+
+Status snapshot after commit `4101edf` (runtime hardening, workflow guards/audit, and
+permission/computed query pushdown are implemented). This file is the working backlog;
+behavior changes still start as OpenSpec `sdd-loop` changes before implementation.
+
+## Declarative landing task (new north-star slice)
+
+**Goal:** describe the DADL landing page and docs site in DADL itself, with the same
+visual and behavioral fidelity as `apps/website` / `dadl.html`, using the plugin-first
+kernel.
+
+**Target:** a checked-in model (e.g. `examples/website/dadl.yaml`) enabling site/plugin
+manifests, resolving to a static `dist/` that matches the current site one-to-one:
+
+- `/`: dark `#0e0f12` stage, Bricolage Grotesque 800 wordmark, canvas particle system
+  (text rasterization, grid particles, palette, spring/virtual pointer/click physics,
+  rings, resize/font/visibility cleanup, reduced-motion static path), subtle `Docs`
+  link.
+- `/docs` and `/docs/:slug`: bundled README/docs, deterministic sidebar, Markdown
+  rendering, headings/TOC, internal `.md` link routing, external links, not-found
+  handling, dark responsive docs layout.
+- Static output compatible with `dadl-runtime --web-dir` and any static host.
+- Model declares plugins, theme/font tokens/assets, page tree, wordmark component
+  props, docs collection/routes; imperative behavior lives in plugins, not core.
+
+**Prerequisites / proposed change sequence (each one SDD change):**
+
+1. `add-plugin-kernel` — plugin manifest/registry/capability gating, missing-capability
+   diagnostics, lifecycle/lock metadata, bare-kernel behavior.
+2. `extract-standard-plugins` — wrap current data/permissions/workflows/runtime/views/
+   web runtime as standard plugins behind explicit preset; preserve existing examples.
+3. `add-site-html-plugin` — declarative HTML/CSS/JS/assets primitives, routes/pages,
+   client behavior module support, static/SPA build output (`html-js-css` escape hatch).
+4. `add-docs-plugin` — Markdown collection/rendering, docs layout/sidebar/TOC, internal
+   link routing; reusable by the website model.
+5. `add-wordmark-plugin` — canvas particle wordmark component plugin with declarative
+   props equivalent to the prototype behavior.
+6. `add-dadl-landing-example` — model + parity/visual/behavior tests + docs; serve built
+   output via `--web-dir`; optionally switch website CI/deploy to the generated model.
+
+**Definition of done for the landing task:**
+
+- [ ] Model passes plugin-aware validation; no feature works without its plugin.
+- [ ] Landing/docs DOM, styling, canvas animation parameters, reduced-motion and
+  cleanup behavior match the current `apps/website` implementation.
+- [ ] `/`, `/docs`, `/docs/:slug`, markdown links and unknown-route behavior match.
+- [ ] Production build works statically through `dadl-runtime --web-dir`.
+- [ ] Tests cover model diagnostics, build output, docs routing/rendering, wordmark
+  fallback/reduced-motion and visual parity (screenshot or DOM/style assertions).
+
+## Backlog
+
+### Platform / plugin architecture (P0–P1)
+
+| ID | Task | Notes / dependencies |
+|---|---|---|
+| P-01 | Plugin kernel: manifest, registry, capability/slot dispatch, lifecycle, lockfile | Prerequisite for default-nothing kernel |
+| P-02 | Missing-capability diagnostics and bare-kernel `dadl check` behavior | Error names section/path + suggested plugin |
+| P-03 | Extract standard plugins + explicit presets (`preset-app`, `preset-site`) | Keep current examples working via explicit plugins |
+| P-04 | Frontend/site plugin host (Node/Vite ESM plugins, components, assets, HTML/CSS/JS primitives) | Enables declarative landing |
+| P-05 | Docs plugin (Markdown collections/layout/routes/link rewriting) | Reuse/port `apps/website` docs behavior |
+| P-06 | Particle-wordmark plugin + DADL landing example + parity tests | North-star acceptance slice |
+| P-07 | External plugin loading/sandbox (WASM runtime plugins, capability permissions, integrity) | After in-repo plugin boundaries stabilize |
+| P-08 | Standard plugin docs, templates, scaffolding for plugin authors | Developer adoption |
+
+### Data Engine / PostgreSQL (P1–P2)
+
+| ID | Task | Notes |
+|---|---|---|
+| D-01 | Concurrent runtime storage sessions / remove single storage mutex bottleneck | Requires session/transaction API redesign; pool already exists |
+| D-02 | Computed-field materialization design (explicit declaration, column, invalidation) | Virtual evaluation exists; materialization unsupported |
+| D-03 | Query index/performance planning and query pushdown coverage for field-level rules | Postgres query pushdown exists; indexes/field masking pushdown optional |
+| D-04 | Real TLS-enabled PostgreSQL integration test environment for `verify-full` | Local test DB currently `ssl=off`; non-downgrade tested |
+| D-05 | Schema migration/backfill UI + configurable destructive/backfill plans outside library startup | CLI/library options exist |
+| D-06 | Stable-identity rename execution review/coverage gaps in docs | Verify remaining follow-ups in `docs/data-engine.md` |
+
+### Runtime / security / workflows (P1–P2)
+
+| ID | Task | Notes |
+|---|---|---|
+| R-01 | OIDC/JWKS, refresh/revocation, login UI for bearer-token auth | Current HMAC shared-secret tokens only |
+| R-02 | Distributed/per-IP rate limiting and optional HTTP/TLS termination configuration | Reverse proxy currently expected |
+| R-03 | Workflow non-literal transition actions, audit retention/export, history UI | Guards/audit storage/API implemented |
+| R-04 | Studio/browser E2E automation and token/login UX in web runtime | Component tests use fake API |
+| R-05 | Backend metrics/observability for pools, rules, queries | Startup errors/logs only |
+
+### Developer experience / frontends (P1–P2)
+
+| ID | Task | Notes |
+|---|---|---|
+| X-01 | Studio multi-file workspace, save-to-disk, LSP/autocomplete, breakpoint debugger | Current editor validates/evals in API |
+| X-02 | Authenticated `/api/dev/*`, runtime model watcher/hot reload | Dev endpoints disabled by default |
+| X-03 | Web runtime themes/custom components/nested layouts/token UI/permission hints | Current views table/form/card |
+| X-04 | Website SSR/SEO/OG/social previews, docs search, Mermaid diagram rendering | Current website is static SPA; Mermaid shows as code |
+| X-05 | Deployment/CI for website (GitHub Pages/static host) and browser E2E suite | Build output exists; hosting pipeline not set |
+
+### Documentation / verification follow-ups (P2)
+
+| ID | Task | Notes |
+|---|---|---|
+| Q-01 | Keep roadmap/plugin docs linked from README and website docs browser | This file + `docs/plugins.md` |
+| Q-02 | Add visual regression/parity harness for landing once plugin-built | Needed for one-to-one acceptance |
+
+## Recommended next step
+
+Start with `add-plugin-kernel` (P-01/P-02), then `extract-standard-plugins` (P-03),
+then the site/HTML/docs/wordmark plugins and landing example. The landing model is the
+acceptance test for the plugin architecture: if it cannot describe the current site
+without kernel special cases, the plugin boundaries are wrong.

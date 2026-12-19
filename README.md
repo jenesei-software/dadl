@@ -301,4 +301,7 @@ npx --yes @fission-ai/openspec@1.15.0 validate --all --strict --no-interactive
   dependency graph viewer, expression debugger, and dev/static hosting.
 - [`apps/website/`](apps/website/) - Landing page and bundled documentation browser;
   `pnpm website:dev`, `website:test`, and `website:build`.
+- [`docs/plugins.md`](docs/plugins.md) - Proposed plugin-first kernel architecture and
+  extension model; [`docs/roadmap.md`](docs/roadmap.md) - remaining backlog including
+  the declarative DADL landing task.
 - [`openspec/`](openspec/) — SDD specs, changes, and the `sdd-loop` schema.

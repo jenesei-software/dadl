@@ -1,0 +1,132 @@
+# Plugin Architecture
+
+Status: proposed direction (not implemented yet)
+
+DADL should grow into a **plugin-first kernel**: the core knows how to load a
+document, resolve plugins, validate plugin contributions, and host a build/runtime.
+Application features are contributed by plugins. A bare kernel without plugins cannot
+run an entity, expose HTTP, render a page, or store data.
+
+## Kernel boundary
+
+The kernel owns only:
+
+- generic restricted YAML/JSON document loading and diagnostics;
+- the top-level envelope (`version`, `application`, `plugins`);
+- plugin manifest/registry loading, version/capability resolution, lifecycle ordering,
+  and a lockfile/hash;
+- extension-point registration and validation dispatch;
+- build/runtime host execution and deterministic diagnostics.
+
+The kernel does **not** own entities, fields, storage, HTTP, UI, permissions,
+workflows, docs rendering, or a component library. Those live in standard plugins that
+models opt into (directly or through a named preset).
+
+A plugin-using model starts with an explicit manifest:
+
+```yaml
+version: 1
+application:
+  id: dadl-site
+  name: DADL Website
+plugins:
+  - id: "@dadl/plugin-site"
+  - id: "@dadl/plugin-html"
+  - id: "@dadl/plugin-docs"
+  - id: "@dadl/plugin-particle-wordmark"
+site:
+  # section contributed and validated by @dadl/plugin-site
+```
+
+A preset is only a convenience bundle of explicit plugins, for example
+`@dadl/preset-app` (language/data/storage/runtime/Web views) or `@dadl/preset-site`
+(site/HTML/docs/static build). The expansion is recorded in diagnostics/lock output so
+nothing is implicitly available.
+
+## Plugin manifest and capabilities
+
+Each plugin package declares:
+
+- `id`, `version`, compatible `dadl` range, dependencies;
+- contributed capabilities and extension slots;
+- configuration schema;
+- optional trust requirements (filesystem/network/env access);
+- entrypoints for build/runtime/UI targets.
+
+Illustrative manifest shape:
+
+```json
+{
+  "id": "@dadl/plugin-html",
+  "version": "0.1.0",
+  "dadl": "^0.1",
+  "capabilities": {
+    "sections": ["site.pages"],
+    "components": ["html.element", "html.asset"],
+    "buildHooks": ["render_page"],
+    "commands": ["build"]
+  },
+  "configSchema": {}
+}
+```
+
+When a model uses a section, field type, component, command, or hook that no enabled
+plugin provides, validation fails with a clear missing-capability diagnostic naming the
+section/path and a suggested plugin. This replaces hardcoded "unknown property" errors
+with capability-aware diagnostics.
+
+## Extension points
+
+Plugins may contribute any combination of:
+
+- **Language/model**: document sections, field types, constraints, computed-expression
+  functions, validation rules, workflow/permission extensions.
+- **Data/runtime**: storage adapters, auth providers, HTTP routes/middleware, workflow
+  actions, jobs/events, audit sinks.
+- **Frontend/UI**: page kinds, HTML element primitives, components, CSS/theme tokens,
+  assets/fonts, client behavior modules, routes, data bindings.
+- **Build/tooling**: CLI commands, renderers/static-site generation, dev-server
+  middleware, Studio panels/languages, templates, deploy targets.
+
+Examples of a useful standard set:
+
+| Plugin | Contributes |
+|---|---|
+| `@dadl/plugin-data-core` | `entities`, fields, constraints, computed fields/dependency graph |
+| `@dadl/plugin-storage-memory` / `-postgres` | storage port adapters |
+| `@dadl/plugin-permissions` | role/record/field policy sections and enforcement |
+| `@dadl/plugin-workflows` | workflow sections, guards, audit |
+| `@dadl/plugin-runtime-http` | runtime HTTP server, CRUD/query endpoints, security |
+| `@dadl/plugin-views` + `@dadl/plugin-web-runtime` | declarative table/form/card views and React renderer |
+| `@dadl/plugin-html` | `html`, `css`, `js`, assets and arbitrary HTML primitives/escape hatches |
+| `@dadl/plugin-site` | routes/pages, SPA/static build, hosting output |
+| `@dadl/plugin-docs` | Markdown collections, docs layout/sidebar/TOC/link routing |
+| `@dadl/plugin-particle-wordmark` | canvas particle-wordmark component and behavior |
+
+## Loading and isolation tiers
+
+1. **In-repo/static plugins (first implementation slice)**: Rust plugin traits/crates
+   and TS/ESM frontend plugin modules registered through a manifest. Extract existing
+   features behind plugin boundaries while keeping one fast workspace build.
+2. **External JS/TS UI/build plugins**: packages loaded by the Node/Vite build host for
+   components, assets, and renderers (the natural home for `html-js-css` and canvas
+   components).
+3. **Sandboxed runtime plugins (later)**: WASM components (e.g. wasmtime) for portable
+   third-party runtime/storage/auth extensions with explicit capabilities and
+   deterministic lock hashes.
+4. **Arbitrary language plugins (optional later)**: process protocol/JSON-RPC for
+   tools/deployers that do not need in-process runtime access.
+
+Security/trust is explicit at every tier: plugins declare capabilities/permissions,
+lockfiles pin integrity, and build/runtime hosts reject undeclared side effects.
+
+## Consequences
+
+- A DADL model is portable only with its plugin manifest; diagnostics make missing
+  plugins explicit.
+- Existing DADL applications continue through an explicit `@dadl/preset-app` or
+  standard plugin list; no silent built-in features.
+- Landing-page features become ordinary plugins (HTML primitives, site routes/docs,
+  particle-wordmark component) instead of special cases in the kernel.
+- The kernel stays small enough to audit; arbitrary visuals/behaviors ship as plugins
+  rather than expanding the core language forever.
