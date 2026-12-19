@@ -50,9 +50,11 @@ Flags:
 | `--database-tls-mode <mode>` | `disable` (default), `require`, or `verify-full` (env `DADL_DATABASE_TLS_MODE`) |
 | `--database-ca-cert <path>` | Optional PEM CA certificate for `verify-full` only (env `DADL_DATABASE_CA_CERT`) |
 
-The binary has no backfill-value CLI flag; library users can supply
-`RuntimeOptions.backfills` (`BTreeMap<String, DataValue>`, keyed by
-`"<entity>.<field>"`).
+The runtime binary itself applies migrations at startup; use
+`dadl migrate <model>` (see `docs/devtools.md`) to preview/apply plans with
+`--dry-run`, `--allow-destructive`, and repeatable `--backfill entity.field=value`
+flags. Library users can supply `RuntimeOptions.backfills` (`BTreeMap<String,
+DataValue>`, keyed by `"<entity>.<field>"`).
 
 ### Database pool and TLS
 
@@ -461,5 +463,6 @@ CLI parity/inspect, and PostgreSQL schema validation tests.
 - PostgreSQL requests use independent per-request storage sessions over the connection
   pool (pool size bounds concurrency); `InMemoryStorage` remains serialized by the
   runtime mutex. HTTP server TLS termination is still expected at a reverse proxy.
-- Backfill values and destructive opt-in are configured at library startup; no
-  workflow-driven schema migration UI.
+- Backfill values and destructive opt-in are available through the `dadl migrate`
+  preview/apply CLI (`--dry-run`, `--allow-destructive`, `--backfill`); an interactive
+  workflow/Studio migration UI remains a follow-up.

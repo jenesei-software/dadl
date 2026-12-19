@@ -220,6 +220,36 @@ compiles `plugin.wat`, writes the manifest `entry` artifact, and refreshes the S
 `docs/plugin-authoring.md` for the manifest/WASM ABI, permissions, limits, and
 troubleshooting.
 
+## `dadl migrate` — schema migration preview/apply
+
+Plan and apply PostgreSQL schema migrations outside server startup:
+
+```bash
+# preview only (no schema/migration writes)
+cargo run -p dadl-cli -- migrate examples/issue-tracker/dadl.yaml \
+  --database-url postgres://postgres:postgres@localhost:55432/dadl_test \
+  --dry-run --format json
+
+# apply, supplying a required-field backfill value
+cargo run -p dadl-cli -- migrate model.yaml \
+  --database-url postgres://postgres:postgres@localhost:55432/dadl_test \
+  --backfill note.status=active --format json
+
+# opt in to destructive drops
+cargo run -p dadl-cli -- migrate model.yaml \
+  --database-url postgres://postgres:postgres@localhost:55432/dadl_test \
+  --allow-destructive
+```
+
+Flags include `--app-id` (default model `application.id`), `--dry-run`,
+`--allow-destructive`, repeatable `--backfill entity.field=value` (boolean/integer/
+quoted-string/bare-string scalars), `--format human|json`, and the shared
+`--database-*` pool/TLS options. Identical active content (ignoring version) succeeds
+as an up-to-date no-op; changed models bump target version (`active.version + 1`) and
+apply via `SchemaPlanner::plan_with_backfills`. Connection/plan/apply errors exit `1`
+with JSON error `{valid:false,error:{code:"DADL_MIGRATION_ERROR",message}}` or human
+error. An interactive workflow/Studio migration UI remains future work.
+
 ## `dadl init` — project templates
 
 Create a new project directory with a valid `dadl.yaml`:

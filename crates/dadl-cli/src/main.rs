@@ -1,6 +1,9 @@
 use clap::{Parser, Subcommand, ValueEnum};
 use dadl_analyzer::{CheckResult, check_document_with_registry};
-use dadl_data::{DataValue, NewRecord, PageRequest, Query, StoragePort};
+use dadl_data::{
+    ApplyOptions, BackfillTransformation, ChangeClass, DataValue, NewRecord, PageRequest, Query,
+    SchemaChange, SchemaChangeKind, SchemaPlan, SchemaPlanner, StoragePort,
+};
 use dadl_data_postgres::{PostgresOptions, PostgresStorage};
 use dadl_devtools::{
     GraphReport, InspectReport, ToolError, build_plugin_wat, dependency_graph, evaluate_expression,
@@ -109,6 +112,31 @@ enum Commands {
     Plugin {
         #[command(subcommand)]
         command: PluginCommands,
+    },
+    /// Preview or apply PostgreSQL schema migrations/backfills
+    Migrate {
+        /// Path to a .yaml, .yml, or .json DADL document
+        path: PathBuf,
+        /// PostgreSQL connection URL
+        #[arg(long)]
+        database_url: String,
+        /// Application id (defaults to model application.id)
+        #[arg(long)]
+        app_id: Option<String>,
+        /// Print the planned changes without applying them
+        #[arg(long)]
+        dry_run: bool,
+        /// Allow destructive schema changes (drops)
+        #[arg(long)]
+        allow_destructive: bool,
+        /// Required-field fill value as `entity.field=value` (repeatable)
+        #[arg(long = "backfill")]
+        backfill: Vec<String>,
+        /// Output format
+        #[arg(long, value_enum, default_value_t = OutputFormat::Human)]
+        format: OutputFormat,
+        #[command(flatten)]
+        database_options: DatabaseOptionsArgs,
     },
     /// Issue a signed bearer token for an actor UUID
     Token {
@@ -647,6 +675,279 @@ fn run_eval(
             ExitCode::from(1)
         }
     }
+}
+
+fn canonical_model_without_version(model: &ApplicationModel) -> String {
+    let mut normalized = model.clone();
+    normalized.version = 0;
+    normalized.to_canonical_json()
+}
+
+fn parse_backfill_value(raw: &str) -> DataValue {
+    match raw {
+        "true" => DataValue::Boolean(true),
+        "false" => DataValue::Boolean(false),
+        "null" => DataValue::Null,
+        _ => {
+            if let Ok(value) = raw.parse::<i64>() {
+                DataValue::Integer(value)
+            } else if raw.starts_with('"') {
+                serde_json::from_str::<String>(raw)
+                    .map(DataValue::String)
+                    .unwrap_or_else(|_| DataValue::String(raw.to_string()))
+            } else {
+                DataValue::String(raw.to_string())
+            }
+        }
+    }
+}
+
+fn parse_backfills(items: &[String]) -> Result<BTreeMap<String, DataValue>, String> {
+    let mut backfills = BTreeMap::new();
+    for item in items {
+        let Some((key, raw)) = item.split_once('=') else {
+            return Err(format!(
+                "invalid backfill `{item}`: expected `entity.field=value`"
+            ));
+        };
+        if key.trim().is_empty() || !key.contains('.') {
+            return Err(format!(
+                "invalid backfill key `{key}`: expected `entity.field`"
+            ));
+        }
+        backfills.insert(key.trim().to_string(), parse_backfill_value(raw));
+    }
+    Ok(backfills)
+}
+
+fn change_class_name(class: ChangeClass) -> &'static str {
+    match class {
+        ChangeClass::Additive => "additive",
+        ChangeClass::Backfill => "backfill",
+        ChangeClass::Destructive => "destructive",
+    }
+}
+
+fn schema_change_json(change: &SchemaChange) -> serde_json::Value {
+    let (kind, entity, field, detail) = match &change.kind {
+        SchemaChangeKind::CreateEntity { entity } => ("create_entity", entity.clone(), None, None),
+        SchemaChangeKind::AddField { entity, field } => {
+            ("add_field", entity.clone(), Some(field.clone()), None)
+        }
+        SchemaChangeKind::DropField { entity, field } => {
+            ("drop_field", entity.clone(), Some(field.clone()), None)
+        }
+        SchemaChangeKind::DropEntity { entity } => ("drop_entity", entity.clone(), None, None),
+        SchemaChangeKind::RenameEntity { from, to } => (
+            "rename_entity",
+            from.clone(),
+            None,
+            Some(format!("{from} -> {to}")),
+        ),
+        SchemaChangeKind::RenameField { entity, from, to } => (
+            "rename_field",
+            entity.clone(),
+            Some(from.clone()),
+            Some(format!("{from} -> {to}")),
+        ),
+        SchemaChangeKind::AlterField {
+            entity,
+            field,
+            change,
+        } => (
+            "alter_field",
+            entity.clone(),
+            Some(field.clone()),
+            Some(format!("{change:?}")),
+        ),
+    };
+    let transformation =
+        change
+            .transformation
+            .as_ref()
+            .map(|transformation| match transformation {
+                BackfillTransformation::Convert { from, to } => format!("convert:{from:?}->{to:?}"),
+                BackfillTransformation::FillNulls => "fill_nulls".to_string(),
+                BackfillTransformation::FillWith(value) => format!("fill_with:{value:?}"),
+                BackfillTransformation::Validate => "validate".to_string(),
+                BackfillTransformation::RebuildConstraint => "rebuild_constraint".to_string(),
+            });
+    let mut object = serde_json::Map::new();
+    object.insert("class".to_string(), json!(change_class_name(change.class)));
+    object.insert("kind".to_string(), json!(kind));
+    object.insert("entity".to_string(), json!(entity));
+    if let Some(field) = field {
+        object.insert("field".to_string(), json!(field));
+    }
+    if let Some(detail) = detail {
+        object.insert("detail".to_string(), json!(detail));
+    }
+    if let Some(transformation) = transformation {
+        object.insert("transformation".to_string(), json!(transformation));
+    }
+    serde_json::Value::Object(object)
+}
+
+fn schema_plan_json(plan: &SchemaPlan) -> serde_json::Value {
+    json!({
+        "from_version": plan.from_version,
+        "to_version": plan.to_version,
+        "plan_hash": plan.plan_hash,
+        "changes": plan.changes.iter().map(schema_change_json).collect::<Vec<_>>(),
+    })
+}
+
+fn migration_error(message: String, format: OutputFormat) -> ExitCode {
+    emit_tool_error(&ToolError::new("DADL_MIGRATION_ERROR", message), format);
+    ExitCode::from(1)
+}
+
+#[allow(clippy::too_many_arguments)]
+fn run_migrate(
+    path: &PathBuf,
+    database_url: &str,
+    app_id: Option<String>,
+    dry_run: bool,
+    allow_destructive: bool,
+    backfill: &[String],
+    format: OutputFormat,
+    database_options: &DatabaseOptionsArgs,
+    plugin_dirs: &[PathBuf],
+) -> ExitCode {
+    let model = match load_valid_model(path, format, plugin_dirs) {
+        Ok(model) => model,
+        Err(code) => return code,
+    };
+    let options = match database_options.resolve() {
+        Ok(options) => options,
+        Err(message) => return migration_error(message, format),
+    };
+    let backfills = match parse_backfills(backfill) {
+        Ok(backfills) => backfills,
+        Err(message) => return migration_error(message, format),
+    };
+    let runtime = match tokio::runtime::Builder::new_current_thread()
+        .enable_all()
+        .build()
+    {
+        Ok(runtime) => runtime,
+        Err(error) => {
+            return migration_error(format!("cannot create tokio runtime: {error}"), format);
+        }
+    };
+    runtime.block_on(async move {
+        let app_id = app_id.unwrap_or_else(|| model.application.id.clone());
+        let mut storage =
+            match PostgresStorage::connect_with_options(database_url, &app_id, options).await {
+                Ok(storage) => storage,
+                Err(error) => {
+                    return migration_error(format!("cannot connect to database: {error}"), format);
+                }
+            };
+        let state = match storage.schema_state().await {
+            Ok(state) => state,
+            Err(error) => {
+                return migration_error(format!("cannot read schema state: {error}"), format);
+            }
+        };
+        let active = state.active_model;
+        if active.as_ref().is_some_and(|active_model| {
+            canonical_model_without_version(active_model) == canonical_model_without_version(&model)
+        }) {
+            let active_version = active.as_ref().map(|active_model| active_model.version);
+            match format {
+                OutputFormat::Human => println!(
+                    "Schema is up to date (app: {app_id}, version: {})",
+                    active_version.map_or_else(|| "none".to_string(), |v| v.to_string())
+                ),
+                OutputFormat::Json => println!(
+                    "{}",
+                    json!({
+                        "valid": true,
+                        "up_to_date": true,
+                        "dry_run": dry_run,
+                        "applied": false,
+                        "app_id": app_id,
+                        "active_version": active_version,
+                        "migrations": state.migrations.len(),
+                    })
+                ),
+            }
+            return ExitCode::SUCCESS;
+        }
+        let mut target = model.clone();
+        if let Some(active_model) = &active {
+            target.version = match active_model.version.checked_add(1) {
+                Some(version) => version,
+                None => {
+                    return migration_error("model version overflow".to_string(), format);
+                }
+            };
+        }
+        let plan = SchemaPlanner::plan_with_backfills(active.as_ref(), &target, &backfills);
+        let plan_value = schema_plan_json(&plan);
+        if dry_run {
+            match format {
+                OutputFormat::Human => {
+                    println!(
+                        "Plan: {app_id}: {:?} -> {} ({})",
+                        plan.from_version, plan.to_version, plan.plan_hash
+                    );
+                    for change in &plan.changes {
+                        println!("- [{}] {:?}", change_class_name(change.class), change.kind);
+                    }
+                    println!("Dry run: no changes applied");
+                }
+                OutputFormat::Json => println!(
+                    "{}",
+                    json!({
+                        "valid": true,
+                        "up_to_date": false,
+                        "dry_run": true,
+                        "applied": false,
+                        "app_id": app_id,
+                        "plan": plan_value,
+                    })
+                ),
+            }
+            return ExitCode::SUCCESS;
+        }
+        match storage
+            .apply_schema_plan(plan, ApplyOptions { allow_destructive })
+            .await
+        {
+            Ok(record) => {
+                match format {
+                    OutputFormat::Human => {
+                        println!(
+                            "Applied migration for {app_id}: {:?} -> {} ({})",
+                            record.from_version, record.to_version, record.plan_hash
+                        );
+                    }
+                    OutputFormat::Json => println!(
+                        "{}",
+                        json!({
+                            "valid": true,
+                            "up_to_date": false,
+                            "dry_run": false,
+                            "applied": true,
+                            "app_id": app_id,
+                            "plan": plan_value,
+                            "migration": {
+                                "from_version": record.from_version,
+                                "to_version": record.to_version,
+                                "plan_hash": record.plan_hash,
+                                "status": format!("{:?}", record.status).to_ascii_lowercase(),
+                                "message": record.message,
+                            },
+                        })
+                    ),
+                }
+                ExitCode::SUCCESS
+            }
+            Err(error) => migration_error(format!("migration apply failed: {error}"), format),
+        }
+    })
 }
 
 fn run_plugin_command(command: PluginCommands) -> ExitCode {
@@ -1469,6 +1770,26 @@ fn main() -> ExitCode {
         } => run_init(&directory, template),
         Commands::Plugins { model, format } => run_plugins(model, format, &plugin_dirs),
         Commands::Plugin { command } => run_plugin_command(command),
+        Commands::Migrate {
+            path,
+            database_url,
+            app_id,
+            dry_run,
+            allow_destructive,
+            backfill,
+            format,
+            database_options,
+        } => run_migrate(
+            &path,
+            &database_url,
+            app_id,
+            dry_run,
+            allow_destructive,
+            &backfill,
+            format,
+            &database_options,
+            &plugin_dirs,
+        ),
         Commands::Token {
             actor,
             secret,
