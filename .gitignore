@@ -3,3 +3,4 @@ node_modules/
 /apps/web-runtime/dist/
 /apps/studio/dist/
 /apps/website/dist/
+/examples/website/dist/
