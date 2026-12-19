@@ -1,0 +1,134 @@
+use serde_json::Value;
+use std::path::PathBuf;
+use std::process::{Command, Output};
+use std::time::{SystemTime, UNIX_EPOCH};
+
+fn bin() -> &'static str {
+    env!("CARGO_BIN_EXE_dadl")
+}
+
+fn workspace_root() -> PathBuf {
+    PathBuf::from(env!("CARGO_MANIFEST_DIR"))
+        .parent()
+        .expect("crates dir")
+        .parent()
+        .expect("workspace root")
+        .to_path_buf()
+}
+
+fn run(args: &[&str]) -> Output {
+    Command::new(bin())
+        .current_dir(workspace_root())
+        .args(args)
+        .output()
+        .expect("dadl binary runs")
+}
+
+fn stdout(output: &Output) -> String {
+    String::from_utf8_lossy(&output.stdout).into_owned()
+}
+
+fn stderr(output: &Output) -> String {
+    String::from_utf8_lossy(&output.stderr).into_owned()
+}
+
+fn temp_model(label: &str, source: &str) -> PathBuf {
+    let nanos = SystemTime::now()
+        .duration_since(UNIX_EPOCH)
+        .expect("clock")
+        .as_nanos();
+    let path = std::env::temp_dir().join(format!(
+        "dadl-plugins-{label}-{}-{nanos}.yaml",
+        std::process::id()
+    ));
+    std::fs::write(&path, source).expect("write temp model");
+    path
+}
+
+#[test]
+fn plugins_lists_registry_in_human_and_json() {
+    let human = run(&["plugins"]);
+    assert_eq!(human.status.code(), Some(0), "{}", stderr(&human));
+    let text = stdout(&human);
+    assert!(text.contains("Available plugins:"));
+    assert!(text.contains("@dadl/plugin-data-core@0.1.0"));
+    assert!(text.contains("sections=entities"));
+    assert!(text.contains("@dadl/preset-app@0.1.0"));
+    assert!(text.contains("includes=@dadl/plugin-data-core"));
+
+    let json_output = run(&["plugins", "--format", "json"]);
+    assert_eq!(
+        json_output.status.code(),
+        Some(0),
+        "{}",
+        stderr(&json_output)
+    );
+    let report: Value = serde_json::from_str(&stdout(&json_output)).unwrap();
+    let plugins = report["plugins"].as_array().unwrap();
+    assert_eq!(plugins.len(), 5);
+    assert_eq!(plugins[0]["id"], "@dadl/plugin-data-core");
+    assert_eq!(plugins[0]["sections"][0], "entities");
+    assert_eq!(plugins[4]["id"], "@dadl/preset-app");
+}
+
+#[test]
+fn plugins_resolves_model_and_emits_lock_hash() {
+    let model = workspace_root().join("examples/issue-tracker/dadl.yaml");
+    let model_arg = model.to_string_lossy().into_owned();
+    let json_output = run(&["plugins", "--model", &model_arg, "--format", "json"]);
+    assert_eq!(
+        json_output.status.code(),
+        Some(0),
+        "{}",
+        stderr(&json_output)
+    );
+    let report: Value = serde_json::from_str(&stdout(&json_output)).unwrap();
+    assert_eq!(report["valid"], true);
+    let ids: Vec<&str> = report["plugins"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .map(|plugin| plugin["id"].as_str().unwrap())
+        .collect();
+    assert_eq!(
+        ids,
+        vec![
+            "@dadl/plugin-data-core",
+            "@dadl/plugin-permissions",
+            "@dadl/plugin-workflows",
+            "@dadl/plugin-views",
+            "@dadl/preset-app",
+        ]
+    );
+    let lock_hash = report["lock_hash"].as_str().unwrap();
+    assert!(lock_hash.starts_with("sha256:"));
+    let repeat = run(&["plugins", "--model", &model_arg, "--format", "json"]);
+    assert_eq!(stdout(&repeat), stdout(&json_output));
+
+    let human = run(&["plugins", "--model", &model_arg]);
+    assert_eq!(human.status.code(), Some(0), "{}", stderr(&human));
+    let text = stdout(&human);
+    assert!(text.contains("Resolved plugins:"));
+    assert!(text.contains("Lock hash: sha256:"));
+}
+
+#[test]
+fn plugins_reports_unknown_plugin_and_fails_nonzero() {
+    let path = temp_model(
+        "unknown",
+        "version: 1\napplication:\n  id: bad\n  name: Bad\nplugins:\n  - \"@dadl/missing\"\n",
+    );
+    let path_arg = path.to_string_lossy().into_owned();
+    let human = run(&["plugins", "--model", &path_arg]);
+    assert_eq!(human.status.code(), Some(1));
+    let text = stderr(&human);
+    assert!(text.contains("plugins.0"), "{text}");
+    assert!(text.contains("DADL_UNKNOWN_PLUGIN"), "{text}");
+
+    let json_output = run(&["plugins", "--model", &path_arg, "--format", "json"]);
+    assert_eq!(json_output.status.code(), Some(1));
+    let report: Value = serde_json::from_str(&stdout(&json_output)).unwrap();
+    assert_eq!(report["valid"], false);
+    assert_eq!(report["diagnostics"][0]["code"], "DADL_UNKNOWN_PLUGIN");
+    let _ = std::fs::remove_file(path);
+}

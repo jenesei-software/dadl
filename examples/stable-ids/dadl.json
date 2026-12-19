@@ -1,5 +1,6 @@
 {
   "version": 1,
+  "plugins": ["@dadl/preset-app"],
   "application": {
     "id": "stable-ids",
     "name": "Stable IDs"

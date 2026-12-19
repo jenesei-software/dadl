@@ -186,6 +186,8 @@ async fn seeded_issue_tracker_runtime(security: SecurityOptions) -> (Runtime, Uu
 async fn minimal_runtime(security: SecurityOptions) -> Runtime {
     let source = r#"
 version: 1
+plugins:
+  - "@dadl/preset-app"
 application:
   id: security-demo
   name: Security Demo
@@ -458,6 +460,8 @@ async fn cors_allowlist_and_preflight() {
     let invalid_model = load_model_str(
         r#"
 version: 1
+plugins:
+  - "@dadl/preset-app"
 application:
   id: invalid-cors
   name: Invalid CORS

@@ -14,6 +14,25 @@ cargo run -p dadl-cli -- check examples/issue-tracker/dadl.yaml --format json
 cargo run -p dadl-cli -- check examples/issue-tracker/dadl.yaml --print-model
 ```
 
+## `dadl plugins` — plugin registry and lock metadata
+
+List registered plugin manifests or resolve a model's plugin declarations/lock hash:
+
+```bash
+cargo run -p dadl-cli -- plugins
+cargo run -p dadl-cli -- plugins --format json
+cargo run -p dadl-cli -- plugins --model examples/issue-tracker/dadl.yaml
+cargo run -p dadl-cli -- plugins --model examples/issue-tracker/dadl.yaml --format json
+```
+
+Without `--model`, human output lists each plugin `id@version`, description,
+sections/includes/requires; JSON emits `{ "plugins": [manifest...] }`. With `--model`,
+the model document is parsed and its `plugins` declarations are resolved against the
+standard registry (preset/dependency expansion) and output includes resolved plugins
+and `lock_hash` (`sha256:...` over ordered id/version/config material). Resolution
+errors print diagnostics (human path/message/code or JSON `{valid:false,diagnostics}`)
+and exit `1`.
+
 ## `dadl dev` — one-command demo bootstrap
 
 Start model + PostgreSQL + UI + seeded demo actor in one command:

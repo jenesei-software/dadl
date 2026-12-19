@@ -9,6 +9,8 @@ use uuid::Uuid;
 fn model_source() -> &'static str {
     r#"
 version: 1
+plugins:
+  - "@dadl/preset-app"
 application:
   id: web-hosting
   name: Web Hosting

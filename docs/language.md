@@ -6,8 +6,8 @@ restricted YAML/JSON input profile.
 
 ## Document root
 
-A document is a mapping with these required root keys and optional `permissions` and
-`workflows` sections:
+A document is a mapping with required `version` and `application`, optional `plugins`,
+and feature sections contributed by enabled plugins:
 
 ```yaml
 version: 1
@@ -16,10 +16,13 @@ application:
   id: issue-tracker   # ^[a-z][a-z0-9-]*$
   name: Issue Tracker # non-empty string
 
+plugins:
+  - "@dadl/preset-app"  # enables data-core, permissions, workflows, views
+
 entities:
   # non-empty mapping of entity names to entity definitions
 
-# optional:
+# enabled by preset-app plugins:
 # permissions: { ... }
 # workflows: { ... }
 # views: { ... }
@@ -27,11 +30,21 @@ entities:
 
 - `version` is required and MUST be the integer `1`.
 - `application` is required and has only `id` and `name`.
-- `entities` is required, non-empty, and each entity has `fields` and optional `id`.
+- `plugins` is optional; entries are plugin id strings or mappings
+  `{id, version?, config?}` (semver requirement + opaque config). A bare envelope
+  without plugins/feature sections is valid.
+- The kernel provides no built-in features: `entities`, `permissions`, `workflows`, and
+  `views` are enabled by `@dadl/preset-app` or explicit plugins such as
+  `@dadl/plugin-data-core` / `@dadl/plugin-permissions`. Missing providers report
+  `DADL_MISSING_CAPABILITY` at the section path; unknown plugin ids report
+  `DADL_UNKNOWN_PLUGIN`; malformed/duplicate/version-incompatible plugins report
+  `DADL_INVALID_PLUGIN`. Presets/dependencies expand in deterministic order with a
+  stable lock hash (`dadl plugins --model <path>`).
+- `entities` is required/non-empty when the data-core capability is enabled and each
+  entity has `fields` and optional `id`.
 - Unknown keys at the root, in `application`, in an entity, or in a field are rejected.
 - Out-of-scope concepts such as storage settings, Studio definitions, and other future
-  platform layers are rejected as unknown properties. Optional `permissions`,
-  `workflows`, and `views` are supported as described below.
+  platform layers are rejected as unknown properties unless provided by a plugin.
 
 ## Entity and field names
 

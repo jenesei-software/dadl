@@ -1,5 +1,6 @@
 {
   "version": 1,
+  "plugins": ["@dadl/preset-app"],
   "application": {
     "id": "issue-tracker",
     "name": "Issue Tracker"

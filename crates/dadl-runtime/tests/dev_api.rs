@@ -9,6 +9,8 @@ use tower::ServiceExt;
 
 const DEV_SOURCE: &str = r#"
 version: 1
+plugins:
+  - "@dadl/preset-app"
 application:
   id: dev-demo
   name: Dev Demo
@@ -99,7 +101,7 @@ async fn dev_check_and_templates_endpoints() {
         &app,
         Method::POST,
         "/api/dev/check",
-        Some(json!({"source": "version: 2\napplication:\n  id: x\n  name: X\nentities:\n  a:\n    fields:\n      t:\n        type: string\n"})),
+        Some(json!({"source": "version: 2\nplugins:\n  - \"@dadl/preset-app\"\napplication:\n  id: x\n  name: X\nentities:\n  a:\n    fields:\n      t:\n        type: string\n"})),
     )
     .await;
     assert_eq!(status, StatusCode::OK);
@@ -200,7 +202,7 @@ async fn dev_graph_and_eval_endpoints() {
         Method::POST,
         "/api/dev/eval",
         Some(json!({
-            "source": "version: 2\napplication:\n  id: x\n  name: X\nentities:\n  a:\n    fields:\n      t:\n        type: string\n",
+            "source": "version: 2\nplugins:\n  - \"@dadl/preset-app\"\napplication:\n  id: x\n  name: X\nentities:\n  a:\n    fields:\n      t:\n        type: string\n",
             "entity": "a",
             "expression": "t",
         })),

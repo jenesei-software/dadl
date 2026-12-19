@@ -594,6 +594,8 @@ async fn permissions_enforce_issue_tracker_roles() {
 async fn permissions_revision_and_wildcard_policy_apply() {
     let model_a_source = r#"
 version: 1
+plugins:
+  - "@dadl/preset-app"
 application:
   id: permissions-sync
   name: Permissions Sync
@@ -732,6 +734,8 @@ permissions:
 async fn open_model_without_permissions_requires_no_actor() {
     let source = r#"
 version: 1
+plugins:
+  - "@dadl/preset-app"
 application:
   id: open
   name: Open
@@ -887,6 +891,8 @@ async fn workflow_enforcement_and_role_rules() {
 async fn workflow_actions_apply_without_permissions() {
     let source = r#"
 version: 1
+plugins:
+  - "@dadl/preset-app"
 application:
   id: workflow-open
   name: Workflow Open
@@ -973,6 +979,8 @@ workflows:
 async fn workflow_guards_and_audit_history() {
     let source = r#"
 version: 1
+plugins:
+  - "@dadl/preset-app"
 application:
   id: workflow-audit
   name: Workflow Audit
@@ -1238,6 +1246,8 @@ workflows:
 async fn failed_transaction_discards_workflow_audit() {
     let source = r#"
 version: 1
+plugins:
+  - "@dadl/preset-app"
 application:
   id: audit-rollback
   name: Audit Rollback
@@ -1316,6 +1326,8 @@ workflows:
 async fn json_type_mapping_round_trips_and_reports_errors() {
     let source = r#"
 version: 1
+plugins:
+  - "@dadl/preset-app"
 application:
   id: types
   name: Types
@@ -1471,6 +1483,8 @@ entities:
 async fn computed_chains_nested_references_and_cycles_evaluate() {
     let source = r#"
 version: 1
+plugins:
+  - "@dadl/preset-app"
 application:
   id: chain
   name: Chain
@@ -1714,6 +1728,8 @@ impl StoragePort for SharedStorage {
 
 const BASE_MODEL: &str = r#"
 version: 1
+plugins:
+  - "@dadl/preset-app"
 application:
   id: sync
   name: Sync
@@ -1807,6 +1823,8 @@ async fn startup_schema_sync_skips_identical_and_upgrades_model() {
 
     let invalid_source = r#"
 version: 1
+plugins:
+  - "@dadl/preset-app"
 application:
   id: bad
   name: Bad

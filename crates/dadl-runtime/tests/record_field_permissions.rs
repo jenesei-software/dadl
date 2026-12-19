@@ -17,6 +17,8 @@ use tower::ServiceExt;
 
 const MODEL_SOURCE: &str = r#"
 version: 1
+plugins:
+  - "@dadl/preset-app"
 application:
   id: record-permissions
   name: Record Permissions

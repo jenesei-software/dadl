@@ -1,0 +1,845 @@
+//! Plugin-first DADL kernel: manifests, capability resolution, and lock metadata.
+
+use dadl_model::Diagnostic;
+use dadl_parser::RawValue;
+use semver::{Version, VersionReq};
+use serde::Serialize;
+use serde_json::{Map, Value};
+use sha2::{Digest, Sha256};
+use std::collections::{BTreeMap, BTreeSet};
+
+pub const KERNEL_VERSION: &str = "0.1.0";
+
+/// Capability descriptor for a plugin manifest.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize)]
+pub struct PluginCapabilities {
+    pub sections: Vec<String>,
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub components: Vec<String>,
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub commands: Vec<String>,
+}
+
+impl PluginCapabilities {
+    pub fn sections(sections: &[&str]) -> Self {
+        Self {
+            sections: sections.iter().map(|section| section.to_string()).collect(),
+            components: Vec::new(),
+            commands: Vec::new(),
+        }
+    }
+}
+
+/// Static plugin manifest registered in the kernel.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize)]
+pub struct PluginManifest {
+    pub id: String,
+    pub version: String,
+    pub dadl: String,
+    pub description: String,
+    #[serde(flatten)]
+    pub capabilities: PluginCapabilities,
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub includes: Vec<String>,
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub requires: Vec<String>,
+}
+
+impl PluginManifest {
+    pub fn new(
+        id: impl Into<String>,
+        version: impl Into<String>,
+        dadl: impl Into<String>,
+        description: impl Into<String>,
+        sections: &[&str],
+    ) -> Self {
+        Self {
+            id: id.into(),
+            version: version.into(),
+            dadl: dadl.into(),
+            description: description.into(),
+            capabilities: PluginCapabilities::sections(sections),
+            includes: Vec::new(),
+            requires: Vec::new(),
+        }
+    }
+
+    pub fn with_includes(mut self, includes: &[&str]) -> Self {
+        self.includes = includes.iter().map(|id| id.to_string()).collect();
+        self
+    }
+
+    pub fn with_requires(mut self, requires: &[&str]) -> Self {
+        self.requires = requires.iter().map(|id| id.to_string()).collect();
+        self
+    }
+}
+
+/// Declared plugin entry in a model's `plugins` sequence.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct PluginDeclaration {
+    pub id: String,
+    pub version: Option<String>,
+    pub config: Option<Value>,
+}
+
+/// One plugin resolved from a model declaration (including preset/dependency expansion).
+#[derive(Debug, Clone, PartialEq, Eq, Serialize)]
+pub struct ResolvedPlugin {
+    pub id: String,
+    pub version: String,
+    pub description: String,
+    #[serde(flatten)]
+    pub capabilities: PluginCapabilities,
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub includes: Vec<String>,
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub requires: Vec<String>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub config: Option<Value>,
+}
+
+/// Result of resolving a model's plugin declarations.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct ResolvedPlugins {
+    pub plugins: Vec<ResolvedPlugin>,
+    pub lock_hash: String,
+    pub lock_lines: Vec<String>,
+}
+
+impl ResolvedPlugins {
+    pub fn ids(&self) -> Vec<String> {
+        self.plugins
+            .iter()
+            .map(|plugin| plugin.id.clone())
+            .collect()
+    }
+
+    pub fn provides_section(&self, section: &str) -> bool {
+        self.plugins
+            .iter()
+            .any(|plugin| plugin.capabilities.sections.iter().any(|s| s == section))
+    }
+
+    pub fn section_providers(&self, section: &str) -> Vec<String> {
+        self.plugins
+            .iter()
+            .filter(|plugin| plugin.capabilities.sections.iter().any(|s| s == section))
+            .map(|plugin| plugin.id.clone())
+            .collect()
+    }
+}
+
+/// Kernel resolution result including diagnostics.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct KernelResolution {
+    pub resolved: ResolvedPlugins,
+    pub diagnostics: Vec<Diagnostic>,
+}
+
+impl KernelResolution {
+    pub fn valid(&self) -> bool {
+        self.diagnostics.is_empty()
+    }
+}
+
+/// Registry of available plugin manifests.
+#[derive(Debug, Clone, Default)]
+pub struct PluginRegistry {
+    manifests: BTreeMap<String, PluginManifest>,
+}
+
+impl PluginRegistry {
+    /// Empty registry (bare custom plugin set).
+    pub fn new() -> Self {
+        Self::default()
+    }
+
+    /// Standard in-repo plugin descriptors.
+    pub fn standard() -> Self {
+        let mut registry = Self::new();
+        let manifests = [
+            PluginManifest::new(
+                "@dadl/plugin-data-core",
+                "0.1.0",
+                "^0.1",
+                "Entity, field, computed expression, and dependency model",
+                &["entities"],
+            ),
+            PluginManifest::new(
+                "@dadl/plugin-permissions",
+                "0.1.0",
+                "^0.1",
+                "Role, record, and field permission policies",
+                &["permissions"],
+            )
+            .with_requires(&["@dadl/plugin-data-core"]),
+            PluginManifest::new(
+                "@dadl/plugin-workflows",
+                "0.1.0",
+                "^0.1",
+                "State-machine workflows, guards, and transition audit",
+                &["workflows"],
+            )
+            .with_requires(&["@dadl/plugin-data-core"]),
+            PluginManifest::new(
+                "@dadl/plugin-views",
+                "0.1.0",
+                "^0.1",
+                "Declarative table, form, and card UI views",
+                &["views"],
+            )
+            .with_requires(&["@dadl/plugin-data-core"]),
+            PluginManifest::new(
+                "@dadl/preset-app",
+                "0.1.0",
+                "^0.1",
+                "Standard application preset: data core, permissions, workflows, views",
+                &[],
+            )
+            .with_includes(&[
+                "@dadl/plugin-data-core",
+                "@dadl/plugin-permissions",
+                "@dadl/plugin-workflows",
+                "@dadl/plugin-views",
+            ]),
+        ];
+        for manifest in manifests {
+            registry
+                .register(manifest)
+                .expect("standard plugin manifests are valid");
+        }
+        registry
+    }
+
+    /// Register a plugin manifest, validating id/version/kernel compatibility.
+    pub fn register(&mut self, manifest: PluginManifest) -> Result<(), String> {
+        if manifest.id.trim().is_empty() {
+            return Err("plugin id must not be empty".to_string());
+        }
+        Version::parse(&manifest.version)
+            .map_err(|error| format!("plugin `{}` has invalid version: {error}", manifest.id))?;
+        let kernel_version = Version::parse(KERNEL_VERSION)
+            .map_err(|error| format!("invalid kernel version: {error}"))?;
+        let dadl_req = VersionReq::parse(&manifest.dadl).map_err(|error| {
+            format!(
+                "plugin `{}` has invalid dadl requirement: {error}",
+                manifest.id
+            )
+        })?;
+        if !dadl_req.matches(&kernel_version) {
+            return Err(format!(
+                "plugin `{}` requires DADL `{}` which does not match kernel {}",
+                manifest.id, manifest.dadl, KERNEL_VERSION
+            ));
+        }
+        if self.manifests.contains_key(&manifest.id) {
+            return Err(format!("plugin `{}` is already registered", manifest.id));
+        }
+        self.manifests.insert(manifest.id.clone(), manifest);
+        Ok(())
+    }
+
+    pub fn manifests(&self) -> Vec<&PluginManifest> {
+        self.manifests.values().collect()
+    }
+
+    pub fn manifest(&self, id: &str) -> Option<&PluginManifest> {
+        self.manifests.get(id)
+    }
+
+    pub fn section_providers(&self, section: &str) -> Vec<&PluginManifest> {
+        self.manifests
+            .values()
+            .filter(|manifest| manifest.capabilities.sections.iter().any(|s| s == section))
+            .collect()
+    }
+
+    pub fn suggestions_for_section(&self, section: &str) -> Vec<String> {
+        let providers: Vec<&PluginManifest> = self.section_providers(section);
+        let provider_ids: BTreeSet<&str> = providers
+            .iter()
+            .map(|manifest| manifest.id.as_str())
+            .collect();
+        let mut suggestions: Vec<String> = providers
+            .iter()
+            .map(|manifest| manifest.id.clone())
+            .collect();
+        for manifest in self.manifests.values() {
+            if manifest
+                .includes
+                .iter()
+                .any(|include| provider_ids.contains(include.as_str()))
+            {
+                suggestions.push(manifest.id.clone());
+            }
+        }
+        suggestions
+    }
+
+    /// Resolve the optional `plugins` section of a document root.
+    pub fn resolve_raw(&self, root: &RawValue) -> KernelResolution {
+        let mut diagnostics = Vec::new();
+        let declarations = parse_declarations(root, &mut diagnostics);
+        let resolved = self.resolve_declarations_inner(&declarations, &mut diagnostics);
+        KernelResolution {
+            resolved,
+            diagnostics,
+        }
+    }
+
+    /// Resolve explicit plugin declarations (useful for tests/embedders).
+    pub fn resolve_declarations(
+        &self,
+        declarations: &[PluginDeclaration],
+    ) -> Result<ResolvedPlugins, Vec<Diagnostic>> {
+        let mut diagnostics = Vec::new();
+        let parsed: Vec<ParsedDeclaration> = declarations
+            .iter()
+            .enumerate()
+            .map(|(index, declaration)| ParsedDeclaration {
+                path: format!("plugins.{index}"),
+                id: declaration.id.clone(),
+                version_req: declaration
+                    .version
+                    .as_ref()
+                    .map(|version| {
+                        VersionReq::parse(version).map_err(|error| {
+                            diagnostics.push(Diagnostic::error(
+                                "DADL_INVALID_PLUGIN",
+                                format!("plugins.{index}.version"),
+                                format!("invalid plugin version requirement `{version}`: {error}"),
+                            ));
+                        })
+                    })
+                    .transpose()
+                    .ok()
+                    .flatten(),
+                version_invalid: false,
+                config: declaration.config.clone(),
+            })
+            .collect();
+        let resolved = self.resolve_parsed(&parsed, &mut diagnostics);
+        if diagnostics.is_empty() {
+            Ok(resolved)
+        } else {
+            Err(diagnostics)
+        }
+    }
+
+    fn resolve_declarations_inner(
+        &self,
+        declarations: &[ParsedDeclaration],
+        diagnostics: &mut Vec<Diagnostic>,
+    ) -> ResolvedPlugins {
+        self.resolve_parsed(declarations, diagnostics)
+    }
+
+    fn resolve_parsed(
+        &self,
+        declarations: &[ParsedDeclaration],
+        diagnostics: &mut Vec<Diagnostic>,
+    ) -> ResolvedPlugins {
+        let mut state = ResolveState::default();
+        let mut seen = BTreeSet::new();
+        for declaration in declarations {
+            if declaration.version_invalid {
+                continue;
+            }
+            if !seen.insert(declaration.id.clone()) {
+                diagnostics.push(Diagnostic::error(
+                    "DADL_INVALID_PLUGIN",
+                    &declaration.path,
+                    format!("duplicate plugin declaration `{}`", declaration.id),
+                ));
+                continue;
+            }
+            self.resolve_one(
+                &declaration.id,
+                declaration.version_req.clone(),
+                declaration.config.clone(),
+                &declaration.path,
+                &mut state,
+                diagnostics,
+            );
+        }
+        finalize_resolution(state)
+    }
+
+    fn resolve_one(
+        &self,
+        id: &str,
+        version_req: Option<VersionReq>,
+        config: Option<Value>,
+        path: &str,
+        state: &mut ResolveState,
+        diagnostics: &mut Vec<Diagnostic>,
+    ) -> bool {
+        if let Some(existing) = state.plugins.iter().position(|plugin| plugin.id == id) {
+            if let Some(req) = &version_req {
+                let version = Version::parse(&state.plugins[existing].version)
+                    .expect("registered manifest version is valid semver");
+                if !req.matches(&version) {
+                    diagnostics.push(Diagnostic::error(
+                        "DADL_INVALID_PLUGIN",
+                        path,
+                        format!(
+                            "plugin `{id}` requires version `{req}` but available version is `{}`",
+                            state.plugins[existing].version
+                        ),
+                    ));
+                    return false;
+                }
+            }
+            if state.plugins[existing].config.is_none() {
+                state.plugins[existing].config = config;
+            }
+            return true;
+        }
+        let Some(manifest) = self.manifests.get(id) else {
+            let available: Vec<&str> = self.manifests.keys().map(String::as_str).collect();
+            diagnostics.push(Diagnostic::error(
+                "DADL_UNKNOWN_PLUGIN",
+                path,
+                format!(
+                    "unknown plugin `{id}`; available plugins: {}",
+                    available.join(", ")
+                ),
+            ));
+            return false;
+        };
+        if let Some(req) = &version_req {
+            let version = Version::parse(&manifest.version).expect("manifest version validated");
+            if !req.matches(&version) {
+                diagnostics.push(Diagnostic::error(
+                    "DADL_INVALID_PLUGIN",
+                    path,
+                    format!(
+                        "plugin `{id}` requires version `{req}` but available version is `{}`",
+                        manifest.version
+                    ),
+                ));
+                return false;
+            }
+        }
+        if state.visiting.iter().any(|visiting| visiting == id) {
+            let id_string = id.to_string();
+            let cycle = state
+                .visiting
+                .iter()
+                .chain(std::iter::once(&id_string))
+                .cloned()
+                .collect::<Vec<_>>()
+                .join(" -> ");
+            diagnostics.push(Diagnostic::error(
+                "DADL_INVALID_PLUGIN",
+                path,
+                format!("plugin dependency cycle: {cycle}"),
+            ));
+            return false;
+        }
+        state.visiting.push(id.to_string());
+        let mut deps_ok = true;
+        for dependency in manifest.includes.iter().chain(manifest.requires.iter()) {
+            if !self.resolve_one(dependency, None, None, path, state, diagnostics) {
+                deps_ok = false;
+            }
+        }
+        state.visiting.pop();
+        if !deps_ok {
+            return false;
+        }
+        state.plugins.push(ResolvedPlugin {
+            id: manifest.id.clone(),
+            version: manifest.version.clone(),
+            description: manifest.description.clone(),
+            capabilities: manifest.capabilities.clone(),
+            includes: manifest.includes.clone(),
+            requires: manifest.requires.clone(),
+            config,
+        });
+        true
+    }
+}
+
+#[derive(Debug, Clone)]
+struct ParsedDeclaration {
+    path: String,
+    id: String,
+    version_req: Option<VersionReq>,
+    version_invalid: bool,
+    config: Option<Value>,
+}
+
+#[derive(Default)]
+struct ResolveState {
+    plugins: Vec<ResolvedPlugin>,
+    visiting: Vec<String>,
+}
+
+fn finalize_resolution(state: ResolveState) -> ResolvedPlugins {
+    let lock_lines: Vec<String> = state
+        .plugins
+        .iter()
+        .map(|plugin| match &plugin.config {
+            Some(config) => format!(
+                "{}@{}#config={}",
+                plugin.id,
+                plugin.version,
+                canonical_json(config)
+            ),
+            None => format!("{}@{}", plugin.id, plugin.version),
+        })
+        .collect();
+    let mut hasher = Sha256::new();
+    hasher.update(lock_lines.join("\n").as_bytes());
+    let digest = hasher.finalize();
+    let lock_hash = format!(
+        "sha256:{}",
+        digest
+            .iter()
+            .map(|byte| format!("{byte:02x}"))
+            .collect::<String>()
+    );
+    ResolvedPlugins {
+        plugins: state.plugins,
+        lock_hash,
+        lock_lines,
+    }
+}
+
+fn parse_declarations(
+    root: &RawValue,
+    diagnostics: &mut Vec<Diagnostic>,
+) -> Vec<ParsedDeclaration> {
+    let Some(raw_plugins) = root.get("plugins") else {
+        return Vec::new();
+    };
+    let Some(items) = raw_plugins.as_sequence() else {
+        diagnostics.push(Diagnostic::error(
+            "DADL_INVALID_PLUGIN",
+            "plugins",
+            "`plugins` must be a sequence of plugin ids or mappings",
+        ));
+        return Vec::new();
+    };
+    let mut declarations = Vec::new();
+    for (index, item) in items.iter().enumerate() {
+        let path = format!("plugins.{index}");
+        match item {
+            RawValue::String { value, .. } if !value.trim().is_empty() => {
+                declarations.push(ParsedDeclaration {
+                    path,
+                    id: value.clone(),
+                    version_req: None,
+                    version_invalid: false,
+                    config: None,
+                });
+            }
+            RawValue::String { .. } => diagnostics.push(Diagnostic::error(
+                "DADL_INVALID_PLUGIN",
+                &path,
+                "plugin id must not be empty",
+            )),
+            RawValue::Mapping(entries) => {
+                let mut id = None;
+                let mut version_req = None;
+                let mut version_invalid = false;
+                let mut config = None;
+                for (key, value) in entries {
+                    match key.as_str() {
+                        "id" => match value {
+                            RawValue::String { value, .. } if !value.trim().is_empty() => {
+                                id = Some(value.clone())
+                            }
+                            _ => diagnostics.push(Diagnostic::error(
+                                "DADL_INVALID_PLUGIN",
+                                format!("{path}.id"),
+                                "plugin `id` must be a non-empty string",
+                            )),
+                        },
+                        "version" => match value {
+                            RawValue::String { value, .. } if !value.trim().is_empty() => {
+                                match VersionReq::parse(value) {
+                                    Ok(parsed) => version_req = Some(parsed),
+                                    Err(error) => {
+                                        version_invalid = true;
+                                        diagnostics.push(Diagnostic::error(
+                                            "DADL_INVALID_PLUGIN",
+                                            format!("{path}.version"),
+                                            format!(
+                                                "invalid plugin version requirement `{value}`: {error}"
+                                            ),
+                                        ));
+                                    }
+                                }
+                            }
+                            _ => {
+                                version_invalid = true;
+                                diagnostics.push(Diagnostic::error(
+                                    "DADL_INVALID_PLUGIN",
+                                    format!("{path}.version"),
+                                    "plugin `version` must be a non-empty semver requirement string",
+                                ));
+                            }
+                        },
+                        "config" => {
+                            config = Some(raw_to_json(value));
+                        }
+                        other => diagnostics.push(Diagnostic::error(
+                            "DADL_UNKNOWN_PROPERTY",
+                            format!("{path}.{other}"),
+                            format!("unknown plugin property `{other}`"),
+                        )),
+                    }
+                }
+                match id {
+                    Some(id) => declarations.push(ParsedDeclaration {
+                        path,
+                        id,
+                        version_req,
+                        version_invalid,
+                        config,
+                    }),
+                    None => diagnostics.push(Diagnostic::error(
+                        "DADL_INVALID_PLUGIN",
+                        &path,
+                        "plugin mapping requires a non-empty string `id`",
+                    )),
+                }
+            }
+            _ => diagnostics.push(Diagnostic::error(
+                "DADL_INVALID_PLUGIN",
+                &path,
+                "plugin entry must be a plugin id string or mapping",
+            )),
+        }
+    }
+    declarations
+}
+
+fn raw_to_json(value: &RawValue) -> Value {
+    match value {
+        RawValue::Null => Value::Null,
+        RawValue::Bool(value) => Value::Bool(*value),
+        RawValue::Integer(value) => Value::Number((*value).into()),
+        RawValue::Decimal(value) => {
+            serde_json::from_str(value).unwrap_or_else(|_| Value::String(value.clone()))
+        }
+        RawValue::String { value, .. } => Value::String(value.clone()),
+        RawValue::Sequence(items) => Value::Array(items.iter().map(raw_to_json).collect()),
+        RawValue::Mapping(entries) => {
+            let mut map = Map::new();
+            let sorted: BTreeMap<&String, &RawValue> =
+                entries.iter().map(|(key, value)| (key, value)).collect();
+            for (key, value) in sorted {
+                map.insert(key.clone(), raw_to_json(value));
+            }
+            Value::Object(map)
+        }
+    }
+}
+
+fn canonical_json(value: &Value) -> String {
+    match value {
+        Value::Object(map) => {
+            let sorted: BTreeMap<&String, &Value> = map.iter().collect();
+            let fields: Vec<String> = sorted
+                .into_iter()
+                .map(|(key, value)| {
+                    format!(
+                        "{}:{}",
+                        serde_json::to_string(key).expect("string serialization"),
+                        canonical_json(value)
+                    )
+                })
+                .collect();
+            format!("{{{}}}", fields.join(","))
+        }
+        Value::Array(items) => {
+            let parts: Vec<String> = items.iter().map(canonical_json).collect();
+            format!("[{}]", parts.join(","))
+        }
+        other => serde_json::to_string(other).expect("JSON value serialization"),
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use dadl_parser::{DocumentFormat, parse_document};
+
+    fn resolve_source(source: &str) -> KernelResolution {
+        let root = parse_document(source, DocumentFormat::Yaml).expect("parse");
+        PluginRegistry::standard().resolve_raw(&root)
+    }
+
+    #[test]
+    fn standard_registry_lists_capabilities_and_presets() {
+        let registry = PluginRegistry::standard();
+        let ids: Vec<String> = registry
+            .manifests()
+            .into_iter()
+            .map(|manifest| manifest.id.clone())
+            .collect();
+        assert_eq!(
+            ids,
+            vec![
+                "@dadl/plugin-data-core",
+                "@dadl/plugin-permissions",
+                "@dadl/plugin-views",
+                "@dadl/plugin-workflows",
+                "@dadl/preset-app",
+            ]
+        );
+        assert!(!registry.section_providers("entities").is_empty());
+        assert!(
+            registry
+                .suggestions_for_section("entities")
+                .contains(&"@dadl/preset-app".to_string())
+        );
+    }
+
+    #[test]
+    fn resolves_preset_dependencies_and_stable_lock() {
+        let first = resolve_source("version: 1\nplugins:\n  - \"@dadl/preset-app\"\n");
+        assert!(first.valid(), "{:?}", first.diagnostics);
+        let ids = first.resolved.ids();
+        assert_eq!(
+            ids,
+            vec![
+                "@dadl/plugin-data-core",
+                "@dadl/plugin-permissions",
+                "@dadl/plugin-workflows",
+                "@dadl/plugin-views",
+                "@dadl/preset-app",
+            ]
+        );
+        let second = resolve_source("version: 1\nplugins:\n  - \"@dadl/preset-app\"\n");
+        assert_eq!(first.resolved.lock_hash, second.resolved.lock_hash);
+        assert!(first.resolved.lock_hash.starts_with("sha256:"));
+        assert!(first.resolved.provides_section("entities"));
+        assert!(first.resolved.provides_section("permissions"));
+    }
+
+    #[test]
+    fn resolves_mapping_entries_with_version_and_config() {
+        let resolution = resolve_source(
+            "version: 1\nplugins:\n  - id: \"@dadl/plugin-workflows\"\n    version: \"^0.1\"\n    config:\n      z: 1\n      a: true\n",
+        );
+        assert!(resolution.valid(), "{:?}", resolution.diagnostics);
+        let ids = resolution.resolved.ids();
+        assert_eq!(
+            ids,
+            vec!["@dadl/plugin-data-core", "@dadl/plugin-workflows"]
+        );
+        let with_config = resolution
+            .resolved
+            .plugins
+            .iter()
+            .find(|plugin| plugin.id == "@dadl/plugin-workflows")
+            .unwrap();
+        assert_eq!(
+            with_config.config,
+            Some(serde_json::json!({"a": true, "z": 1}))
+        );
+        assert!(
+            resolution
+                .resolved
+                .lock_lines
+                .iter()
+                .any(|line| line.contains("#config={\"a\":true,\"z\":1}"))
+        );
+    }
+
+    #[test]
+    fn reports_invalid_unknown_duplicate_and_version_diagnostics() {
+        let malformed = resolve_source(
+            "version: 1\nplugins:\n  - id: \"@dadl/plugin-data-core\"\n    extra: 1\n  - 42\n",
+        );
+        assert!(!malformed.valid());
+        assert!(
+            malformed
+                .diagnostics
+                .iter()
+                .any(|d| { d.code == "DADL_UNKNOWN_PROPERTY" && d.path == "plugins.0.extra" })
+        );
+        assert!(
+            malformed
+                .diagnostics
+                .iter()
+                .any(|d| { d.code == "DADL_INVALID_PLUGIN" && d.path == "plugins.1" })
+        );
+
+        let unknown = resolve_source("version: 1\nplugins:\n  - \"@dadl/missing\"\n");
+        assert!(
+            unknown
+                .diagnostics
+                .iter()
+                .any(|d| { d.code == "DADL_UNKNOWN_PLUGIN" && d.path == "plugins.0" })
+        );
+
+        let duplicate = resolve_source(
+            "version: 1\nplugins:\n  - \"@dadl/plugin-data-core\"\n  - \"@dadl/plugin-data-core\"\n",
+        );
+        assert!(
+            duplicate
+                .diagnostics
+                .iter()
+                .any(|d| { d.code == "DADL_INVALID_PLUGIN" && d.path == "plugins.1" })
+        );
+
+        let version = resolve_source(
+            "version: 1\nplugins:\n  - id: \"@dadl/plugin-data-core\"\n    version: \"^9.0\"\n",
+        );
+        assert!(
+            version
+                .diagnostics
+                .iter()
+                .any(|d| { d.code == "DADL_INVALID_PLUGIN" && d.path == "plugins.0" })
+        );
+    }
+
+    #[test]
+    fn rejects_dependency_cycles_and_invalid_registration() {
+        let mut registry = PluginRegistry::new();
+        registry
+            .register(
+                PluginManifest::new("plugin-a", "0.1.0", "^0.1", "A", &[])
+                    .with_requires(&["plugin-b"]),
+            )
+            .unwrap();
+        registry
+            .register(
+                PluginManifest::new("plugin-b", "0.1.0", "^0.1", "B", &[])
+                    .with_requires(&["plugin-a"]),
+            )
+            .unwrap();
+        let root =
+            parse_document("version: 1\nplugins:\n  - plugin-a\n", DocumentFormat::Yaml).unwrap();
+        let resolution = registry.resolve_raw(&root);
+        assert!(
+            resolution
+                .diagnostics
+                .iter()
+                .any(|d| d.code == "DADL_INVALID_PLUGIN" && d.message.contains("cycle"))
+        );
+
+        assert!(
+            registry
+                .register(PluginManifest::new(
+                    "bad-version",
+                    "nope",
+                    "^0.1",
+                    "Bad",
+                    &[],
+                ))
+                .is_err()
+        );
+        assert!(
+            registry
+                .register(PluginManifest::new("bad-dadl", "0.1.0", "^9.0", "Bad", &[],))
+                .is_err()
+        );
+    }
+}

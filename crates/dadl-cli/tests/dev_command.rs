@@ -216,6 +216,8 @@ fn dev_command_starts_server_and_seeds_actor() {
     let model_path = std::env::temp_dir().join(format!("{app_id}.yaml"));
     let source = format!(
         r#"version: 1
+plugins:
+  - "@dadl/preset-app"
 application:
   id: {app_id}
   name: Dev CLI Demo

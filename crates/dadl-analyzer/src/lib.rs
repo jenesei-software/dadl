@@ -2,6 +2,7 @@
 
 use dadl_dependencies::{DependencyError, DependencyGraph};
 use dadl_expressions::{ExpressionEngine, TypeEnvironment, ValueType};
+use dadl_kernel::{PluginRegistry, ResolvedPlugins};
 use dadl_model::{
     ActionPolicyModel, ApplicationMeta, ApplicationModel, CardViewModel, DefaultValue, Diagnostic,
     EntityModel, EntityPolicyModel, FieldModel, FieldType, FormViewModel, NavigationItemModel,
@@ -19,10 +20,21 @@ pub struct CheckResult {
     pub valid: bool,
     pub model: Option<ApplicationModel>,
     pub diagnostics: Vec<Diagnostic>,
+    pub plugins: Vec<String>,
+    pub plugin_lock: Option<String>,
 }
 
-/// Parse, validate, and normalize a DADL document.
+/// Parse, validate, and normalize a DADL document against the standard plugin registry.
 pub fn check_document(source: &str, format: DocumentFormat) -> CheckResult {
+    check_document_with_registry(source, format, &PluginRegistry::standard())
+}
+
+/// Parse, validate, and normalize a DADL document against an explicit plugin registry.
+pub fn check_document_with_registry(
+    source: &str,
+    format: DocumentFormat,
+    registry: &PluginRegistry,
+) -> CheckResult {
     let root = match parse_document(source, format) {
         Ok(root) => root,
         Err(mut diagnostics) => {
@@ -31,17 +43,21 @@ pub fn check_document(source: &str, format: DocumentFormat) -> CheckResult {
                 valid: false,
                 model: None,
                 diagnostics,
+                plugins: Vec::new(),
+                plugin_lock: None,
             };
         }
     };
 
-    let (model, mut diagnostics) = analyze_root(&root);
+    let (model, mut diagnostics, resolved) = analyze_root(&root, registry);
     sort_diagnostics(&mut diagnostics);
     let valid = diagnostics.is_empty();
     CheckResult {
         valid,
         model: valid.then_some(model.expect("model exists when document is valid")),
         diagnostics,
+        plugins: resolved.ids(),
+        plugin_lock: (!resolved.plugins.is_empty()).then(|| resolved.lock_hash.clone()),
     }
 }
 
@@ -3281,22 +3297,44 @@ fn is_valid_rfc3339(value: &str) -> bool {
     hours <= 23 && minutes <= 59 && seconds <= 59
 }
 
-fn analyze_root(root: &RawValue) -> (Option<ApplicationModel>, Vec<Diagnostic>) {
+fn analyze_root(
+    root: &RawValue,
+    registry: &PluginRegistry,
+) -> (Option<ApplicationModel>, Vec<Diagnostic>, ResolvedPlugins) {
     let mut analyzer = Analyzer::new();
+    let resolution = registry.resolve_raw(root);
+    analyzer.diagnostics.extend(resolution.diagnostics);
+    let resolved = resolution.resolved;
     let Some(entries) = root.as_mapping() else {
         analyzer.error("DADL_INVALID_TYPE", "$", "document root must be a mapping");
-        return (None, analyzer.diagnostics);
+        return (None, analyzer.diagnostics, resolved);
     };
 
     for (key, _) in entries {
-        if !matches!(
-            key.as_str(),
-            "version" | "application" | "entities" | "permissions" | "workflows" | "views"
-        ) {
+        if matches!(key.as_str(), "version" | "application" | "plugins")
+            || resolved.provides_section(key)
+        {
+            continue;
+        }
+        let suggestions = registry.suggestions_for_section(key);
+        if suggestions.is_empty() {
             analyzer.error(
                 "DADL_UNKNOWN_PROPERTY",
                 key,
                 format!("unknown root property `{key}`"),
+            );
+        } else {
+            let suggestion_text = suggestions
+                .iter()
+                .map(|id| format!("`{id}`"))
+                .collect::<Vec<_>>()
+                .join(" or ");
+            analyzer.error(
+                "DADL_MISSING_CAPABILITY",
+                key,
+                format!(
+                    "root section `{key}` requires an enabled plugin: enable {suggestion_text}"
+                ),
             );
         }
     }
@@ -3330,7 +3368,11 @@ fn analyze_root(root: &RawValue) -> (Option<ApplicationModel>, Vec<Diagnostic>) 
             declared_entities.insert(entity_name.clone());
         }
     }
-    let entities = analyzer.validate_entities(root.get("entities"), &declared_entities);
+    let entities = if resolved.provides_section("entities") || root.get("entities").is_some() {
+        analyzer.validate_entities(root.get("entities"), &declared_entities)
+    } else {
+        BTreeMap::new()
+    };
     let permissions = analyzer.validate_permissions(root.get("permissions"), &entities);
     let workflows =
         analyzer.validate_workflows(root.get("workflows"), &entities, permissions.is_some());
@@ -3345,13 +3387,35 @@ fn analyze_root(root: &RawValue) -> (Option<ApplicationModel>, Vec<Diagnostic>) 
         views,
     };
     analyzer.validate_computed_fields(&model);
-    (Some(model), analyzer.diagnostics)
+    (Some(model), analyzer.diagnostics, resolved)
 }
 
 #[cfg(test)]
 mod tests {
     use super::*;
     use dadl_model::Severity;
+
+    fn check_standard(source: &str, format: DocumentFormat) -> CheckResult {
+        let has_plugins = source
+            .lines()
+            .any(|line| line.trim_start().starts_with("plugins:"));
+        if has_plugins {
+            return super::check_document(source, format);
+        }
+        let patched = match format {
+            DocumentFormat::Yaml => source.replacen(
+                "version: 1",
+                "version: 1\nplugins:\n  - \"@dadl/preset-app\"",
+                1,
+            ),
+            DocumentFormat::Json => source.replacen(
+                "\"version\": 1,",
+                "\"version\": 1,\n          \"plugins\": [\"@dadl/preset-app\"],",
+                1,
+            ),
+        };
+        super::check_document(&patched, format)
+    }
 
     const MINIMAL: &str = r#"
 version: 1
@@ -3367,7 +3431,7 @@ entities:
 "#;
 
     fn diagnostics(source: &str) -> Vec<Diagnostic> {
-        check_document(source, DocumentFormat::Yaml).diagnostics
+        check_standard(source, DocumentFormat::Yaml).diagnostics
     }
 
     fn has(diagnostics: &[Diagnostic], code: &str, path: &str) -> bool {
@@ -3378,7 +3442,7 @@ entities:
 
     #[test]
     fn validates_minimal_document() {
-        let result = check_document(MINIMAL, DocumentFormat::Yaml);
+        let result = check_standard(MINIMAL, DocumentFormat::Yaml);
         assert!(result.valid, "{:?}", result.diagnostics);
         let model = result.model.unwrap();
         assert_eq!(model.application.id, "demo-app");
@@ -3390,13 +3454,12 @@ entities:
 
     #[test]
     fn rejects_invalid_root() {
-        let result = check_document("version: 2\nfoo: bar\n", DocumentFormat::Yaml);
+        let result = check_standard("version: 2\nfoo: bar\n", DocumentFormat::Yaml);
         assert!(!result.valid);
         let diagnostics = result.diagnostics;
         assert!(has(&diagnostics, "DADL_INVALID_VALUE", "version"));
         assert!(has(&diagnostics, "DADL_UNKNOWN_PROPERTY", "foo"));
         assert!(has(&diagnostics, "DADL_MISSING_PROPERTY", "application"));
-        assert!(has(&diagnostics, "DADL_MISSING_PROPERTY", "entities"));
     }
 
     #[test]
@@ -3465,7 +3528,7 @@ entities:
         target: other
         default: abc
 "#;
-        let result = check_document(source, DocumentFormat::Yaml);
+        let result = check_standard(source, DocumentFormat::Yaml);
         assert!(result.valid, "{:?}", result.diagnostics);
         let model = result.model.unwrap();
         let fields = &model.entities["record"].fields;
@@ -3698,8 +3761,8 @@ entities:
             }
           }
         }"#;
-        let yaml_result = check_document(yaml, DocumentFormat::Yaml);
-        let json_result = check_document(json, DocumentFormat::Json);
+        let yaml_result = check_standard(yaml, DocumentFormat::Yaml);
+        let json_result = check_standard(json, DocumentFormat::Json);
         assert!(yaml_result.valid, "{:?}", yaml_result.diagnostics);
         assert!(json_result.valid, "{:?}", json_result.diagnostics);
         assert_eq!(
@@ -3750,7 +3813,7 @@ entities:
         type: enum
         values: [open, done]
 "#;
-        let result = check_document(source, DocumentFormat::Yaml);
+        let result = check_standard(source, DocumentFormat::Yaml);
         assert!(result.valid, "{:?}", result.diagnostics);
         let model = result.model.unwrap();
         let entity = &model.entities["work_item"];
@@ -3761,7 +3824,7 @@ entities:
 
     #[test]
     fn omitted_ids_keep_derived_identity() {
-        let result = check_document(MINIMAL, DocumentFormat::Yaml);
+        let result = check_standard(MINIMAL, DocumentFormat::Yaml);
         assert!(result.valid, "{:?}", result.diagnostics);
         let model = result.model.unwrap();
         assert_eq!(model.entities["user"].id, "entity:user");
@@ -3863,8 +3926,8 @@ entities:
         id: issue_title
         type: string
 "#;
-        let before = check_document(before, DocumentFormat::Yaml);
-        let after = check_document(after, DocumentFormat::Yaml);
+        let before = check_standard(before, DocumentFormat::Yaml);
+        let after = check_standard(after, DocumentFormat::Yaml);
         assert!(before.valid, "{:?}", before.diagnostics);
         assert!(after.valid, "{:?}", after.diagnostics);
         let before_model = before.model.unwrap();
@@ -3908,7 +3971,7 @@ entities:
         type: string
         computed: 'concat("Hello, ", customer)'
 "#;
-        let result = check_document(source, DocumentFormat::Yaml);
+        let result = check_standard(source, DocumentFormat::Yaml);
         assert!(result.valid, "{:?}", result.diagnostics);
         let model = result.model.unwrap();
         let fields = &model.entities["order"].fields;
@@ -3948,7 +4011,7 @@ entities:
         type: string
         computed: "assignee.name"
 "#;
-        let result = check_document(source, DocumentFormat::Yaml);
+        let result = check_standard(source, DocumentFormat::Yaml);
         assert!(result.valid, "{:?}", result.diagnostics);
         let model = result.model.unwrap();
         assert_eq!(
@@ -4145,7 +4208,7 @@ permissions:
       update: [admin, member]
       delete: [admin]
 "#;
-        let result = check_document(source, DocumentFormat::Yaml);
+        let result = check_standard(source, DocumentFormat::Yaml);
         assert!(result.valid, "{:?}", result.diagnostics);
         let model = result.model.unwrap();
         let permissions = model.permissions.expect("permissions normalized");
@@ -4386,7 +4449,7 @@ workflows:
         to: done
         roles: [admin]
 "#;
-        let result = check_document(source, DocumentFormat::Yaml);
+        let result = check_standard(source, DocumentFormat::Yaml);
         assert!(result.valid, "{:?}", result.diagnostics);
         let model = result.model.unwrap();
         let workflow = &model.workflows["issue"];
@@ -4741,7 +4804,7 @@ views:
         - kind: back
           view: issue_list
 "#;
-        let result = check_document(source, DocumentFormat::Yaml);
+        let result = check_standard(source, DocumentFormat::Yaml);
         assert!(result.valid, "{:?}", result.diagnostics);
         let model = result.model.unwrap();
         let views = model.views.as_ref().expect("views normalized");
@@ -5070,7 +5133,7 @@ permissions:
         fields: [title, status]
       delete: [admin]
 "#;
-        let result = check_document(source, DocumentFormat::Yaml);
+        let result = check_standard(source, DocumentFormat::Yaml);
         assert!(result.valid, "{:?}", result.diagnostics);
         let model = result.model.unwrap();
         let policy = &model.permissions.as_ref().unwrap().policies["note"];
@@ -5182,5 +5245,131 @@ permissions:
                 "missing diagnostic at {path}: {diagnostics:?}"
             );
         }
+    }
+
+    #[test]
+    fn kernel_bare_envelope_and_missing_capability_diagnostics() {
+        let bare = "version: 1\napplication:\n  id: bare\n  name: Bare\n";
+        let result = super::check_document(bare, DocumentFormat::Yaml);
+        assert!(result.valid, "{:?}", result.diagnostics);
+        assert!(result.plugins.is_empty());
+        assert!(result.plugin_lock.is_none());
+        assert!(result.model.unwrap().entities.is_empty());
+
+        let no_plugins =
+            format!("{bare}entities:\n  user:\n    fields:\n      name:\n        type: string\n");
+        let result = super::check_document(&no_plugins, DocumentFormat::Yaml);
+        assert!(!result.valid);
+        let diagnostic = result
+            .diagnostics
+            .iter()
+            .find(|diagnostic| {
+                diagnostic.code == "DADL_MISSING_CAPABILITY" && diagnostic.path == "entities"
+            })
+            .expect("missing capability diagnostic for entities");
+        assert!(
+            diagnostic.message.contains("@dadl/plugin-data-core"),
+            "{}",
+            diagnostic.message
+        );
+        assert!(
+            diagnostic.message.contains("@dadl/preset-app"),
+            "{}",
+            diagnostic.message
+        );
+    }
+
+    #[test]
+    fn kernel_explicit_plugin_gates_only_its_capability() {
+        let source = r#"
+version: 1
+application:
+  id: partial
+  name: Partial
+plugins:
+  - "@dadl/plugin-data-core"
+entities:
+  user:
+    fields:
+      name:
+        type: string
+permissions: {}
+"#;
+        let result = super::check_document(source, DocumentFormat::Yaml);
+        assert!(!result.valid);
+        assert!(has(
+            &result.diagnostics,
+            "DADL_MISSING_CAPABILITY",
+            "permissions"
+        ));
+        assert!(!has(
+            &result.diagnostics,
+            "DADL_MISSING_CAPABILITY",
+            "entities"
+        ));
+        assert_eq!(result.plugins, vec!["@dadl/plugin-data-core"]);
+        assert!(
+            result
+                .plugin_lock
+                .as_deref()
+                .is_some_and(|hash| hash.starts_with("sha256:"))
+        );
+    }
+
+    #[test]
+    fn kernel_preset_keeps_standard_models_valid_and_reports_locks() {
+        let source = format!(
+            "version: 1\nplugins:\n  - \"@dadl/preset-app\"\napplication:\n  id: demo-app\n  name: Demo App\n{}",
+            MINIMAL
+                .split_once("application:\n  id: demo-app\n  name: Demo App\n")
+                .unwrap()
+                .1
+        );
+        let result = super::check_document(&source, DocumentFormat::Yaml);
+        assert!(result.valid, "{:?}", result.diagnostics);
+        assert_eq!(
+            result.plugins,
+            vec![
+                "@dadl/plugin-data-core",
+                "@dadl/plugin-permissions",
+                "@dadl/plugin-workflows",
+                "@dadl/plugin-views",
+                "@dadl/preset-app",
+            ]
+        );
+        assert!(result.plugin_lock.is_some());
+        assert!(result.model.unwrap().entities.contains_key("user"));
+    }
+
+    #[test]
+    fn kernel_reports_unknown_and_invalid_plugin_declarations() {
+        let source = r#"
+version: 1
+application:
+  id: bad-plugin
+  name: Bad Plugin
+plugins:
+  - "@dadl/missing"
+"#;
+        let result = super::check_document(source, DocumentFormat::Yaml);
+        assert!(!result.valid);
+        assert!(has(&result.diagnostics, "DADL_UNKNOWN_PLUGIN", "plugins.0"));
+
+        let source = r#"
+version: 1
+application:
+  id: bad-plugin
+  name: Bad Plugin
+plugins:
+  - id: "@dadl/plugin-data-core"
+    version: "not-semver"
+"#;
+        let result = super::check_document(source, DocumentFormat::Yaml);
+        assert!(!result.valid);
+        assert!(has(
+            &result.diagnostics,
+            "DADL_INVALID_PLUGIN",
+            "plugins.0.version"
+        ));
     }
 }

@@ -1,6 +1,7 @@
 # Plugin Architecture
 
-Status: proposed direction (not implemented yet)
+Status: kernel slice implemented (`add-plugin-kernel`); external loading and feature/site
+plugin extraction are still proposed follow-ups.
 
 DADL should grow into a **plugin-first kernel**: the core knows how to load a
 document, resolve plugins, validate plugin contributions, and host a build/runtime.
@@ -42,6 +43,30 @@ A preset is only a convenience bundle of explicit plugins, for example
 `@dadl/preset-app` (language/data/storage/runtime/Web views) or `@dadl/preset-site`
 (site/HTML/docs/static build). The expansion is recorded in diagnostics/lock output so
 nothing is implicitly available.
+
+Implemented kernel slice (`crates/dadl-kernel`, `dadl plugins` CLI):
+
+- manifests: id, semver version, `dadl` kernel compatibility, description, capability
+  sections/components/commands, `includes` (presets), `requires` (dependencies);
+- standard descriptors: `@dadl/plugin-data-core` (`entities`),
+  `@dadl/plugin-permissions` (`permissions`), `@dadl/plugin-workflows` (`workflows`),
+  `@dadl/plugin-views` (`views`), and `@dadl/preset-app` including all four;
+- declarations accept string ids or `{id, version?, config?}` mappings; unknown,
+  malformed, duplicate, cyclic, and version-incompatible plugins report path-scoped
+  diagnostics (`DADL_UNKNOWN_PLUGIN`/`DADL_INVALID_PLUGIN`);
+- resolution expands includes/requires with dependencies before dependents and emits a
+  deterministic `sha256:` lock hash over ordered id/version/config lines;
+- model validation is capability-gated: a bare `version`+`application` envelope is
+  valid, feature sections without enabled providers fail with
+  `DADL_MISSING_CAPABILITY` naming provider/preset plugins, and existing section
+  validators run only for enabled/declared sections;
+- `dadl plugins [--model <path>] [--format human|json]` lists registry manifests or
+  resolves a model's plugin lock; existing examples/templates declare
+  `plugins: ["@dadl/preset-app"]`.
+
+Still proposed: extracting current implementations into separately packaged plugin
+crates/modules, external JS/WASM/process plugin loading, runtime hooks/sandbox, and
+site/HTML/docs/wordmark plugins.
 
 ## Plugin manifest and capabilities
 

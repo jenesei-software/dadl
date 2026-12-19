@@ -368,6 +368,7 @@ version = "0.1.0"
 dependencies = [
  "dadl-dependencies",
  "dadl-expressions",
+ "dadl-kernel",
  "dadl-model",
  "dadl-parser",
  "serde",
@@ -383,6 +384,7 @@ dependencies = [
  "dadl-data",
  "dadl-data-postgres",
  "dadl-devtools",
+ "dadl-kernel",
  "dadl-model",
  "dadl-parser",
  "dadl-runtime",
@@ -449,6 +451,18 @@ name = "dadl-expressions"
 version = "0.1.0"
 dependencies = [
  "rust_decimal",
+]
+
+[[package]]
+name = "dadl-kernel"
+version = "0.1.0"
+dependencies = [
+ "dadl-model",
+ "dadl-parser",
+ "semver",
+ "serde",
+ "serde_json",
+ "sha2",
 ]
 
 [[package]]
@@ -1384,6 +1398,12 @@ dependencies = [
  "core-foundation-sys",
  "libc",
 ]
+
+[[package]]
+name = "semver"
+version = "1.0.28"
+source = "registry+https://github.com/rust-lang/crates.io-index"
+checksum = "8a7852d02fc848982e0c167ef163aaff9cd91dc640ba85e263cb1ce46fae51cd"
 
 [[package]]
 name = "serde"

@@ -13,6 +13,7 @@ dadl-analyzer.workspace = true
 dadl-data.workspace = true
 dadl-data-postgres.workspace = true
 dadl-devtools.workspace = true
+dadl-kernel.workspace = true
 dadl-model.workspace = true
 dadl-parser.workspace = true
 dadl-runtime.workspace = true

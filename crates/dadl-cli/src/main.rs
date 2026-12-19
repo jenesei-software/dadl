@@ -6,8 +6,9 @@ use dadl_devtools::{
     GraphReport, InspectReport, ToolError, dependency_graph, evaluate_expression, inspect_model,
     template_by_name,
 };
+use dadl_kernel::{PluginManifest, PluginRegistry};
 use dadl_model::{ApplicationModel, Diagnostic, FieldModel, FieldType};
-use dadl_parser::DocumentFormat;
+use dadl_parser::{DocumentFormat, parse_document};
 use dadl_runtime::{
     DatabaseOptionsArgs, Runtime, RuntimeOptions, SecurityOptions, issue_actor_token,
 };
@@ -78,6 +79,15 @@ enum Commands {
         /// Project template
         #[arg(long, value_enum, default_value_t = TemplateName::Blank)]
         template: TemplateName,
+    },
+    /// List registered plugins or resolve a model's plugin lock
+    Plugins {
+        /// Optional model path; resolves and locks the model's declared plugins
+        #[arg(long)]
+        model: Option<PathBuf>,
+        /// Output format
+        #[arg(long, value_enum, default_value_t = OutputFormat::Human)]
+        format: OutputFormat,
     },
     /// Issue a signed bearer token for an actor UUID
     Token {
@@ -205,6 +215,8 @@ fn check_path(path: &PathBuf) -> CheckResult {
                     path.display()
                 ),
             )],
+            plugins: Vec::new(),
+            plugin_lock: None,
         };
     };
     let source = match std::fs::read_to_string(path) {
@@ -218,6 +230,8 @@ fn check_path(path: &PathBuf) -> CheckResult {
                     "$",
                     format!("cannot read `{}`: {error}", path.display()),
                 )],
+                plugins: Vec::new(),
+                plugin_lock: None,
             };
         }
     };
@@ -1017,6 +1031,142 @@ fn run_dev(
     }
 }
 
+#[allow(clippy::too_many_arguments)]
+fn print_plugin_summary_human(
+    id: &str,
+    version: &str,
+    description: &str,
+    sections: &[String],
+    components: &[String],
+    commands: &[String],
+    includes: &[String],
+    requires: &[String],
+) {
+    println!("{id}@{version} — {description}");
+    let mut details = Vec::new();
+    if !sections.is_empty() {
+        details.push(format!("sections={}", sections.join(",")));
+    }
+    if !components.is_empty() {
+        details.push(format!("components={}", components.join(",")));
+    }
+    if !commands.is_empty() {
+        details.push(format!("commands={}", commands.join(",")));
+    }
+    if !includes.is_empty() {
+        details.push(format!("includes={}", includes.join(",")));
+    }
+    if !requires.is_empty() {
+        details.push(format!("requires={}", requires.join(",")));
+    }
+    if !details.is_empty() {
+        println!("  {}", details.join(" | "));
+    }
+}
+
+fn print_plugin_manifest_human(manifest: &PluginManifest) {
+    print_plugin_summary_human(
+        &manifest.id,
+        &manifest.version,
+        &manifest.description,
+        &manifest.capabilities.sections,
+        &manifest.capabilities.components,
+        &manifest.capabilities.commands,
+        &manifest.includes,
+        &manifest.requires,
+    );
+}
+
+fn run_plugins(model: Option<PathBuf>, format: OutputFormat) -> ExitCode {
+    let registry = PluginRegistry::standard();
+    let Some(path) = model else {
+        let manifests: Vec<&PluginManifest> = registry.manifests();
+        match format {
+            OutputFormat::Human => {
+                println!("Available plugins:");
+                for manifest in manifests {
+                    print_plugin_manifest_human(manifest);
+                }
+            }
+            OutputFormat::Json => println!(
+                "{}",
+                serde_json::to_string(&json!({"plugins": manifests}))
+                    .expect("plugin manifests are serializable")
+            ),
+        }
+        return ExitCode::SUCCESS;
+    };
+    let Some(document_format) = DocumentFormat::from_path(&path) else {
+        emit_invalid(
+            &[Diagnostic::error(
+                "DADL_UNSUPPORTED_FORMAT",
+                "$",
+                format!(
+                    "unsupported file extension for `{}`; expected .yaml, .yml, or .json",
+                    path.display()
+                ),
+            )],
+            format,
+        );
+        return ExitCode::from(1);
+    };
+    let source = match std::fs::read_to_string(&path) {
+        Ok(source) => source,
+        Err(error) => {
+            emit_invalid(
+                &[Diagnostic::error(
+                    "DADL_IO_ERROR",
+                    "$",
+                    format!("cannot read `{}`: {error}", path.display()),
+                )],
+                format,
+            );
+            return ExitCode::from(1);
+        }
+    };
+    let root = match parse_document(&source, document_format) {
+        Ok(root) => root,
+        Err(diagnostics) => {
+            emit_invalid(&diagnostics, format);
+            return ExitCode::from(1);
+        }
+    };
+    let resolution = registry.resolve_raw(&root);
+    if !resolution.valid() {
+        emit_invalid(&resolution.diagnostics, format);
+        return ExitCode::from(1);
+    }
+    let resolved = resolution.resolved;
+    match format {
+        OutputFormat::Human => {
+            println!("Resolved plugins:");
+            for plugin in &resolved.plugins {
+                print_plugin_summary_human(
+                    &plugin.id,
+                    &plugin.version,
+                    &plugin.description,
+                    &plugin.capabilities.sections,
+                    &plugin.capabilities.components,
+                    &plugin.capabilities.commands,
+                    &plugin.includes,
+                    &plugin.requires,
+                );
+            }
+            println!("Lock hash: {}", resolved.lock_hash);
+        }
+        OutputFormat::Json => println!(
+            "{}",
+            serde_json::to_string(&json!({
+                "valid": true,
+                "plugins": resolved.plugins,
+                "lock_hash": resolved.lock_hash,
+            }))
+            .expect("resolved plugins are serializable")
+        ),
+    }
+    ExitCode::SUCCESS
+}
+
 fn run_token(actor: &str, secret: Option<String>, ttl_seconds: u64) -> ExitCode {
     let actor_id = match Uuid::parse_str(actor.trim()) {
         Ok(uuid) => uuid,
@@ -1080,6 +1230,7 @@ fn main() -> ExitCode {
             directory,
             template,
         } => run_init(&directory, template),
+        Commands::Plugins { model, format } => run_plugins(model, format),
         Commands::Token {
             actor,
             secret,

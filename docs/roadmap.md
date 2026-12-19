@@ -55,9 +55,9 @@ manifests, resolving to a static `dist/` that matches the current site one-to-on
 
 | ID | Task | Notes / dependencies |
 |---|---|---|
-| P-01 | Plugin kernel: manifest, registry, capability/slot dispatch, lifecycle, lockfile | Prerequisite for default-nothing kernel |
-| P-02 | Missing-capability diagnostics and bare-kernel `dadl check` behavior | Error names section/path + suggested plugin |
-| P-03 | Extract standard plugins + explicit presets (`preset-app`, `preset-site`) | Keep current examples working via explicit plugins |
+| P-01 | Plugin kernel: manifest, registry, capability/slot dispatch, lifecycle, lockfile | Done in `add-plugin-kernel` (in-repo descriptors, resolution/lock, `dadl plugins`); external loading remains P-07 |
+| P-02 | Missing-capability diagnostics and bare-kernel `dadl check` behavior | Done in `add-plugin-kernel` (`DADL_MISSING_CAPABILITY`, bare envelope valid) |
+| P-03 | Extract standard plugins + explicit presets (`preset-app`, `preset-site`) | Kernel descriptors exist; move implementations to plugin packages/modules next, keep examples working via explicit plugins |
 | P-04 | Frontend/site plugin host (Node/Vite ESM plugins, components, assets, HTML/CSS/JS primitives) | Enables declarative landing |
 | P-05 | Docs plugin (Markdown collections/layout/routes/link rewriting) | Reuse/port `apps/website` docs behavior |
 | P-06 | Particle-wordmark plugin + DADL landing example + parity tests | North-star acceptance slice |
@@ -104,7 +104,7 @@ manifests, resolving to a static `dist/` that matches the current site one-to-on
 
 ## Recommended next step
 
-Start with `add-plugin-kernel` (P-01/P-02), then `extract-standard-plugins` (P-03),
-then the site/HTML/docs/wordmark plugins and landing example. The landing model is the
-acceptance test for the plugin architecture: if it cannot describe the current site
-without kernel special cases, the plugin boundaries are wrong.
+`add-plugin-kernel` (P-01/P-02) is implemented; next is `extract-standard-plugins`
+(P-03), then the site/HTML/docs/wordmark plugins and landing example. The landing model
+is the acceptance test for the plugin architecture: if it cannot describe the current
+site without kernel special cases, the plugin boundaries are wrong.

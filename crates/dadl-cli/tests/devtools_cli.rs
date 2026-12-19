@@ -112,6 +112,8 @@ fn inspect_reports_workflow_guards() {
         &model_path,
         r#"
 version: 1
+plugins:
+  - "@dadl/preset-app"
 application:
   id: guard-inspect
   name: Guard Inspect
