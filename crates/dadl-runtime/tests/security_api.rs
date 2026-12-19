@@ -489,6 +489,90 @@ entities:
     assert!(matches!(result, Err(RuntimeError::Config(_))));
 }
 
+async fn get_text(app: &Router, uri: &str) -> (StatusCode, String, String) {
+    let response = app
+        .clone()
+        .oneshot(Request::builder().uri(uri).body(Body::empty()).unwrap())
+        .await
+        .unwrap();
+    let status = response.status();
+    let content_type = response
+        .headers()
+        .get("content-type")
+        .and_then(|value| value.to_str().ok())
+        .unwrap_or("")
+        .to_string();
+    let bytes = axum::body::to_bytes(response.into_body(), usize::MAX)
+        .await
+        .unwrap();
+    (
+        status,
+        content_type,
+        String::from_utf8(bytes.to_vec()).unwrap(),
+    )
+}
+
+fn metric_value(body: &str, name: &str) -> f64 {
+    body.lines()
+        .find_map(|line| {
+            let mut parts = line.split_whitespace();
+            if parts.next() == Some(name) {
+                parts.next().and_then(|value| value.parse().ok())
+            } else {
+                None
+            }
+        })
+        .unwrap_or_else(|| panic!("missing metric {name} in:\n{body}"))
+}
+
+#[tokio::test]
+async fn metrics_endpoint_reports_request_counters() {
+    let runtime = minimal_runtime(SecurityOptions::default()).await;
+    let app = runtime.router();
+    let (status, _, _) = send(&app, Method::GET, "/health", &[], None).await;
+    assert_eq!(status, StatusCode::OK);
+    let (status, _, _) = send(&app, Method::GET, "/missing-route", &[], None).await;
+    assert_eq!(status, StatusCode::NOT_FOUND);
+
+    let (status, content_type, body) = get_text(&app, "/metrics").await;
+    assert_eq!(status, StatusCode::OK);
+    assert!(content_type.starts_with("text/plain; version=0.0.4"));
+    assert_eq!(metric_value(&body, "dadl_http_requests_total"), 2.0);
+    assert_eq!(metric_value(&body, "dadl_http_errors_total"), 1.0);
+    assert_eq!(
+        metric_value(&body, "dadl_http_request_duration_seconds_count"),
+        2.0
+    );
+    assert!(metric_value(&body, "dadl_http_request_duration_seconds_sum") >= 0.0);
+    assert_eq!(metric_value(&body, "dadl_rate_limited_requests_total"), 0.0);
+    assert!(body.contains("dadl_build_info{runtime_version=\""));
+}
+
+#[tokio::test]
+async fn metrics_counts_rate_limited_requests_and_stays_scrapeable() {
+    let runtime = minimal_runtime(SecurityOptions {
+        rate_limit_rps: Some(1),
+        ..Default::default()
+    })
+    .await;
+    let app = runtime.router();
+    let (status, _, _) = send(&app, Method::GET, "/health", &[], None).await;
+    assert_eq!(status, StatusCode::OK);
+    let (status, _, body) = send(&app, Method::GET, "/api/model", &[], None).await;
+    assert_eq!(status, StatusCode::TOO_MANY_REQUESTS);
+    assert_eq!(body["error"]["code"], "RATE_LIMITED");
+
+    let (status, content_type, metrics_body) = get_text(&app, "/metrics").await;
+    assert_eq!(status, StatusCode::OK);
+    assert!(content_type.starts_with("text/plain; version=0.0.4"));
+    assert_eq!(metric_value(&metrics_body, "dadl_http_requests_total"), 2.0);
+    assert_eq!(metric_value(&metrics_body, "dadl_http_errors_total"), 1.0);
+    assert_eq!(
+        metric_value(&metrics_body, "dadl_rate_limited_requests_total"),
+        1.0
+    );
+}
+
 #[tokio::test]
 async fn rate_limit_returns_structured_429() {
     let runtime = minimal_runtime(SecurityOptions {

@@ -88,7 +88,7 @@ manifests, resolving to a static `dist/` that matches the current site one-to-on
 | R-02 | Distributed/per-IP rate limiting and optional HTTP/TLS termination configuration | Reverse proxy currently expected |
 | R-03 | Workflow non-literal transition actions, audit retention/export, history UI | Guards/audit storage/API implemented |
 | R-04 | Studio/browser E2E automation and token/login UX in web runtime | Component tests use fake API |
-| R-05 | Backend metrics/observability for pools, rules, queries | Startup errors/logs only |
+| R-05 | Backend metrics/observability for pools, rules, queries | Done in `add-runtime-metrics` (`GET /metrics` Prometheus text: HTTP counts/errors/duration/rate-limited/build info; pool/query-level counters remain optional refinements) |
 
 ### Developer experience / frontends (P1–P2)
 

@@ -1,5 +1,6 @@
 use crate::computed::{EntityComputed, build_computed_runtimes};
 use crate::error::RuntimeError;
+use crate::metrics::Metrics;
 use crate::security::{RateLimiter, SecurityOptions, validate_cors_origins};
 use dadl_analyzer::check_document;
 use dadl_data::{ApplyOptions, DataValue, SchemaPlanner, SchemaState, StoragePort};
@@ -30,6 +31,7 @@ pub(crate) struct RuntimeInner {
     pub(crate) computed: BTreeMap<String, EntityComputed>,
     pub(crate) security: SecurityOptions,
     pub(crate) rate_limiter: Option<RateLimiter>,
+    pub(crate) metrics: Metrics,
 }
 
 /// Lease of storage for one request: either an independent adapter session or the
@@ -114,6 +116,7 @@ impl Runtime {
                 computed,
                 security: options.security,
                 rate_limiter,
+                metrics: Metrics::default(),
             }),
         })
     }
@@ -357,6 +360,7 @@ mod tests {
                 computed: BTreeMap::new(),
                 security: SecurityOptions::default(),
                 rate_limiter: None,
+                metrics: Metrics::default(),
             }),
         }
     }

@@ -200,7 +200,7 @@ require `Authorization: Bearer <token>` instead of `X-DADL-Actor` (the actor hea
 cannot bypass token auth). Tokens are compact HMAC-SHA256 tokens
 `dadl1.<base64url(payload)>.<base64url(signature)>` with payload `sub` (actor user
 UUID) and optional `exp` Unix seconds; invalid, tampered, unknown-actor, or expired
-tokens return `401 UNAUTHENTICATED`. `/health` and `/api/model` stay open. When no
+tokens return `401 UNAUTHENTICATED`. `/health`, `/api/model`, and `/metrics` stay open. When no
 secret is configured, existing `X-DADL-Actor`/open-model behavior is unchanged.
 
 Issue a token with the CLI:
@@ -220,6 +220,20 @@ immediately expired token (useful in tests); library callers can use
 `/api/dev/*` endpoints are registered only when `--dev-endpoints` is passed (or
 `SecurityOptions.dev_endpoints = true` in library code / `dadl dev`, which enables
 them for Studio). Otherwise all `/api/dev/*` requests return `404 NOT_FOUND`.
+
+### Metrics endpoint
+
+`GET /metrics` returns Prometheus text (`text/plain; version=0.0.4`)
+with per-process HTTP observability counters:
+
+- `dadl_http_requests_total` — handled requests (including errors/429s);
+- `dadl_http_errors_total` — responses with status >= 400;
+- `dadl_http_request_duration_seconds_sum` / `_count`;
+- `dadl_rate_limited_requests_total` — requests rejected by the global rate limiter;
+- `dadl_build_info{runtime_version="..."} 1`.
+
+Metrics are in-memory and reset on restart; `/metrics` is open (like `/health` and
+`/api/model`) and exempt from rate limiting so scrapes remain available under load.
 
 ### CORS allowlist
 

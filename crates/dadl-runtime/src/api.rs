@@ -26,6 +26,7 @@ use uuid::Uuid;
 pub fn router(runtime: Runtime) -> Router {
     let mut router = Router::new()
         .route("/health", get(health))
+        .route("/metrics", get(metrics))
         .route("/api/model", get(model))
         .route(
             "/api/entities/{entity}",
@@ -49,10 +50,15 @@ pub fn router(runtime: Runtime) -> Router {
             .route("/api/dev/{*path}", any(crate::dev::disabled));
     }
     let router = router.with_state(runtime.clone());
-    let router = router.layer(middleware::from_fn_with_state(
-        runtime.clone(),
-        crate::security::rate_limit_middleware,
-    ));
+    let router = router
+        .layer(middleware::from_fn_with_state(
+            runtime.clone(),
+            crate::security::rate_limit_middleware,
+        ))
+        .layer(middleware::from_fn_with_state(
+            runtime.clone(),
+            crate::security::metrics_middleware,
+        ));
     if let Some(cors) = crate::security::cors_layer(&runtime.inner.security.cors_origins) {
         router.layer(cors)
     } else {
@@ -62,6 +68,17 @@ pub fn router(runtime: Runtime) -> Router {
 
 async fn health() -> Json<Value> {
     Json(json!({"status": "ok"}))
+}
+
+async fn metrics(State(runtime): State<Runtime>) -> Response {
+    (
+        [(
+            axum::http::header::CONTENT_TYPE,
+            "text/plain; version=0.0.4; charset=utf-8",
+        )],
+        runtime.inner.metrics.render(),
+    )
+        .into_response()
 }
 
 async fn model(State(runtime): State<Runtime>) -> Json<ApplicationModel> {

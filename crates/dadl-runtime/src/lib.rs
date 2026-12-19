@@ -7,6 +7,7 @@ mod database_config;
 mod dev;
 mod error;
 mod json;
+mod metrics;
 mod policy;
 mod runtime;
 mod security;

@@ -109,14 +109,32 @@ pub(crate) fn cors_layer(origins: &[String]) -> Option<CorsLayer> {
     }
 }
 
+pub(crate) async fn metrics_middleware(
+    State(runtime): State<Runtime>,
+    request: Request,
+    next: Next,
+) -> Response {
+    let started = Instant::now();
+    let response = next.run(request).await;
+    runtime
+        .inner
+        .metrics
+        .record_request(response.status().as_u16(), started.elapsed());
+    response
+}
+
 pub(crate) async fn rate_limit_middleware(
     State(runtime): State<Runtime>,
     request: Request,
     next: Next,
 ) -> Response {
+    if request.uri().path() == "/metrics" {
+        return next.run(request).await;
+    }
     if let Some(limiter) = &runtime.inner.rate_limiter
         && !limiter.allow()
     {
+        runtime.inner.metrics.record_rate_limited();
         return ApiError::rate_limited("rate limit exceeded").into_response();
     }
     next.run(request).await
