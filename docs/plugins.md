@@ -1,7 +1,8 @@
 # Plugin Architecture
 
-Status: kernel slice implemented (`add-plugin-kernel`); external loading and feature/site
-plugin extraction are still proposed follow-ups.
+Status: kernel + standard plugin package implemented (`add-plugin-kernel`,
+`extract-standard-plugins`); external loading and site/UI feature extraction are still
+proposed follow-ups.
 
 DADL should grow into a **plugin-first kernel**: the core knows how to load a
 document, resolve plugins, validate plugin contributions, and host a build/runtime.
@@ -44,13 +45,17 @@ A preset is only a convenience bundle of explicit plugins, for example
 (site/HTML/docs/static build). The expansion is recorded in diagnostics/lock output so
 nothing is implicitly available.
 
-Implemented kernel slice (`crates/dadl-kernel`, `dadl plugins` CLI):
+Implemented kernel slice (`crates/dadl-kernel`, `crates/dadl-standard-plugins`,
+`dadl plugins` CLI):
 
 - manifests: id, semver version, `dadl` kernel compatibility, description, capability
   sections/components/commands, `includes` (presets), `requires` (dependencies);
-- standard descriptors: `@dadl/plugin-data-core` (`entities`),
-  `@dadl/plugin-permissions` (`permissions`), `@dadl/plugin-workflows` (`workflows`),
-  `@dadl/plugin-views` (`views`), and `@dadl/preset-app` including all four;
+- bare kernel (`dadl-kernel`) ships an empty registry and resolves only explicitly
+  registered manifests; standard descriptors live in `dadl-standard-plugins`
+  (`standard_manifests()`, `standard_registry()`), used by analyzer/CLI:
+  `@dadl/plugin-data-core` (`entities`), `@dadl/plugin-permissions` (`permissions`),
+  `@dadl/plugin-workflows` (`workflows`), `@dadl/plugin-views` (`views`), and
+  `@dadl/preset-app` including all four;
 - declarations accept string ids or `{id, version?, config?}` mappings; unknown,
   malformed, duplicate, cyclic, and version-incompatible plugins report path-scoped
   diagnostics (`DADL_UNKNOWN_PLUGIN`/`DADL_INVALID_PLUGIN`);
@@ -64,9 +69,9 @@ Implemented kernel slice (`crates/dadl-kernel`, `dadl plugins` CLI):
   resolves a model's plugin lock; existing examples/templates declare
   `plugins: ["@dadl/preset-app"]`.
 
-Still proposed: extracting current implementations into separately packaged plugin
-crates/modules, external JS/WASM/process plugin loading, runtime hooks/sandbox, and
-site/HTML/docs/wordmark plugins.
+Still proposed: moving the existing analyzer/runtime implementation files into
+capability plugin modules incrementally, external JS/WASM/process plugin loading,
+runtime hooks/sandbox, and site/HTML/docs/wordmark plugins.
 
 ## Plugin manifest and capabilities
 

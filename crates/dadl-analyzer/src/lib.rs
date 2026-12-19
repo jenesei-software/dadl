@@ -26,7 +26,7 @@ pub struct CheckResult {
 
 /// Parse, validate, and normalize a DADL document against the standard plugin registry.
 pub fn check_document(source: &str, format: DocumentFormat) -> CheckResult {
-    check_document_with_registry(source, format, &PluginRegistry::standard())
+    check_document_with_registry(source, format, &dadl_standard_plugins::standard_registry())
 }
 
 /// Parse, validate, and normalize a DADL document against an explicit plugin registry.

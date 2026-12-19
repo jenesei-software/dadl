@@ -6,7 +6,7 @@ use dadl_devtools::{
     GraphReport, InspectReport, ToolError, dependency_graph, evaluate_expression, inspect_model,
     template_by_name,
 };
-use dadl_kernel::{PluginManifest, PluginRegistry};
+use dadl_kernel::PluginManifest;
 use dadl_model::{ApplicationModel, Diagnostic, FieldModel, FieldType};
 use dadl_parser::{DocumentFormat, parse_document};
 use dadl_runtime::{
@@ -1078,7 +1078,7 @@ fn print_plugin_manifest_human(manifest: &PluginManifest) {
 }
 
 fn run_plugins(model: Option<PathBuf>, format: OutputFormat) -> ExitCode {
-    let registry = PluginRegistry::standard();
+    let registry = dadl_standard_plugins::standard_registry();
     let Some(path) = model else {
         let manifests: Vec<&PluginManifest> = registry.manifests();
         match format {

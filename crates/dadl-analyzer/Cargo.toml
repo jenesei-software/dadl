@@ -9,5 +9,6 @@ dadl-expressions.workspace = true
 dadl-kernel.workspace = true
 dadl-model.workspace = true
 dadl-parser.workspace = true
+dadl-standard-plugins.workspace = true
 serde.workspace = true
 serde_json.workspace = true

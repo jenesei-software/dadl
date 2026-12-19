@@ -57,7 +57,7 @@ manifests, resolving to a static `dist/` that matches the current site one-to-on
 |---|---|---|
 | P-01 | Plugin kernel: manifest, registry, capability/slot dispatch, lifecycle, lockfile | Done in `add-plugin-kernel` (in-repo descriptors, resolution/lock, `dadl plugins`); external loading remains P-07 |
 | P-02 | Missing-capability diagnostics and bare-kernel `dadl check` behavior | Done in `add-plugin-kernel` (`DADL_MISSING_CAPABILITY`, bare envelope valid) |
-| P-03 | Extract standard plugins + explicit presets (`preset-app`, `preset-site`) | Kernel descriptors exist; move implementations to plugin packages/modules next, keep examples working via explicit plugins |
+| P-03 | Extract standard plugins + explicit presets (`preset-app`, `preset-site`) | Standard manifests/preset extracted to `dadl-standard-plugins` (kernel empty); feature implementation extraction can proceed incrementally; `preset-site` waits for site plugins |
 | P-04 | Frontend/site plugin host (Node/Vite ESM plugins, components, assets, HTML/CSS/JS primitives) | Enables declarative landing |
 | P-05 | Docs plugin (Markdown collections/layout/routes/link rewriting) | Reuse/port `apps/website` docs behavior |
 | P-06 | Particle-wordmark plugin + DADL landing example + parity tests | North-star acceptance slice |

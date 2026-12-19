@@ -150,66 +150,9 @@ pub struct PluginRegistry {
 }
 
 impl PluginRegistry {
-    /// Empty registry (bare custom plugin set).
+    /// Empty registry (no implicit or standard plugins).
     pub fn new() -> Self {
         Self::default()
-    }
-
-    /// Standard in-repo plugin descriptors.
-    pub fn standard() -> Self {
-        let mut registry = Self::new();
-        let manifests = [
-            PluginManifest::new(
-                "@dadl/plugin-data-core",
-                "0.1.0",
-                "^0.1",
-                "Entity, field, computed expression, and dependency model",
-                &["entities"],
-            ),
-            PluginManifest::new(
-                "@dadl/plugin-permissions",
-                "0.1.0",
-                "^0.1",
-                "Role, record, and field permission policies",
-                &["permissions"],
-            )
-            .with_requires(&["@dadl/plugin-data-core"]),
-            PluginManifest::new(
-                "@dadl/plugin-workflows",
-                "0.1.0",
-                "^0.1",
-                "State-machine workflows, guards, and transition audit",
-                &["workflows"],
-            )
-            .with_requires(&["@dadl/plugin-data-core"]),
-            PluginManifest::new(
-                "@dadl/plugin-views",
-                "0.1.0",
-                "^0.1",
-                "Declarative table, form, and card UI views",
-                &["views"],
-            )
-            .with_requires(&["@dadl/plugin-data-core"]),
-            PluginManifest::new(
-                "@dadl/preset-app",
-                "0.1.0",
-                "^0.1",
-                "Standard application preset: data core, permissions, workflows, views",
-                &[],
-            )
-            .with_includes(&[
-                "@dadl/plugin-data-core",
-                "@dadl/plugin-permissions",
-                "@dadl/plugin-workflows",
-                "@dadl/plugin-views",
-            ]),
-        ];
-        for manifest in manifests {
-            registry
-                .register(manifest)
-                .expect("standard plugin manifests are valid");
-        }
-        registry
     }
 
     /// Register a plugin manifest, validating id/version/kernel compatibility.
@@ -669,53 +612,73 @@ mod tests {
     use super::*;
     use dadl_parser::{DocumentFormat, parse_document};
 
+    fn test_registry() -> PluginRegistry {
+        let mut registry = PluginRegistry::new();
+        let manifests =
+            [
+                PluginManifest::new("test/data", "0.1.0", "^0.1", "Data", &["entities"]),
+                PluginManifest::new("test/perms", "0.1.0", "^0.1", "Perms", &["permissions"])
+                    .with_requires(&["test/data"]),
+                PluginManifest::new(
+                    "test/workflows",
+                    "0.1.0",
+                    "^0.1",
+                    "Workflows",
+                    &["workflows"],
+                )
+                .with_requires(&["test/data"]),
+                PluginManifest::new("test/preset", "0.1.0", "^0.1", "Preset", &[])
+                    .with_includes(&["test/data", "test/perms", "test/workflows"]),
+            ];
+        for manifest in manifests {
+            registry.register(manifest).expect("valid test manifest");
+        }
+        registry
+    }
+
     fn resolve_source(source: &str) -> KernelResolution {
         let root = parse_document(source, DocumentFormat::Yaml).expect("parse");
-        PluginRegistry::standard().resolve_raw(&root)
+        test_registry().resolve_raw(&root)
     }
 
     #[test]
-    fn standard_registry_lists_capabilities_and_presets() {
-        let registry = PluginRegistry::standard();
-        let ids: Vec<String> = registry
-            .manifests()
-            .into_iter()
-            .map(|manifest| manifest.id.clone())
-            .collect();
-        assert_eq!(
-            ids,
-            vec![
-                "@dadl/plugin-data-core",
-                "@dadl/plugin-permissions",
-                "@dadl/plugin-views",
-                "@dadl/plugin-workflows",
-                "@dadl/preset-app",
-            ]
+    fn empty_registry_has_no_implicit_plugins() {
+        let registry = PluginRegistry::new();
+        assert!(registry.manifests().is_empty());
+        let root = parse_document(
+            "version: 1\nplugins:\n  - missing/preset\n",
+            DocumentFormat::Yaml,
+        )
+        .expect("parse");
+        let resolution = registry.resolve_raw(&root);
+        assert!(
+            resolution
+                .diagnostics
+                .iter()
+                .any(|d| { d.code == "DADL_UNKNOWN_PLUGIN" && d.path == "plugins.0" })
         );
+    }
+
+    #[test]
+    fn registry_lists_capabilities_and_presets() {
+        let registry = test_registry();
         assert!(!registry.section_providers("entities").is_empty());
         assert!(
             registry
                 .suggestions_for_section("entities")
-                .contains(&"@dadl/preset-app".to_string())
+                .contains(&"test/preset".to_string())
         );
     }
 
     #[test]
     fn resolves_preset_dependencies_and_stable_lock() {
-        let first = resolve_source("version: 1\nplugins:\n  - \"@dadl/preset-app\"\n");
+        let first = resolve_source("version: 1\nplugins:\n  - test/preset\n");
         assert!(first.valid(), "{:?}", first.diagnostics);
-        let ids = first.resolved.ids();
         assert_eq!(
-            ids,
-            vec![
-                "@dadl/plugin-data-core",
-                "@dadl/plugin-permissions",
-                "@dadl/plugin-workflows",
-                "@dadl/plugin-views",
-                "@dadl/preset-app",
-            ]
+            first.resolved.ids(),
+            vec!["test/data", "test/perms", "test/workflows", "test/preset"]
         );
-        let second = resolve_source("version: 1\nplugins:\n  - \"@dadl/preset-app\"\n");
+        let second = resolve_source("version: 1\nplugins:\n  - test/preset\n");
         assert_eq!(first.resolved.lock_hash, second.resolved.lock_hash);
         assert!(first.resolved.lock_hash.starts_with("sha256:"));
         assert!(first.resolved.provides_section("entities"));
@@ -725,19 +688,18 @@ mod tests {
     #[test]
     fn resolves_mapping_entries_with_version_and_config() {
         let resolution = resolve_source(
-            "version: 1\nplugins:\n  - id: \"@dadl/plugin-workflows\"\n    version: \"^0.1\"\n    config:\n      z: 1\n      a: true\n",
+            "version: 1\nplugins:\n  - id: test/workflows\n    version: \"^0.1\"\n    config:\n      z: 1\n      a: true\n",
         );
         assert!(resolution.valid(), "{:?}", resolution.diagnostics);
-        let ids = resolution.resolved.ids();
         assert_eq!(
-            ids,
-            vec!["@dadl/plugin-data-core", "@dadl/plugin-workflows"]
+            resolution.resolved.ids(),
+            vec!["test/data", "test/workflows"]
         );
         let with_config = resolution
             .resolved
             .plugins
             .iter()
-            .find(|plugin| plugin.id == "@dadl/plugin-workflows")
+            .find(|plugin| plugin.id == "test/workflows")
             .unwrap();
         assert_eq!(
             with_config.config,
@@ -754,9 +716,8 @@ mod tests {
 
     #[test]
     fn reports_invalid_unknown_duplicate_and_version_diagnostics() {
-        let malformed = resolve_source(
-            "version: 1\nplugins:\n  - id: \"@dadl/plugin-data-core\"\n    extra: 1\n  - 42\n",
-        );
+        let malformed =
+            resolve_source("version: 1\nplugins:\n  - id: test/data\n    extra: 1\n  - 42\n");
         assert!(!malformed.valid());
         assert!(
             malformed
@@ -771,7 +732,7 @@ mod tests {
                 .any(|d| { d.code == "DADL_INVALID_PLUGIN" && d.path == "plugins.1" })
         );
 
-        let unknown = resolve_source("version: 1\nplugins:\n  - \"@dadl/missing\"\n");
+        let unknown = resolve_source("version: 1\nplugins:\n  - test/missing\n");
         assert!(
             unknown
                 .diagnostics
@@ -779,9 +740,7 @@ mod tests {
                 .any(|d| { d.code == "DADL_UNKNOWN_PLUGIN" && d.path == "plugins.0" })
         );
 
-        let duplicate = resolve_source(
-            "version: 1\nplugins:\n  - \"@dadl/plugin-data-core\"\n  - \"@dadl/plugin-data-core\"\n",
-        );
+        let duplicate = resolve_source("version: 1\nplugins:\n  - test/data\n  - test/data\n");
         assert!(
             duplicate
                 .diagnostics
@@ -789,9 +748,8 @@ mod tests {
                 .any(|d| { d.code == "DADL_INVALID_PLUGIN" && d.path == "plugins.1" })
         );
 
-        let version = resolve_source(
-            "version: 1\nplugins:\n  - id: \"@dadl/plugin-data-core\"\n    version: \"^9.0\"\n",
-        );
+        let version =
+            resolve_source("version: 1\nplugins:\n  - id: test/data\n    version: \"^9.0\"\n");
         assert!(
             version
                 .diagnostics
