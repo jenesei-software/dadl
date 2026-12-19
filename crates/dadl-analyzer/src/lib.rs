@@ -1585,12 +1585,13 @@ impl Analyzer {
 
                             let set_path = child_path(&transition_path, "set");
                             let mut set = BTreeMap::new();
+                            let mut set_expressions = BTreeMap::new();
                             if let Some(raw_set) = item.get("set") {
                                 match raw_set.as_mapping() {
                                     None => self.error(
                                         "DADL_INVALID_WORKFLOW",
                                         &set_path,
-                                        "`set` must be a mapping of field names to literal values",
+                                        "`set` must be a mapping of field names to literal or expression values",
                                     ),
                                     Some(set_entries) => {
                                         for (target_field, literal) in set_entries {
@@ -1635,7 +1636,116 @@ impl Analyzer {
                                                 );
                                                 continue;
                                             }
-                                            if let Some(parsed) = self.validate_workflow_literal(
+                                            if let Some(expression_entries) =
+                                                literal.as_mapping()
+                                            {
+                                                let mut expression = None;
+                                                for (key, raw_expression) in expression_entries {
+                                                    if key != "expression" {
+                                                        self.error(
+                                                            "DADL_INVALID_WORKFLOW",
+                                                            child_path(&target_path, key),
+                                                            format!(
+                                                                "unknown workflow set expression property `{key}`"
+                                                            ),
+                                                        );
+                                                        continue;
+                                                    }
+                                                    match raw_expression.as_str() {
+                                                        Some(text) if !text.trim().is_empty() => {
+                                                            expression = Some(text.to_string())
+                                                        }
+                                                        Some(_) => self.error(
+                                                            "DADL_INVALID_WORKFLOW",
+                                                            child_path(&target_path, "expression"),
+                                                            "workflow set `expression` must not be empty",
+                                                        ),
+                                                        None => self.error(
+                                                            "DADL_INVALID_WORKFLOW",
+                                                            child_path(&target_path, "expression"),
+                                                            "workflow set `expression` must be a string",
+                                                        ),
+                                                    }
+                                                }
+                                                if let Some(expression) = expression {
+                                                    if let Some(environment) =
+                                                        policy_environment_from_entities(
+                                                            entities,
+                                                            entity_name,
+                                                        )
+                                                    {
+                                                        match ExpressionEngine::compile(
+                                                            &expression,
+                                                            &environment,
+                                                        ) {
+                                                            Ok(compiled) => {
+                                                                let result_type =
+                                                                    compiled.result_type();
+                                                                let compatible = match field_model
+                                                                    .field_type
+                                                                {
+                                                                    FieldType::String
+                                                                    | FieldType::Email
+                                                                    | FieldType::Text
+                                                                    | FieldType::Enum => {
+                                                                        *result_type
+                                                                            == ValueType::String
+                                                                    }
+                                                                    FieldType::Integer => {
+                                                                        *result_type
+                                                                            == ValueType::Integer
+                                                                    }
+                                                                    FieldType::Decimal => {
+                                                                        matches!(
+                                                                            result_type,
+                                                                            ValueType::Decimal
+                                                                                | ValueType::Integer
+                                                                        )
+                                                                    }
+                                                                    FieldType::Boolean => {
+                                                                        *result_type
+                                                                            == ValueType::Boolean
+                                                                    }
+                                                                    FieldType::Date => {
+                                                                        *result_type
+                                                                            == ValueType::Date
+                                                                    }
+                                                                    FieldType::Datetime => {
+                                                                        *result_type
+                                                                            == ValueType::DateTime
+                                                                    }
+                                                                    FieldType::Reference => {
+                                                                        false
+                                                                    }
+                                                                };
+                                                                if !compatible {
+                                                                    self.error(
+                                                                        "DADL_INVALID_WORKFLOW",
+                                                                        &target_path,
+                                                                        format!(
+                                                                            "workflow set expression result type {} is incompatible with field `{entity_name}.{target_field}`",
+                                                                            value_type_name(
+                                                                                result_type
+                                                                            )
+                                                                        ),
+                                                                    );
+                                                                }
+                                                            }
+                                                            Err(error) => self.error(
+                                                                "DADL_INVALID_WORKFLOW",
+                                                                &target_path,
+                                                                format!(
+                                                                    "invalid workflow set expression: {error}"
+                                                                ),
+                                                            ),
+                                                        }
+                                                    }
+                                                    set_expressions.insert(
+                                                        target_field.clone(),
+                                                        expression,
+                                                    );
+                                                }
+                                            } else if let Some(parsed) = self.validate_workflow_literal(
                                                 literal,
                                                 field_model.field_type,
                                                 field_model.values.as_deref().unwrap_or(&[]),
@@ -1654,6 +1764,7 @@ impl Analyzer {
                                 guard,
                                 roles,
                                 set,
+                                set_expressions,
                             });
                         }
                     }
@@ -4720,6 +4831,117 @@ workflows:
                 "missing diagnostic at {path}: {set_diagnostics:?}"
             );
         }
+    }
+
+    #[test]
+    fn validates_workflow_expression_set_actions() {
+        let valid = r#"
+version: 1
+application:
+  id: workflow-expr
+  name: Workflow Expr
+entities:
+  issue:
+    fields:
+      title:
+        type: string
+        required: true
+      status:
+        type: enum
+        values: [open, done]
+      resolution:
+        type: string
+      count:
+        type: integer
+workflows:
+  issue:
+    field: status
+    initial: open
+    transitions:
+      - from: open
+        to: done
+        guard: 'resolution == "Done: fix"'
+        set:
+          resolution:
+            expression: 'concat("Done: ", title)'
+          count:
+            expression: "1 + 1"
+"#;
+        let result = check_standard(valid, DocumentFormat::Yaml);
+        assert!(result.valid, "{:?}", result.diagnostics);
+        let model = result.model.unwrap();
+        let transition = &model.workflows["issue"].transitions[0];
+        assert_eq!(
+            transition
+                .set_expressions
+                .get("resolution")
+                .map(String::as_str),
+            Some("concat(\"Done: \", title)")
+        );
+        assert_eq!(
+            transition.set_expressions.get("count").map(String::as_str),
+            Some("1 + 1")
+        );
+        assert!(transition.set.is_empty());
+        let json: serde_json::Value =
+            serde_json::from_str(&model.to_canonical_json()).expect("canonical model JSON");
+        assert_eq!(
+            json["workflows"]["issue"]["transitions"][0]["set_expressions"]["count"],
+            "1 + 1"
+        );
+
+        let invalid = r#"
+version: 1
+application:
+  id: workflow-expr-bad
+  name: Workflow Expr Bad
+entities:
+  issue:
+    fields:
+      title:
+        type: string
+      status:
+        type: enum
+        values: [open, done]
+      resolution:
+        type: string
+      other:
+        type: string
+      broken:
+        type: string
+      weird:
+        type: string
+workflows:
+  issue:
+    field: status
+    initial: open
+    transitions:
+      - from: open
+        to: done
+        set:
+          resolution:
+            expression: "1 + 1"
+          other:
+            expression: ""
+          broken:
+            expression: "missing + 1"
+          weird:
+            expression: "title"
+            extra: true
+"#;
+        let diagnostics = diagnostics(invalid);
+        for path in [
+            "workflows.issue.transitions.0.set.resolution",
+            "workflows.issue.transitions.0.set.other.expression",
+            "workflows.issue.transitions.0.set.broken",
+            "workflows.issue.transitions.0.set.weird.extra",
+        ] {
+            assert!(
+                has(&diagnostics, "DADL_INVALID_WORKFLOW", path),
+                "missing diagnostic at {path}: {diagnostics:?}"
+            );
+        }
+        let _ = diagnostics;
     }
 
     #[test]

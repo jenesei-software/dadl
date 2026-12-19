@@ -163,6 +163,14 @@ pub fn inspect_model(model: &ApplicationModel) -> InspectReport {
                         .set
                         .iter()
                         .map(|(field, value)| (field.clone(), format_default(value)))
+                        .chain(
+                            transition
+                                .set_expressions
+                                .iter()
+                                .map(|(field, expression)| {
+                                    (field.clone(), format!("= {expression}"))
+                                }),
+                        )
                         .collect(),
                 })
                 .collect(),

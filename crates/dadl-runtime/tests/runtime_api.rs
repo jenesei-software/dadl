@@ -976,6 +976,75 @@ workflows:
 }
 
 #[tokio::test]
+async fn workflow_expression_set_actions_apply_before_guards() {
+    let source = r#"
+version: 1
+plugins:
+  - "@dadl/preset-app"
+application:
+  id: workflow-expression
+  name: Workflow Expression
+entities:
+  issue:
+    fields:
+      title:
+        type: string
+        required: true
+      status:
+        type: enum
+        values: [open, done]
+      resolution:
+        type: string
+      count:
+        type: integer
+workflows:
+  issue:
+    field: status
+    initial: open
+    transitions:
+      - from: open
+        to: done
+        guard: 'resolution == "Done: Fix" && count == 2'
+        set:
+          resolution:
+            expression: 'concat("Done: ", title)'
+          count:
+            expression: "1 + 1"
+"#;
+    let model = load_model_str(source, DocumentFormat::Yaml).unwrap();
+    let runtime = Runtime::new(
+        Box::new(InMemoryStorage::new()),
+        model,
+        RuntimeOptions::default(),
+    )
+    .await
+    .unwrap();
+    let app = runtime.router();
+
+    let (status, created) = call(
+        &app,
+        Method::POST,
+        "/api/entities/issue",
+        Some(json!({"fields": {"title": "Fix"}})),
+    )
+    .await;
+    assert_eq!(status, StatusCode::CREATED);
+    let issue_id = created["id"].as_str().unwrap().to_string();
+    let issue_uri = format!("/api/entities/issue/{issue_id}");
+
+    let (status, done) = call(
+        &app,
+        Method::PATCH,
+        &issue_uri,
+        Some(json!({"version": 1, "fields": {"status": "done"}})),
+    )
+    .await;
+    assert_eq!(status, StatusCode::OK);
+    assert_eq!(done["fields"]["resolution"], "Done: Fix");
+    assert_eq!(done["fields"]["count"], 2);
+}
+
+#[tokio::test]
 async fn workflow_guards_and_audit_history() {
     let source = r#"
 version: 1

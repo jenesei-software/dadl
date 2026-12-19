@@ -288,10 +288,15 @@ Rules:
 - `roles` is optional; when present it MUST be a non-empty unique role-name list and
   the model MUST declare `permissions` for actor resolution (`*` allowed).
 - `set` is optional; it maps declared non-computed non-reference fields (other than the
-  workflow field) to literal values matching the target field type and enum values.
+  workflow field) to either literal values matching the target field type/enum values
+  or expression mappings `{ expression: "<expr>" }`. Expressions compile in the policy
+  expression environment (stored fields, reference objects, `actor`, `record_id`) and
+  must produce a type compatible with the target field (`integer` is accepted for
+  `decimal`); malformed expressions/wrong result types report `DADL_INVALID_WORKFLOW`
+  at `set.<field>`.
 - Workflow violations produce path-scoped `DADL_INVALID_WORKFLOW` diagnostics.
-- Normalized canonical JSON preserves transition order, optional guard/roles, and
-  typed set values; workflows are omitted when not declared.
+- Normalized canonical JSON preserves transition order, optional guard/roles, typed
+  `set` values, and non-empty `set_expressions`; workflows are omitted when not declared.
 
 ## Site and docs (plugin sections)
 

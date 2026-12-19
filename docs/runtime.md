@@ -173,8 +173,13 @@ When the active model declares a `workflows.<entity>` state machine:
   returns `422 WORKFLOW_VIOLATION` and rolls back without mutation. Reference fields
   use null-shaped objects when null, so guards typically check `assignee.id != null`.
 - **Transition actions:** `set` literal assignments are applied atomically to the
-  patch, overriding any supplied values for those target fields; failures roll back
-  without mutation.
+  patch, overriding supplied values for those target fields. Entries using
+  `{ expression: "<expr>" }` are then evaluated in target field-name order against the
+  proposed record (including literals and earlier expressions), reference objects,
+  `actor {id, role}`, and `record_id`; results are converted to the target field type
+  (string/enum, integer, decimal, boolean, date, datetime; null allowed) and inserted
+  into the patch/proposed record before guard evaluation. Expression errors or type
+  mismatches return `422 WORKFLOW_VIOLATION` and roll back without mutation.
 - **Audit history:** each successful state-changing transition appends an audit entry
   in the same transaction as the update; failed/rolled-back attempts and non-transition
   patches create no entry. Entries store `id`, entity, record id, `from`/`to` states,

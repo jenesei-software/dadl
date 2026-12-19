@@ -158,6 +158,8 @@ pub struct WorkflowTransitionModel {
     pub roles: Option<Vec<String>>,
     #[serde(default, skip_serializing_if = "BTreeMap::is_empty")]
     pub set: BTreeMap<String, DefaultValue>,
+    #[serde(default, skip_serializing_if = "BTreeMap::is_empty")]
+    pub set_expressions: BTreeMap<String, String>,
 }
 
 /// Declarative UI views consumed by the DADL web runtime.

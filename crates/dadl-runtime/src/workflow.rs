@@ -4,7 +4,7 @@ use crate::policy::build_policy_context;
 use dadl_analyzer::policy_type_environment;
 use dadl_data::{ConstraintKind, DataError, DataValue, Record, RecordPatch, StoragePort};
 use dadl_expressions::{ExprValue, ExpressionEngine};
-use dadl_model::{ApplicationModel, DefaultValue};
+use dadl_model::{ApplicationModel, DefaultValue, FieldType};
 use std::collections::BTreeMap;
 
 /// Applied workflow transition details returned for audit recording.
@@ -127,6 +127,50 @@ pub(crate) async fn apply_update_workflow(
             .fields
             .insert(field.clone(), default_to_data_value(value));
     }
+    let mut proposed_record = current.clone();
+    for (field, value) in &patch.fields {
+        proposed_record.fields.insert(field.clone(), value.clone());
+    }
+    for (field, expression) in &transition.set_expressions {
+        let environment = policy_type_environment(model, entity).ok_or_else(|| {
+            ApiError::workflow_violation(format!(
+                "missing workflow set type environment for `{entity}`"
+            ))
+        })?;
+        let compiled = ExpressionEngine::compile(expression, &environment).map_err(|error| {
+            ApiError::workflow_violation(format!(
+                "invalid workflow set expression for `{entity}.{field}`: {error}"
+            ))
+        })?;
+        let context =
+            build_policy_context(storage, model, entity, &proposed_record, actor, current.id)
+                .await?;
+        let value = match compiled.evaluate(&context) {
+            Ok(value) => value,
+            Err(error) => {
+                return Err(ApiError::workflow_violation(format!(
+                    "workflow set expression for `{entity}.{field}` failed: {error}"
+                )));
+            }
+        };
+        let field_type = model
+            .entities
+            .get(entity)
+            .and_then(|entity_model| entity_model.fields.get(field))
+            .map(|field_model| field_model.field_type)
+            .ok_or_else(|| {
+                ApiError::workflow_violation(format!(
+                    "workflow set target `{entity}.{field}` is not declared"
+                ))
+            })?;
+        let data_value = expr_to_data_value(value, field_type).map_err(|message| {
+            ApiError::workflow_violation(format!(
+                "workflow set expression for `{entity}.{field}` produced invalid value: {message}"
+            ))
+        })?;
+        patch.fields.insert(field.clone(), data_value.clone());
+        proposed_record.fields.insert(field.clone(), data_value);
+    }
     if let Some(guard) = &transition.guard {
         let environment = policy_type_environment(model, entity).ok_or_else(|| {
             ApiError::workflow_violation(format!(
@@ -138,10 +182,6 @@ pub(crate) async fn apply_update_workflow(
                 "invalid workflow guard for `{entity}` from `{current_state}` to `{new_state}`: {error}"
             ))
         })?;
-        let mut proposed_record = current.clone();
-        for (field, value) in &patch.fields {
-            proposed_record.fields.insert(field.clone(), value.clone());
-        }
         let context =
             build_policy_context(storage, model, entity, &proposed_record, actor, current.id)
                 .await?;
@@ -168,6 +208,43 @@ pub(crate) async fn apply_update_workflow(
         from: current_state,
         to: new_state,
     }))
+}
+
+fn expr_to_data_value(value: ExprValue, field_type: FieldType) -> Result<DataValue, String> {
+    match (field_type, value) {
+        (_, ExprValue::Null) => Ok(DataValue::Null),
+        (
+            FieldType::String | FieldType::Email | FieldType::Text | FieldType::Enum,
+            ExprValue::String(value),
+        ) => Ok(DataValue::String(value)),
+        (FieldType::Integer, ExprValue::Integer(value)) => Ok(DataValue::Integer(value)),
+        (FieldType::Decimal, ExprValue::Decimal(value)) => {
+            Ok(DataValue::Decimal(value.to_string()))
+        }
+        (FieldType::Decimal, ExprValue::Integer(value)) => {
+            Ok(DataValue::Decimal(value.to_string()))
+        }
+        (FieldType::Boolean, ExprValue::Boolean(value)) => Ok(DataValue::Boolean(value)),
+        (FieldType::Date, ExprValue::Date(value)) => Ok(DataValue::Date(value)),
+        (FieldType::Datetime, ExprValue::DateTime(value)) => Ok(DataValue::DateTime(value)),
+        (field_type, value) => Err(format!(
+            "expected {field_type:?}, got {}",
+            expr_value_type_name(&value)
+        )),
+    }
+}
+
+fn expr_value_type_name(value: &ExprValue) -> &'static str {
+    match value {
+        ExprValue::Null => "null",
+        ExprValue::Boolean(_) => "boolean",
+        ExprValue::Integer(_) => "integer",
+        ExprValue::Decimal(_) => "decimal",
+        ExprValue::String(_) => "string",
+        ExprValue::Date(_) => "date",
+        ExprValue::DateTime(_) => "datetime",
+        ExprValue::Object(_) => "object",
+    }
 }
 
 fn default_to_data_value(value: &DefaultValue) -> DataValue {
