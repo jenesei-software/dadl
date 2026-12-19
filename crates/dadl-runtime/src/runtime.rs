@@ -8,7 +8,7 @@ use dadl_parser::DocumentFormat;
 use std::collections::BTreeMap;
 use std::path::Path;
 use std::sync::Arc;
-use tokio::sync::Mutex;
+use tokio::sync::{Mutex, MutexGuard};
 
 /// Options controlling runtime schema synchronization and HTTP security.
 #[derive(Debug, Clone, Default)]
@@ -30,6 +30,22 @@ pub(crate) struct RuntimeInner {
     pub(crate) computed: BTreeMap<String, EntityComputed>,
     pub(crate) security: SecurityOptions,
     pub(crate) rate_limiter: Option<RateLimiter>,
+}
+
+/// Lease of storage for one request: either an independent adapter session or the
+/// exclusive locked base storage for adapters without session support.
+pub(crate) enum StorageLease<'a> {
+    Session(Box<dyn StoragePort>),
+    Exclusive(MutexGuard<'a, Box<dyn StoragePort>>),
+}
+
+impl StorageLease<'_> {
+    pub(crate) fn as_port(&mut self) -> &mut dyn StoragePort {
+        match self {
+            Self::Session(session) => session.as_mut(),
+            Self::Exclusive(guard) => &mut ***guard,
+        }
+    }
 }
 
 impl Runtime {
@@ -106,10 +122,24 @@ impl Runtime {
         &self.inner.model
     }
 
+    pub(crate) async fn storage_lease(&self) -> StorageLease<'_> {
+        let guard = self.inner.storage.lock().await;
+        if let Some(session) = guard.open_session() {
+            drop(guard);
+            StorageLease::Session(session)
+        } else {
+            StorageLease::Exclusive(guard)
+        }
+    }
+
     /// Read the active schema state and migration history from storage.
     pub async fn schema_state(&self) -> Result<SchemaState, RuntimeError> {
-        let guard = self.inner.storage.lock().await;
-        guard.schema_state().await.map_err(RuntimeError::Storage)
+        let mut lease = self.storage_lease().await;
+        lease
+            .as_port()
+            .schema_state()
+            .await
+            .map_err(RuntimeError::Storage)
     }
 
     pub fn router(&self) -> axum::Router {
@@ -178,5 +208,180 @@ pub fn load_model_str(
             .ok_or_else(|| RuntimeError::Computed("valid document had no model".to_string()))
     } else {
         Err(RuntimeError::InvalidModel(result.diagnostics))
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use async_trait::async_trait;
+    use dadl_data::{
+        DataError, InMemoryStorage, NewRecord, NewWorkflowAuditEntry, Page, PageRequest, Query,
+        Record, RecordId, RecordPatch, SchemaPlan, StorageCapabilities, WorkflowAuditEntry,
+    };
+    use std::time::Duration;
+
+    struct SessionStorage;
+
+    #[async_trait]
+    impl StoragePort for SessionStorage {
+        fn open_session(&self) -> Option<Box<dyn StoragePort>> {
+            Some(Box::new(SessionStorage))
+        }
+
+        fn capabilities(&self) -> StorageCapabilities {
+            StorageCapabilities {
+                transactions: false,
+                isolation_levels: Default::default(),
+                transactional_ddl: false,
+                json_extension: false,
+                filter_operators: Default::default(),
+                sort: false,
+                pagination: false,
+                optimistic_concurrency: false,
+                schema_change_classes: Default::default(),
+            }
+        }
+
+        async fn schema_state(&self) -> Result<SchemaState, DataError> {
+            Ok(SchemaState {
+                active_model: None,
+                migrations: Vec::new(),
+            })
+        }
+
+        async fn apply_schema_plan(
+            &mut self,
+            _plan: SchemaPlan,
+            _options: ApplyOptions,
+        ) -> Result<dadl_data::MigrationRecord, DataError> {
+            Err(DataError::UnsupportedCapability {
+                capability: "schema".to_string(),
+            })
+        }
+
+        async fn begin_transaction(&mut self) -> Result<(), DataError> {
+            Err(DataError::UnsupportedCapability {
+                capability: "transactions".to_string(),
+            })
+        }
+
+        async fn commit_transaction(&mut self) -> Result<(), DataError> {
+            Err(DataError::UnsupportedCapability {
+                capability: "transactions".to_string(),
+            })
+        }
+
+        async fn rollback_transaction(&mut self) -> Result<(), DataError> {
+            Err(DataError::UnsupportedCapability {
+                capability: "transactions".to_string(),
+            })
+        }
+
+        async fn insert(&mut self, _entity: &str, _record: NewRecord) -> Result<Record, DataError> {
+            Err(DataError::UnsupportedCapability {
+                capability: "writes".to_string(),
+            })
+        }
+
+        async fn get(&mut self, _entity: &str, _id: RecordId) -> Result<Option<Record>, DataError> {
+            Err(DataError::UnsupportedCapability {
+                capability: "reads".to_string(),
+            })
+        }
+
+        async fn update(
+            &mut self,
+            _entity: &str,
+            _id: RecordId,
+            _expected_version: i64,
+            _patch: RecordPatch,
+        ) -> Result<Record, DataError> {
+            Err(DataError::UnsupportedCapability {
+                capability: "writes".to_string(),
+            })
+        }
+
+        async fn delete(
+            &mut self,
+            _entity: &str,
+            _id: RecordId,
+            _expected_version: i64,
+        ) -> Result<(), DataError> {
+            Err(DataError::UnsupportedCapability {
+                capability: "writes".to_string(),
+            })
+        }
+
+        async fn query(
+            &mut self,
+            _entity: &str,
+            _query: &Query,
+        ) -> Result<Page<Record>, DataError> {
+            Err(DataError::UnsupportedCapability {
+                capability: "queries".to_string(),
+            })
+        }
+
+        async fn append_workflow_audit(
+            &mut self,
+            _entry: NewWorkflowAuditEntry,
+        ) -> Result<WorkflowAuditEntry, DataError> {
+            Err(DataError::UnsupportedCapability {
+                capability: "workflow_audit".to_string(),
+            })
+        }
+
+        async fn workflow_history(
+            &mut self,
+            _entity: &str,
+            _record_id: RecordId,
+            _page: PageRequest,
+        ) -> Result<Page<WorkflowAuditEntry>, DataError> {
+            Err(DataError::UnsupportedCapability {
+                capability: "workflow_history".to_string(),
+            })
+        }
+    }
+
+    fn test_runtime(storage: Box<dyn StoragePort>) -> Runtime {
+        let model = load_model_str(
+            "version: 1\napplication:\n  id: concurrent\n  name: Concurrent\n",
+            DocumentFormat::Yaml,
+        )
+        .expect("minimal model");
+        Runtime {
+            inner: Arc::new(RuntimeInner {
+                storage: Mutex::new(storage),
+                model,
+                computed: BTreeMap::new(),
+                security: SecurityOptions::default(),
+                rate_limiter: None,
+            }),
+        }
+    }
+
+    #[tokio::test]
+    async fn session_adapter_leases_are_independent() {
+        let runtime = test_runtime(Box::new(SessionStorage));
+        let (mut first, mut second) = tokio::time::timeout(Duration::from_secs(1), async {
+            let first = runtime.storage_lease().await;
+            let second = runtime.storage_lease().await;
+            (first, second)
+        })
+        .await
+        .expect("second lease must not block on a global storage lock");
+        assert!(matches!(first, StorageLease::Session(_)));
+        assert!(matches!(second, StorageLease::Session(_)));
+        assert!(first.as_port().schema_state().await.is_ok());
+        assert!(second.as_port().schema_state().await.is_ok());
+    }
+
+    #[tokio::test]
+    async fn non_session_adapter_uses_exclusive_lease() {
+        let runtime = test_runtime(Box::new(InMemoryStorage::new()));
+        let mut lease = runtime.storage_lease().await;
+        assert!(matches!(lease, StorageLease::Exclusive(_)));
+        assert!(lease.as_port().schema_state().await.is_ok());
     }
 }

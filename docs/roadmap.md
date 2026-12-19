@@ -73,7 +73,7 @@ manifests, resolving to a static `dist/` that matches the current site one-to-on
 
 | ID | Task | Notes |
 |---|---|---|
-| D-01 | Concurrent runtime storage sessions / remove single storage mutex bottleneck | Requires session/transaction API redesign; pool already exists |
+| D-01 | Concurrent runtime storage sessions / remove single storage mutex bottleneck | Done in `add-storage-sessions` (`StoragePort::open_session`, PostgreSQL per-request sessions over pool; InMemory exclusive fallback) |
 | D-02 | Computed-field materialization design (explicit declaration, column, invalidation) | Virtual evaluation exists; materialization unsupported |
 | D-03 | Query index/performance planning and query pushdown coverage for field-level rules | Postgres query pushdown exists; indexes/field masking pushdown optional |
 | D-04 | Real TLS-enabled PostgreSQL integration test environment for `verify-full` | Local test DB currently `ssl=off`; non-downgrade tested |

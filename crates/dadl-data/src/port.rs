@@ -11,6 +11,12 @@ use async_trait::async_trait;
 pub trait StoragePort: Send {
     fn capabilities(&self) -> StorageCapabilities;
 
+    /// Optional independent session sharing the adapter's pool/metadata. Returning
+    /// `None` keeps exclusive runtime locking around this storage instance.
+    fn open_session(&self) -> Option<Box<dyn StoragePort>> {
+        None
+    }
+
     async fn schema_state(&self) -> Result<SchemaState, DataError>;
 
     async fn apply_schema_plan(

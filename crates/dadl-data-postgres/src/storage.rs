@@ -968,6 +968,17 @@ impl PostgresStorage {
 
 #[async_trait::async_trait]
 impl StoragePort for PostgresStorage {
+    fn open_session(&self) -> Option<Box<dyn StoragePort>> {
+        Some(Box::new(PostgresStorage {
+            pool: self.pool.clone(),
+            options: self.options.clone(),
+            transaction: None,
+            app_id: self.app_id.clone(),
+            schema_name: self.schema_name.clone(),
+            active_model: self.active_model.clone(),
+        }))
+    }
+
     fn capabilities(&self) -> StorageCapabilities {
         let filter_operators = BTreeSet::from([
             FilterOperator::Eq,

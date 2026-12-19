@@ -360,10 +360,11 @@ async fn create_entity(
     body: Bytes,
 ) -> Result<Response, ApiError> {
     let entity_model = entity_model(&runtime, &entity)?;
-    let mut guard = runtime.inner.storage.lock().await;
+    let mut lease = runtime.storage_lease().await;
+    let storage = lease.as_port();
     let authorization = authorize(
         &runtime,
-        &mut **guard,
+        &mut *storage,
         &headers,
         &entity,
         PermissionAction::Create,
@@ -378,9 +379,9 @@ async fn create_entity(
     apply_create_workflow(runtime.model(), &entity, &mut fields)?;
     let extra = body.get("extra").cloned().unwrap_or_else(|| json!({}));
     let new_record = NewRecord::new(fields).with_extra(extra);
-    let record = insert_transaction(&mut **guard, &entity, new_record).await?;
+    let record = insert_transaction(&mut *storage, &entity, new_record).await?;
     let evaluated = evaluate_record(
-        &mut **guard,
+        &mut *storage,
         runtime.model(),
         &runtime.inner.computed,
         &entity,
@@ -406,22 +407,23 @@ async fn read_entity(
 ) -> Result<Response, ApiError> {
     let _ = entity_model(&runtime, &entity)?;
     let id = parse_id(&id)?;
-    let mut guard = runtime.inner.storage.lock().await;
+    let mut lease = runtime.storage_lease().await;
+    let storage = lease.as_port();
     let authorization = authorize(
         &runtime,
-        &mut **guard,
+        &mut *storage,
         &headers,
         &entity,
         PermissionAction::Read,
     )
     .await?;
-    let record = guard
+    let record = storage
         .get(&entity, id)
         .await
         .map_err(ApiError::from_data_error)?
         .ok_or_else(|| ApiError::not_found(format!("record `{entity}` `{id}` was not found")))?;
     if let Some(authorized) = authorization.as_ref()
-        && !evaluate_record_policy(runtime.model(), authorized, &mut **guard, &entity, &record)
+        && !evaluate_record_policy(runtime.model(), authorized, &mut *storage, &entity, &record)
             .await?
     {
         return Err(ApiError::forbidden(format!(
@@ -429,7 +431,7 @@ async fn read_entity(
         )));
     }
     let evaluated = evaluate_record(
-        &mut **guard,
+        &mut *storage,
         runtime.model(),
         &runtime.inner.computed,
         &entity,
@@ -455,10 +457,11 @@ async fn update_entity(
 ) -> Result<Response, ApiError> {
     let entity_model = entity_model(&runtime, &entity)?;
     let id = parse_id(&id)?;
-    let mut guard = runtime.inner.storage.lock().await;
+    let mut lease = runtime.storage_lease().await;
+    let storage = lease.as_port();
     let authorization = authorize(
         &runtime,
-        &mut **guard,
+        &mut *storage,
         &headers,
         &entity,
         PermissionAction::Update,
@@ -485,7 +488,7 @@ async fn update_entity(
         patch = patch.with_extra(extra.clone());
     }
     let record = update_transaction(
-        &mut **guard,
+        &mut *storage,
         runtime.model(),
         authorization.as_ref(),
         &entity,
@@ -495,7 +498,7 @@ async fn update_entity(
     )
     .await?;
     let evaluated = evaluate_record(
-        &mut **guard,
+        &mut *storage,
         runtime.model(),
         &runtime.inner.computed,
         &entity,
@@ -520,17 +523,18 @@ async fn delete_entity(
     let _ = entity_model(&runtime, &entity)?;
     let id = parse_id(&id)?;
     let version = parse_version_param(&params)?;
-    let mut guard = runtime.inner.storage.lock().await;
+    let mut lease = runtime.storage_lease().await;
+    let storage = lease.as_port();
     let authorization = authorize(
         &runtime,
-        &mut **guard,
+        &mut *storage,
         &headers,
         &entity,
         PermissionAction::Delete,
     )
     .await?;
     delete_transaction(
-        &mut **guard,
+        &mut *storage,
         runtime.model(),
         authorization.as_ref(),
         &entity,
@@ -550,30 +554,31 @@ async fn history_entity(
     let _ = entity_model(&runtime, &entity)?;
     let id = parse_id(&id)?;
     let page_request = parse_page_params(&params)?;
-    let mut guard = runtime.inner.storage.lock().await;
+    let mut lease = runtime.storage_lease().await;
+    let storage = lease.as_port();
     let authorization = authorize(
         &runtime,
-        &mut **guard,
+        &mut *storage,
         &headers,
         &entity,
         PermissionAction::Read,
     )
     .await?;
-    let record = guard
+    let record = storage
         .get(&entity, id)
         .await
         .map_err(ApiError::from_data_error)?
         .ok_or_else(|| ApiError::not_found(format!("record `{entity}` `{id}` was not found")))?;
     if let Some(authorized) = &authorization
         && authorized.condition.is_some()
-        && !evaluate_record_policy(runtime.model(), authorized, &mut **guard, &entity, &record)
+        && !evaluate_record_policy(runtime.model(), authorized, &mut *storage, &entity, &record)
             .await?
     {
         return Err(ApiError::forbidden(format!(
             "record `{entity}` `{id}` is not accessible by this policy"
         )));
     }
-    let page = guard
+    let page = storage
         .workflow_history(&entity, id, page_request)
         .await
         .map_err(ApiError::from_data_error)?;
@@ -631,10 +636,11 @@ async fn execute_query(
     query: &Query,
     headers: &HeaderMap,
 ) -> Result<Response, ApiError> {
-    let mut guard = runtime.inner.storage.lock().await;
+    let mut lease = runtime.storage_lease().await;
+    let storage = lease.as_port();
     let authorization = authorize(
         runtime,
-        &mut **guard,
+        &mut *storage,
         headers,
         entity,
         PermissionAction::Read,
@@ -669,14 +675,14 @@ async fn execute_query(
         }
         None => query.clone(),
     };
-    let page = guard
+    let page = storage
         .query(entity, &storage_query)
         .await
         .map_err(ApiError::from_data_error)?;
     let mut items = Vec::with_capacity(page.items.len());
     for record in &page.items {
         let evaluated = evaluate_record(
-            &mut **guard,
+            &mut *storage,
             runtime.model(),
             &runtime.inner.computed,
             entity,

@@ -11,10 +11,13 @@ endpoints, and attaches evaluated computed fields to record responses.
 - Binary `dadl-runtime` connects to PostgreSQL through `dadl-data-postgres` using a
   pooled connection manager with configurable reconnect/retry and TLS options
   (`PostgresOptions`) and serves the axum router.
-- `Runtime` owns `Arc<tokio::sync::Mutex<Box<dyn StoragePort>>>`; mutating endpoints
-  run inside `begin_transaction`/`commit_transaction` (rollback on error) and all
-  storage access is serialized by the runtime mutex. The PostgreSQL adapter pools
-  connections and reconnects after dropped connections within that serialized model.
+- `Runtime` owns the base `StoragePort` behind a mutex used to open per-request
+  sessions when the adapter supports `open_session()` (PostgreSQL clones its pool/app
+  metadata into an independent session with its own transaction), so HTTP requests run
+  concurrently within pool limits; adapters without sessions (`InMemoryStorage`) fall
+  back to the exclusive locked base storage. Mutating endpoints run inside
+  `begin_transaction`/`commit_transaction` (rollback on error). The PostgreSQL adapter
+  pools connections and reconnects after dropped connections per session.
 - Per-entity computed expressions are compiled with `dadl-expressions` and ordered
   with a `dadl-dependencies` `DependencyGraph` at startup.
 
@@ -72,7 +75,7 @@ starting Docker Compose/UI builds.
 - Closed/broken pooled connections are discarded by `deadpool-postgres` recycling and
   replaced on the next operation (including after a PostgreSQL restart); in-flight
   transactions are not retried automatically. Runtime request execution remains
-  serialized by the runtime storage mutex.
+  uses independent sessions when supported by the storage adapter.
 
 ## Startup and schema synchronization
 
@@ -441,8 +444,8 @@ CLI parity/inspect, and PostgreSQL schema validation tests.
   and retained audit UI remain follow-ups.
 - Computed query filter/sort pushdown is implemented for both adapters; computed-field
   storage materialization remains unsupported (virtual fields only).
-- HTTP runtime request execution remains serialized by the storage mutex; PostgreSQL
-  connections are pooled/reconnected/TLS-enabled, but concurrent storage sessions
-  remain follow-ups. HTTP server TLS termination is still expected at a reverse proxy.
+- PostgreSQL requests use independent per-request storage sessions over the connection
+  pool (pool size bounds concurrency); `InMemoryStorage` remains serialized by the
+  runtime mutex. HTTP server TLS termination is still expected at a reverse proxy.
 - Backfill values and destructive opt-in are configured at library startup; no
   workflow-driven schema migration UI.

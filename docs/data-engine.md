@@ -418,9 +418,10 @@ Planned/remaining follow-ups:
    `apps/web-runtime` (`docs/web-runtime.md`) and can be served same-origin from
    `dadl-runtime --web-dir`. Transition guard expressions and durable workflow audit
    history are implemented in `add-workflow-guards-audit`; policy/computed query
-   pushdown is implemented in `add-query-pushdown`, while runtime request concurrency
-   remains a follow-up (bearer auth/CORS/rate limiting added in item 8; PostgreSQL
-   pool/TLS added in item 8).
+   pushdown is implemented in `add-query-pushdown`; runtime request concurrency uses
+   `StoragePort::open_session` per-request sessions for pooled adapters
+   (`add-storage-sessions`), while bearer auth/CORS/rate limiting and PostgreSQL
+   pool/TLS were added in item 8.
 7. **Stage 9 Developer Experience / Studio** — implemented: `dadl-devtools` crate,
    `dadl inspect`/`graph`/`eval`/`init` CLI commands and templates
    (`docs/devtools.md`), local `/api/dev/*` runtime endpoints, and DADL Studio React
@@ -431,8 +432,9 @@ Planned/remaining follow-ups:
    (dadl token), /api/dev/* disabled by default (--dev-endpoints), CORS allowlist,
    global rate limiting, and PostgreSQL connection pool/reconnect/TLS
    (`harden-postgres-storage`, docs/runtime.md), plus policy/computed query pushdown
-   (`add-query-pushdown`, docs/runtime.md); OIDC/JWKS, distributed rate limiting, and
-   concurrent runtime storage sessions remain follow-ups.
+   (`add-query-pushdown`, docs/runtime.md), and concurrent PostgreSQL sessions
+   (`add-storage-sessions`); OIDC/JWKS and distributed rate limiting remain
+   follow-ups.
 
 ### PostgreSQL pool, reconnect, and TLS
 
@@ -455,9 +457,9 @@ dropped PostgreSQL connection or restart does not require recreating storage. TL
 never silently downgrades to plaintext: `require` and `verify-full` force
 `SslMode::Require`; invalid modes, unreadable/malformed CA files, and out-of-range
 options fail `PostgresOptions::validate` / `connect_with_options` with
-`DataError::AdapterFailure`. Runtime request serialization still uses the existing
-storage mutex and `StoragePort` transaction API; concurrent HTTP sessions remain a
-later change.
+`DataError::AdapterFailure`. Runtime requests use `StoragePort::open_session` to run
+in independent PostgreSQL sessions over the pool (bounded by pool size); `InMemoryStorage`
+returns `None` and keeps the exclusive runtime mutex fallback.
 
 ### Workflow audit storage
 
