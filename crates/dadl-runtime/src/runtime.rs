@@ -68,11 +68,12 @@ impl Runtime {
             ));
         }
         validate_cors_origins(&options.security.cors_origins)?;
+        let rate_limit_per_ip = options.security.rate_limit_per_ip;
         let rate_limiter = options
             .security
             .rate_limit_rps
             .filter(|rps| *rps > 0)
-            .map(RateLimiter::new);
+            .map(|rps| RateLimiter::new(rps, rate_limit_per_ip));
         let state = storage
             .schema_state()
             .await
@@ -175,9 +176,12 @@ pub async fn serve(
     let listener = tokio::net::TcpListener::bind(bind)
         .await
         .map_err(|error| RuntimeError::Bind(format!("cannot bind `{bind}`: {error}")))?;
-    axum::serve(listener, app)
-        .await
-        .map_err(|error| RuntimeError::Bind(error.to_string()))
+    axum::serve(
+        listener,
+        app.into_make_service_with_connect_info::<std::net::SocketAddr>(),
+    )
+    .await
+    .map_err(|error| RuntimeError::Bind(error.to_string()))
 }
 
 pub fn canonical_without_version(model: &ApplicationModel) -> String {

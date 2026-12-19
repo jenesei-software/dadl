@@ -549,6 +549,51 @@ async fn metrics_endpoint_reports_request_counters() {
 }
 
 #[tokio::test]
+async fn per_ip_rate_limit_isolates_clients() {
+    let runtime = minimal_runtime(SecurityOptions {
+        rate_limit_rps: Some(1),
+        rate_limit_per_ip: true,
+        ..Default::default()
+    })
+    .await;
+    let app = runtime.router();
+    let (status, _, _) = send(
+        &app,
+        Method::GET,
+        "/api/model",
+        &[("x-forwarded-for", "203.0.113.1, 10.0.0.1")],
+        None,
+    )
+    .await;
+    assert_eq!(status, StatusCode::OK);
+    let (status, _, body) = send(
+        &app,
+        Method::GET,
+        "/api/model",
+        &[("x-forwarded-for", "203.0.113.1")],
+        None,
+    )
+    .await;
+    assert_eq!(status, StatusCode::TOO_MANY_REQUESTS);
+    assert_eq!(body["error"]["code"], "RATE_LIMITED");
+    let (status, _, _) = send(
+        &app,
+        Method::GET,
+        "/api/model",
+        &[("x-forwarded-for", "203.0.113.2")],
+        None,
+    )
+    .await;
+    assert_eq!(status, StatusCode::OK);
+    let (status, _, metrics_body) = get_text(&app, "/metrics").await;
+    assert_eq!(status, StatusCode::OK);
+    assert_eq!(
+        metric_value(&metrics_body, "dadl_rate_limited_requests_total"),
+        1.0
+    );
+}
+
+#[tokio::test]
 async fn metrics_counts_rate_limited_requests_and_stays_scrapeable() {
     let runtime = minimal_runtime(SecurityOptions {
         rate_limit_rps: Some(1),

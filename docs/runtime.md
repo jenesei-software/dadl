@@ -43,7 +43,8 @@ Flags:
 | `--token-secret <secret>` | Enable signed bearer-token auth (env `DADL_AUTH_SECRET`) |
 | `--dev-endpoints` | Enable local `/api/dev/*` endpoints (disabled by default) |
 | `--cors-origin <origin>` | Allowed CORS origin (repeatable; env `DADL_CORS_ORIGINS` comma list) |
-| `--rate-limit-rps <n>` | Global rate limit in requests/second (`0`/unset disables) |
+| `--rate-limit-rps <n>` | Rate limit in requests/second (`0`/unset disables) |
+| `--rate-limit-per-ip` | Use independent token buckets per client IP instead of one global bucket |
 | `--database-pool-size <n>` | PostgreSQL pool size, default `8` (`1..=64`; env `DADL_DATABASE_POOL_SIZE`) |
 | `--database-connect-timeout-seconds <n>` | Connect/create/checkout timeout in seconds, default `10` (`1..=300`; env `DADL_DATABASE_CONNECT_TIMEOUT_SECONDS`) |
 | `--database-connect-retries <n>` | Startup connect retries, default `3` (`0..=20`; env `DADL_DATABASE_CONNECT_RETRIES`) |
@@ -231,7 +232,7 @@ with per-process HTTP observability counters:
 - `dadl_http_requests_total` — handled requests (including errors/429s);
 - `dadl_http_errors_total` — responses with status >= 400;
 - `dadl_http_request_duration_seconds_sum` / `_count`;
-- `dadl_rate_limited_requests_total` — requests rejected by the global rate limiter;
+- `dadl_rate_limited_requests_total` — requests rejected by the rate limiter;
 - `dadl_build_info{runtime_version="..."} 1`.
 
 Metrics are in-memory and reset on restart; `/metrics` is open (like `/health` and
@@ -248,10 +249,16 @@ startup with a configuration error.
 
 ### Rate limiting
 
-Set `--rate-limit-rps <n>` to enable a global in-memory token-bucket limiter
-(capacity = `n`, refill `n`/second). Excess requests return HTTP `429` JSON
+Set `--rate-limit-rps <n>` to enable an in-memory token-bucket limiter (capacity =
+`n`, refill `n`/second). Excess requests return HTTP `429` JSON
 `{"error":{"code":"RATE_LIMITED","message":"rate limit exceeded"}}`. Unset or `0`
-disables limiting. The limiter is per runtime process (not per-IP/distributed).
+disables limiting. By default there is one global bucket; add
+`--rate-limit-per-ip` to keep independent buckets keyed by the first
+`X-Forwarded-For` hop, then `X-Real-IP`, then the TCP peer address
+(`ConnectInfo<SocketAddr>`), falling back to `global` when none are available. Stale
+per-IP buckets are pruned and the map is bounded. Per-IP keying trusts proxy headers,
+so only enable `--rate-limit-per-ip` behind a trusted reverse proxy; the limiter remains
+per runtime process (distributed/shared limiter storage is a future extension).
 
 ## Developer endpoints (local Studio)
 
@@ -450,8 +457,9 @@ CLI parity/inspect, and PostgreSQL schema validation tests.
 ## Known limitations and follow-ups
 
 - No OIDC/JWKS/refresh/revocation or login UI; bearer tokens use a shared HMAC secret.
-  No runtime TLS termination, per-IP/distributed rate limiting, or Studio visual
-  editor. Permissions use `Authorization: Bearer` when a token secret is configured,
+  No runtime TLS termination, distributed rate limiting, or Studio visual
+  editor. Per-IP in-memory rate limiting is available via `--rate-limit-per-ip`;
+  permissions use `Authorization: Bearer` when a token secret is configured,
   otherwise `X-DADL-Actor`. The React web runtime lives in `apps/web-runtime`
   (`docs/web-runtime.md`). Record `where` conditions are pushed into storage queries
   (Postgres SQL/in-memory); field `fields` allowlists remain runtime masking/checks.

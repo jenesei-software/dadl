@@ -37,9 +37,12 @@ struct Args {
     /// Allowed CORS origin (repeatable, or env DADL_CORS_ORIGINS comma list)
     #[arg(long = "cors-origin")]
     cors_origins: Vec<String>,
-    /// Global rate limit in requests per second (0 or unset disables)
+    /// Rate limit in requests per second (0 or unset disables)
     #[arg(long)]
     rate_limit_rps: Option<u32>,
+    /// Apply rate-limit buckets per client IP instead of globally
+    #[arg(long)]
+    rate_limit_per_ip: bool,
     #[command(flatten)]
     database_options: DatabaseOptionsArgs,
 }
@@ -102,6 +105,7 @@ async fn run() -> Result<(), RuntimeError> {
                 dev_endpoints: args.dev_endpoints,
                 cors_origins: resolve_cors_origins(args.cors_origins),
                 rate_limit_rps: args.rate_limit_rps,
+                rate_limit_per_ip: args.rate_limit_per_ip,
             },
         },
     )
@@ -117,7 +121,10 @@ async fn run() -> Result<(), RuntimeError> {
         "dadl-runtime listening on http://{} (app: {})",
         args.bind, app_id
     );
-    axum::serve(listener, app)
-        .await
-        .map_err(|error| RuntimeError::Bind(error.to_string()))
+    axum::serve(
+        listener,
+        app.into_make_service_with_connect_info::<std::net::SocketAddr>(),
+    )
+    .await
+    .map_err(|error| RuntimeError::Bind(error.to_string()))
 }

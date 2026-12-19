@@ -1,9 +1,11 @@
 use crate::error::{ApiError, RuntimeError};
 use crate::runtime::Runtime;
-use axum::extract::{Request, State};
+use axum::extract::{ConnectInfo, Request, State};
 use axum::http::{HeaderValue, Method};
 use axum::middleware::Next;
 use axum::response::{IntoResponse, Response};
+use std::collections::HashMap;
+use std::net::SocketAddr;
 use std::sync::Mutex;
 use std::time::Instant;
 use tower_http::cors::{Any, CorsLayer};
@@ -17,50 +19,109 @@ pub struct SecurityOptions {
     pub dev_endpoints: bool,
     /// Allowed CORS origins; empty disables CORS, `*` allows any origin.
     pub cors_origins: Vec<String>,
-    /// Global token-bucket rate limit in requests per second; unset/0 disables it.
+    /// Token-bucket rate limit in requests per second; unset/0 disables it.
     pub rate_limit_rps: Option<u32>,
+    /// Use independent rate-limit buckets per client IP instead of one global bucket.
+    pub rate_limit_per_ip: bool,
 }
 
 pub(crate) struct RateLimiter {
     rate: f64,
     capacity: f64,
+    per_ip: bool,
     state: Mutex<RateLimiterState>,
 }
 
-struct RateLimiterState {
+struct Bucket {
     tokens: f64,
     last: Instant,
 }
 
+struct RateLimiterState {
+    global: Bucket,
+    buckets: HashMap<String, Bucket>,
+}
+
 impl RateLimiter {
-    pub(crate) fn new(rps: u32) -> Self {
+    pub(crate) fn new(rps: u32, per_ip: bool) -> Self {
         let rate = rps.max(1) as f64;
+        let now = Instant::now();
         Self {
             rate,
             capacity: rate,
+            per_ip,
             state: Mutex::new(RateLimiterState {
-                tokens: rate,
-                last: Instant::now(),
+                global: Bucket {
+                    tokens: rate,
+                    last: now,
+                },
+                buckets: HashMap::new(),
             }),
         }
     }
 
-    pub(crate) fn allow(&self) -> bool {
+    pub(crate) fn allow(&self, key: Option<&str>) -> bool {
         let mut state = self
             .state
             .lock()
             .unwrap_or_else(|poisoned| poisoned.into_inner());
         let now = Instant::now();
-        let elapsed = now.duration_since(state.last).as_secs_f64();
-        state.last = now;
-        state.tokens = (state.tokens + elapsed * self.rate).min(self.capacity);
-        if state.tokens >= 1.0 {
-            state.tokens -= 1.0;
-            true
+        if self.per_ip {
+            if state.buckets.len() >= 10_000 {
+                state
+                    .buckets
+                    .retain(|_, bucket| now.duration_since(bucket.last).as_secs_f64() < 300.0);
+            }
+            let key = key.unwrap_or("global").to_string();
+            let bucket = state.buckets.entry(key).or_insert_with(|| Bucket {
+                tokens: self.capacity,
+                last: now,
+            });
+            allow_bucket(bucket, self.rate, self.capacity, now)
         } else {
-            false
+            allow_bucket(&mut state.global, self.rate, self.capacity, now)
         }
     }
+}
+
+fn allow_bucket(bucket: &mut Bucket, rate: f64, capacity: f64, now: Instant) -> bool {
+    let elapsed = now.duration_since(bucket.last).as_secs_f64();
+    bucket.last = now;
+    bucket.tokens = (bucket.tokens + elapsed * rate).min(capacity);
+    if bucket.tokens >= 1.0 {
+        bucket.tokens -= 1.0;
+        true
+    } else {
+        false
+    }
+}
+
+fn client_rate_key(request: &Request) -> Option<String> {
+    if let Some(value) = request
+        .headers()
+        .get("x-forwarded-for")
+        .and_then(|value| value.to_str().ok())
+        && let Some(first) = value
+            .split(',')
+            .map(str::trim)
+            .find(|candidate| !candidate.is_empty())
+    {
+        return Some(first.to_string());
+    }
+    if let Some(value) = request
+        .headers()
+        .get("x-real-ip")
+        .and_then(|value| value.to_str().ok())
+    {
+        let trimmed = value.trim();
+        if !trimmed.is_empty() {
+            return Some(trimmed.to_string());
+        }
+    }
+    request
+        .extensions()
+        .get::<ConnectInfo<SocketAddr>>()
+        .map(|ConnectInfo(address)| address.ip().to_string())
 }
 
 pub(crate) fn validate_cors_origins(origins: &[String]) -> Result<(), RuntimeError> {
@@ -131,11 +192,16 @@ pub(crate) async fn rate_limit_middleware(
     if request.uri().path() == "/metrics" {
         return next.run(request).await;
     }
-    if let Some(limiter) = &runtime.inner.rate_limiter
-        && !limiter.allow()
-    {
-        runtime.inner.metrics.record_rate_limited();
-        return ApiError::rate_limited("rate limit exceeded").into_response();
+    if let Some(limiter) = &runtime.inner.rate_limiter {
+        let key = if runtime.inner.security.rate_limit_per_ip {
+            client_rate_key(&request)
+        } else {
+            None
+        };
+        if !limiter.allow(key.as_deref()) {
+            runtime.inner.metrics.record_rate_limited();
+            return ApiError::rate_limited("rate limit exceeded").into_response();
+        }
     }
     next.run(request).await
 }

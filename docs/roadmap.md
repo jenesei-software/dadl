@@ -85,7 +85,7 @@ manifests, resolving to a static `dist/` that matches the current site one-to-on
 | ID | Task | Notes |
 |---|---|---|
 | R-01 | OIDC/JWKS, refresh/revocation, login UI for bearer-token auth | Current HMAC shared-secret tokens only |
-| R-02 | Distributed/per-IP rate limiting and optional HTTP/TLS termination configuration | Reverse proxy currently expected |
+| R-02 | Distributed/per-IP rate limiting and optional HTTP/TLS termination configuration | Per-IP in-memory limiter done in `add-per-ip-rate-limit` (`--rate-limit-per-ip`, proxy/peer key extraction); distributed shared limiter and in-process HTTP TLS termination remain follow-ups (reverse proxy expected for TLS) |
 | R-03 | Workflow non-literal transition actions, audit retention/export, history UI | Guards/audit storage/API implemented |
 | R-04 | Studio/browser E2E automation and token/login UX in web runtime | Component tests use fake API |
 | R-05 | Backend metrics/observability for pools, rules, queries | Done in `add-runtime-metrics` (`GET /metrics` Prometheus text: HTTP counts/errors/duration/rate-limited/build info; pool/query-level counters remain optional refinements) |
