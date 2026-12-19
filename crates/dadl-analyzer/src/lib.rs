@@ -5468,6 +5468,50 @@ docs:
     }
 
     #[test]
+    fn kernel_invokes_wordmark_plugin_validation_hook() {
+        let valid = r##"
+version: 1
+application:
+  id: wordmark-site
+  name: Wordmark Site
+plugins:
+  - "@dadl/preset-site"
+site:
+  pages:
+    landing:
+      body:
+        - component: particle_wordmark
+          props:
+            text: DADL
+            colors: ["#F3F2EE", "#7CC2F5"]
+  routes:
+    - path: /
+      page: landing
+"##;
+        let result = super::check_document(valid, DocumentFormat::Yaml);
+        assert!(result.valid, "{:?}", result.diagnostics);
+        assert!(
+            result
+                .plugins
+                .contains(&"@dadl/plugin-particle-wordmark".to_string())
+        );
+
+        let invalid = valid.replace("text: DADL", "text: \"\"\n            extra: true");
+        let result = super::check_document(&invalid, DocumentFormat::Yaml);
+        assert!(!result.valid);
+        assert!(has(
+            &result.diagnostics,
+            "DADL_INVALID_WORDMARK",
+            "site.pages.landing.body.0.props.text"
+        ));
+        assert!(has(
+            &result.diagnostics,
+            "DADL_INVALID_WORDMARK",
+            "site.pages.landing.body.0.props.extra"
+        ));
+    }
+
+    #[test]
     fn kernel_reports_unknown_and_invalid_plugin_declarations() {
         let source = r#"
 version: 1

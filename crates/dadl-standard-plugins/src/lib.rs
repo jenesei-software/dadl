@@ -114,6 +114,7 @@ pub fn standard_manifests() -> Vec<PluginManifest> {
     let mut manifests = app_manifests();
     manifests.extend(dadl_plugin_site::manifests());
     manifests.extend(dadl_plugin_docs::manifests());
+    manifests.extend(dadl_plugin_wordmark::manifests());
     manifests
 }
 
@@ -127,6 +128,7 @@ pub fn standard_registry() -> PluginRegistry {
     }
     dadl_plugin_site::register(&mut registry).expect("site plugin manifests are valid");
     dadl_plugin_docs::register(&mut registry).expect("docs plugin manifests are valid");
+    dadl_plugin_wordmark::register(&mut registry).expect("wordmark plugin manifests are valid");
     registry
 }
 
@@ -166,6 +168,7 @@ mod tests {
                 data_core::ID,
                 dadl_plugin_docs::DOCS_PLUGIN_ID,
                 dadl_plugin_site::HTML_PLUGIN_ID,
+                dadl_plugin_wordmark::WORDMARK_PLUGIN_ID,
                 permissions::ID,
                 dadl_plugin_site::SITE_PLUGIN_ID,
                 views::ID,

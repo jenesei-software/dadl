@@ -11,6 +11,7 @@ members = [
   "crates/dadl-kernel",
   "crates/dadl-plugin-docs",
   "crates/dadl-plugin-site",
+  "crates/dadl-plugin-wordmark",
   "crates/dadl-standard-plugins",
   "crates/dadl-devtools",
   "crates/dadl-runtime",
@@ -37,6 +38,7 @@ dadl-model = { path = "crates/dadl-model" }
 dadl-parser = { path = "crates/dadl-parser" }
 dadl-plugin-docs = { path = "crates/dadl-plugin-docs" }
 dadl-plugin-site = { path = "crates/dadl-plugin-site" }
+dadl-plugin-wordmark = { path = "crates/dadl-plugin-wordmark" }
 dadl-runtime = { path = "crates/dadl-runtime" }
 dadl-standard-plugins = { path = "crates/dadl-standard-plugins" }
 deadpool-postgres = "0.15"

@@ -7,6 +7,15 @@ fn bin() -> &'static str {
     env!("CARGO_BIN_EXE_dadl")
 }
 
+fn workspace_root() -> PathBuf {
+    PathBuf::from(env!("CARGO_MANIFEST_DIR"))
+        .parent()
+        .expect("crates dir")
+        .parent()
+        .expect("workspace root")
+        .to_path_buf()
+}
+
 fn run(args: &[&str]) -> Output {
     Command::new(bin())
         .args(args)
@@ -210,6 +219,164 @@ docs:
     assert!(language.contains("<h2 id=\"rules\">Rules</h2>"));
     assert!(language.contains("href=\"/docs/\">home</a>"));
     assert!(out.join("docs/docs.css").is_file());
+    let _ = std::fs::remove_dir_all(dir);
+}
+
+#[test]
+fn build_renders_declarative_website_landing_and_docs() {
+    let model = workspace_root().join("examples/website/dadl.yaml");
+    let out = temp_dir("website");
+    let output = run(&[
+        "build",
+        &model.to_string_lossy(),
+        "--out",
+        &out.to_string_lossy(),
+        "--format",
+        "json",
+    ]);
+    assert_eq!(output.status.code(), Some(0), "{}", stderr(&output));
+    let report: Value = serde_json::from_str(&stdout(&output)).unwrap();
+    assert_eq!(report["valid"], true);
+    assert_eq!(
+        report["pages"],
+        serde_json::json!([
+            "docs/index.html",
+            "docs/language/index.html",
+            "docs/plugins/index.html",
+            "index.html"
+        ])
+    );
+    assert_eq!(
+        report["assets"],
+        serde_json::json!([
+            "assets/particle-wordmark.css",
+            "assets/particle-wordmark.js",
+            "docs/docs.css",
+            "site.css"
+        ])
+    );
+    let landing = std::fs::read_to_string(out.join("index.html")).unwrap();
+    assert!(landing.contains("<main id=\"stage\" class=\"stage\">"));
+    assert!(landing.contains("<div class=\"wordmark-wrap\" data-wordmark-text=\"DADL\""));
+    assert!(landing.contains("<canvas class=\"wordmark-canvas\" aria-hidden=\"true\"></canvas>"));
+    assert!(landing.contains("<h1 class=\"wordmark\">DADL</h1>"));
+    assert!(landing.contains("<a class=\"landing-docs-link\" href=\"/docs\">Docs</a>"));
+    assert!(landing.contains("/assets/particle-wordmark.css"));
+    assert!(landing.contains("/assets/particle-wordmark.js"));
+    assert!(landing.contains("Bricolage+Grotesque:opsz,wght@12..96,800"));
+    assert!(landing.contains("/site.css"));
+    let css = std::fs::read_to_string(out.join("site.css")).unwrap();
+    assert!(css.contains("--bg: #0e0f12"));
+    assert!(css.contains(".landing-docs-link"));
+    let wordmark_css = std::fs::read_to_string(out.join("assets/particle-wordmark.css")).unwrap();
+    assert!(wordmark_css.contains(".wordmark-wrap"));
+    let wordmark_js = std::fs::read_to_string(out.join("assets/particle-wordmark.js")).unwrap();
+    assert!(wordmark_js.contains("DEFAULT_COLORS"));
+    assert!(wordmark_js.contains("prefers-reduced-motion"));
+    assert!(wordmark_js.contains("IntersectionObserver"));
+    let overview = std::fs::read_to_string(out.join("docs/index.html")).unwrap();
+    assert!(overview.contains("Documentation"));
+    assert!(overview.contains("Declarative Application Definition Language"));
+    assert!(overview.contains("href=\"/docs/language/\""));
+    let language = std::fs::read_to_string(out.join("docs/language/index.html")).unwrap();
+    assert!(language.contains("Language Reference"));
+    assert!(language.contains("href=\"/docs/\""));
+    let _ = std::fs::remove_dir_all(out);
+}
+
+#[test]
+fn build_rejects_unknown_component_and_invalid_wordmark_props() {
+    let dir = temp_dir("component-invalid");
+    std::fs::create_dir_all(&dir).unwrap();
+    let unknown = dir.join("unknown.yaml");
+    std::fs::write(
+        &unknown,
+        r#"
+version: 1
+application:
+  id: unknown-component
+  name: Unknown Component
+plugins:
+  - "@dadl/preset-site"
+site:
+  pages:
+    landing:
+      body:
+        - component: missing_widget
+  routes:
+    - path: /
+      page: landing
+"#,
+    )
+    .unwrap();
+    let out = dir.join("out-unknown");
+    let output = run(&[
+        "build",
+        &unknown.to_string_lossy(),
+        "--out",
+        &out.to_string_lossy(),
+        "--format",
+        "json",
+    ]);
+    assert_eq!(output.status.code(), Some(1), "{}", stderr(&output));
+    let report: Value = serde_json::from_str(&stdout(&output)).unwrap();
+    assert!(
+        report["diagnostics"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .any(|diagnostic| {
+                diagnostic["code"] == "DADL_INVALID_SITE"
+                    && diagnostic["path"] == "site.pages.landing.body.0"
+            })
+    );
+    assert!(!out.exists());
+
+    let invalid_props = dir.join("invalid-props.yaml");
+    std::fs::write(
+        &invalid_props,
+        r##"
+version: 1
+application:
+  id: invalid-wordmark
+  name: Invalid Wordmark
+plugins:
+  - "@dadl/preset-site"
+site:
+  pages:
+    landing:
+      body:
+        - component: particle_wordmark
+          props:
+            colors: ["#F3F2EE"]
+  routes:
+    - path: /
+      page: landing
+"##,
+    )
+    .unwrap();
+    let out = dir.join("out-invalid-props");
+    let output = run(&[
+        "build",
+        &invalid_props.to_string_lossy(),
+        "--out",
+        &out.to_string_lossy(),
+        "--format",
+        "json",
+    ]);
+    assert_eq!(output.status.code(), Some(1), "{}", stderr(&output));
+    let report: Value = serde_json::from_str(&stdout(&output)).unwrap();
+    assert!(
+        report["diagnostics"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .any(|diagnostic| {
+                diagnostic["code"] == "DADL_INVALID_WORDMARK"
+                    && diagnostic["path"] == "site.pages.landing.body.0.props.text"
+            })
+    );
+    assert!(!out.exists());
     let _ = std::fs::remove_dir_all(dir);
 }
 

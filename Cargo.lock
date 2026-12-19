@@ -509,6 +509,15 @@ dependencies = [
 ]
 
 [[package]]
+name = "dadl-plugin-wordmark"
+version = "0.1.0"
+dependencies = [
+ "dadl-kernel",
+ "dadl-model",
+ "dadl-parser",
+]
+
+[[package]]
 name = "dadl-runtime"
 version = "0.1.0"
 dependencies = [
@@ -539,6 +548,7 @@ dependencies = [
  "dadl-kernel",
  "dadl-plugin-docs",
  "dadl-plugin-site",
+ "dadl-plugin-wordmark",
 ]
 
 [[package]]

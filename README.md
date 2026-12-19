@@ -310,6 +310,9 @@ npx --yes @fission-ai/openspec@1.15.0 validate --all --strict --no-interactive
   schema and static `dadl build` output.
 - [`docs/docs-plugin.md`](docs/docs-plugin.md) - Markdown docs plugin
   (`@dadl/plugin-docs`): docs schema, sidebar/TOC/link routing, merged build output.
+- [`docs/wordmark-plugin.md`](docs/wordmark-plugin.md) - particle wordmark plugin
+  (`@dadl/plugin-particle-wordmark`), component props/assets, and
+  `examples/website/dadl.yaml` declarative landing/docs model.
 - [`docs/roadmap.md`](docs/roadmap.md) - remaining backlog including the declarative
   DADL landing task.
 - [`openspec/`](openspec/) — SDD specs, changes, and the `sdd-loop` schema.

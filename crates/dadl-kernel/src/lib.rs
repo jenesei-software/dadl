@@ -145,8 +145,24 @@ impl KernelResolution {
     }
 }
 
-/// Plugin implementation contract. Section validation defaults to a no-op so
-/// manifest-only plugins can be registered with [`PluginRegistry::register`].
+/// Asset emitted by a rendered plugin component.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct ComponentAsset {
+    pub path: String,
+    pub content: Vec<u8>,
+}
+
+/// Output of rendering one plugin component node.
+#[derive(Debug, Clone, Default, PartialEq, Eq)]
+pub struct ComponentRender {
+    pub html: String,
+    pub head_html: String,
+    pub assets: Vec<ComponentAsset>,
+}
+
+/// Plugin implementation contract. Section validation and component rendering default
+/// to no-ops so manifest-only plugins can be registered with
+/// [`PluginRegistry::register`].
 pub trait Plugin: Send + Sync {
     fn manifest(&self) -> PluginManifest;
 
@@ -156,6 +172,14 @@ pub trait Plugin: Send + Sync {
         _root: &RawValue,
         _diagnostics: &mut Vec<Diagnostic>,
     ) {
+    }
+
+    fn render_component(
+        &self,
+        _component: &str,
+        _props: Option<&RawValue>,
+    ) -> Result<Option<ComponentRender>, Diagnostic> {
+        Ok(None)
     }
 }
 
@@ -236,6 +260,20 @@ impl PluginRegistry {
     /// Return the registered plugin implementation for a plugin id.
     pub fn plugin(&self, id: &str) -> Option<Arc<dyn Plugin>> {
         self.plugins.get(id).cloned()
+    }
+
+    /// Dispatch a component render to the first registered plugin handling it.
+    pub fn render_component(
+        &self,
+        component: &str,
+        props: Option<&RawValue>,
+    ) -> Result<Option<ComponentRender>, Diagnostic> {
+        for plugin in self.plugins.values() {
+            if let Some(rendered) = plugin.render_component(component, props)? {
+                return Ok(Some(rendered));
+            }
+        }
+        Ok(None)
     }
 
     pub fn manifests(&self) -> Vec<&PluginManifest> {
@@ -854,5 +892,75 @@ mod tests {
                 .register(PluginManifest::new("bad-dadl", "0.1.0", "^9.0", "Bad", &[],))
                 .is_err()
         );
+    }
+
+    struct TestComponentPlugin;
+
+    impl Plugin for TestComponentPlugin {
+        fn manifest(&self) -> PluginManifest {
+            PluginManifest::new("test/component", "0.1.0", "^0.1", "Component", &[])
+        }
+
+        fn render_component(
+            &self,
+            component: &str,
+            props: Option<&RawValue>,
+        ) -> Result<Option<ComponentRender>, Diagnostic> {
+            match component {
+                "badge" => Ok(Some(ComponentRender {
+                    html: format!(
+                        "<span class=\"badge\">{}</span>",
+                        props
+                            .and_then(|props| props.get("label"))
+                            .and_then(RawValue::as_str)
+                            .unwrap_or("")
+                    ),
+                    head_html: "<meta name=\"badge\" content=\"1\">".to_string(),
+                    assets: vec![ComponentAsset {
+                        path: "assets/badge.css".to_string(),
+                        content: b".badge{}".to_vec(),
+                    }],
+                })),
+                "explode" => Err(Diagnostic::error(
+                    "DADL_TEST_COMPONENT",
+                    "props",
+                    "component exploded",
+                )),
+                _ => Ok(None),
+            }
+        }
+    }
+
+    #[test]
+    fn dispatches_component_rendering_and_propagates_errors() {
+        let mut registry = PluginRegistry::new();
+        registry
+            .register_plugin(Arc::new(TestComponentPlugin))
+            .expect("register component plugin");
+        let root = parse_document("label: Hello\n", DocumentFormat::Yaml).expect("parse props");
+        let rendered = registry
+            .render_component("badge", Some(&root))
+            .expect("render")
+            .expect("badge handled");
+        assert_eq!(rendered.html, "<span class=\"badge\">Hello</span>");
+        assert_eq!(rendered.head_html, "<meta name=\"badge\" content=\"1\">");
+        assert_eq!(
+            rendered.assets,
+            vec![ComponentAsset {
+                path: "assets/badge.css".to_string(),
+                content: b".badge{}".to_vec(),
+            }]
+        );
+        assert!(
+            registry
+                .render_component("unknown", Some(&root))
+                .expect("unknown component is not an error")
+                .is_none()
+        );
+        let error = registry
+            .render_component("explode", Some(&root))
+            .expect_err("renderer error propagates");
+        assert_eq!(error.code, "DADL_TEST_COMPONENT");
+        assert_eq!(error.path, "props");
     }
 }

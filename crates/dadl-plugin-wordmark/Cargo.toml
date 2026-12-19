@@ -1,0 +1,9 @@
+[package]
+name = "dadl-plugin-wordmark"
+version.workspace = true
+edition.workspace = true
+
+[dependencies]
+dadl-kernel.workspace = true
+dadl-model.workspace = true
+dadl-parser.workspace = true

@@ -296,13 +296,15 @@ Rules:
 ## Site and docs (plugin sections)
 
 Enabling `@dadl/preset-site` (or explicit `@dadl/plugin-html` + `@dadl/plugin-site` +
-`@dadl/plugin-docs`) allows optional root `site` and `docs` sections. `site` declares
-head, pages with HTML element trees, static routes, and inline/file assets
-(`DADL_INVALID_SITE`); `docs` declares Markdown sources/title/base path/overview
-(`DADL_INVALID_DOCS`). Both are built with `dadl build <model> --out <dir>`; see
-[`docs/site.md`](site.md) and [`docs/docs-plugin.md`](docs-plugin.md) for schemas,
-path/escaping/link rules, and examples. Enabling only the data/application preset does
-not allow `site` or `docs`.
+`@dadl/plugin-docs` + `@dadl/plugin-particle-wordmark`) allows optional root `site` and
+`docs` sections. `site` declares head, pages with HTML element trees and plugin
+component nodes (for example `component: particle_wordmark` with `props`), static
+routes, and inline/file assets (`DADL_INVALID_SITE`/`DADL_INVALID_WORDMARK`); `docs`
+declares Markdown sources/title/base path/overview (`DADL_INVALID_DOCS`). Both are
+built with `dadl build <model> --out <dir>`; see [`docs/site.md`](site.md),
+[`docs-plugin.md`](docs-plugin.md), and [`wordmark-plugin.md`](wordmark-plugin.md) for
+schemas, path/escaping/link rules, and the `examples/website/dadl.yaml` example.
+Enabling only the data/application preset does not allow `site` or `docs`.
 
 ## Views
 

@@ -1123,7 +1123,14 @@ fn run_build(path: &PathBuf, out: &Path, format: OutputFormat) -> ExitCode {
         return ExitCode::from(1);
     }
     let model_dir = path.parent();
-    let site_report = match dadl_plugin_site::build_site(&source, document_format, model_dir, out) {
+    let registry = dadl_standard_plugins::standard_registry();
+    let site_report = match dadl_plugin_site::build_site_with_registry(
+        &source,
+        document_format,
+        model_dir,
+        out,
+        &registry,
+    ) {
         Ok(report) => report,
         Err(diagnostics) => {
             emit_invalid(&diagnostics, format);

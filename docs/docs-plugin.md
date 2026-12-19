@@ -4,7 +4,7 @@ Status: implemented (`add-docs-plugin`).
 
 `@dadl/plugin-docs` turns Markdown sources into static documentation pages inside a
 site build. It requires `@dadl/plugin-html` and `@dadl/plugin-site`; `@dadl/preset-site`
-includes docs along with site/html.
+includes docs along with site/html/particle-wordmark.
 
 ```yaml
 version: 1

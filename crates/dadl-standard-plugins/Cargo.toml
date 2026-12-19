@@ -7,3 +7,4 @@ edition.workspace = true
 dadl-kernel.workspace = true
 dadl-plugin-docs.workspace = true
 dadl-plugin-site.workspace = true
+dadl-plugin-wordmark.workspace = true

@@ -1,3 +1,4 @@
+use dadl_kernel::{ComponentAsset, PluginRegistry};
 use dadl_model::Diagnostic;
 use dadl_parser::{DocumentFormat, RawValue, parse_document};
 use serde::Serialize;
@@ -56,13 +57,20 @@ struct PageSpec {
 }
 
 #[derive(Debug, Clone)]
-struct Node {
-    tag: String,
-    id: Option<String>,
-    class: Option<String>,
-    attributes: BTreeMap<String, String>,
-    text: Option<String>,
-    children: Vec<Node>,
+enum Node {
+    Element {
+        tag: String,
+        id: Option<String>,
+        class: Option<String>,
+        attributes: BTreeMap<String, String>,
+        text: Option<String>,
+        children: Vec<Node>,
+    },
+    Component {
+        path: String,
+        name: String,
+        props: Option<RawValue>,
+    },
 }
 
 #[derive(Debug, Clone)]
@@ -456,6 +464,72 @@ fn parse_node(
         error(diagnostics, path, "site node must be a mapping");
         return None;
     };
+    if value.get("element").is_some() && value.get("component").is_some() {
+        error(
+            diagnostics,
+            path,
+            "site node must declare either `element` or `component`, not both",
+        );
+        return None;
+    }
+    if let Some(raw_component) = value.get("component") {
+        for (key, _) in entries {
+            if !matches!(key.as_str(), "component" | "props") {
+                error(
+                    diagnostics,
+                    child_path(path, key),
+                    format!("unknown component node property `{key}`"),
+                );
+            }
+        }
+        let name = match raw_component.as_str() {
+            Some(name)
+                if !name.is_empty()
+                    && name
+                        .chars()
+                        .next()
+                        .is_some_and(|ch| ch.is_ascii_lowercase())
+                    && name.chars().all(|ch| {
+                        ch.is_ascii_lowercase() || ch.is_ascii_digit() || ch == '_' || ch == '-'
+                    }) =>
+            {
+                name.to_string()
+            }
+            Some(name) => {
+                error(
+                    diagnostics,
+                    child_path(path, "component"),
+                    format!("component name `{name}` must match ^[a-z][a-z0-9_-]*$"),
+                );
+                return None;
+            }
+            None => {
+                error(
+                    diagnostics,
+                    child_path(path, "component"),
+                    "`component` must be a non-empty string",
+                );
+                return None;
+            }
+        };
+        let props = match value.get("props") {
+            None => None,
+            Some(raw) if raw.as_mapping().is_some() => Some(raw.clone()),
+            Some(_) => {
+                error(
+                    diagnostics,
+                    child_path(path, "props"),
+                    "component `props` must be a mapping",
+                );
+                None
+            }
+        };
+        return Some(Node::Component {
+            path: path.to_string(),
+            name,
+            props,
+        });
+    }
     for (key, _) in entries {
         if !matches!(
             key.as_str(),
@@ -562,7 +636,7 @@ fn parse_node(
             }
         },
     };
-    Some(Node {
+    Some(Node::Element {
         tag,
         id,
         class,
@@ -821,6 +895,17 @@ pub fn build_site(
     model_dir: Option<&Path>,
     out_dir: &Path,
 ) -> Result<SiteBuildReport, Vec<Diagnostic>> {
+    build_site_with_registry(source, format, model_dir, out_dir, &PluginRegistry::new())
+}
+
+/// Validate and build a static site with plugin component renderers from `registry`.
+pub fn build_site_with_registry(
+    source: &str,
+    format: DocumentFormat,
+    model_dir: Option<&Path>,
+    out_dir: &Path,
+    registry: &PluginRegistry,
+) -> Result<SiteBuildReport, Vec<Diagnostic>> {
     let root = parse_document(source, format)?;
     let mut diagnostics = Vec::new();
     let Some(site) = parse_site_section(&root, &mut diagnostics) else {
@@ -859,6 +944,35 @@ pub fn build_site(
         return Err(diagnostics);
     }
 
+    let mut prepared_pages = Vec::new();
+    let mut component_assets: Vec<(String, Vec<u8>)> = Vec::new();
+    for route in &site.routes {
+        let page = &site.pages[&route.page];
+        match render_page(&site, page, registry) {
+            Ok((html, assets)) => {
+                for asset in assets {
+                    component_assets.push((asset.path, asset.content));
+                }
+                prepared_pages.push((route.output.clone(), html));
+            }
+            Err(diagnostic) => return Err(vec![diagnostic]),
+        }
+    }
+
+    let mut all_assets: BTreeMap<String, Vec<u8>> = BTreeMap::new();
+    for (path, bytes) in prepared_assets.into_iter().chain(component_assets) {
+        if let Some(existing) = all_assets.get(&path)
+            && existing != &bytes
+        {
+            return Err(vec![Diagnostic::error(
+                "DADL_INVALID_SITE",
+                "site.assets",
+                format!("duplicate asset path `{path}` with different content"),
+            )]);
+        }
+        all_assets.insert(path, bytes);
+    }
+
     if let Err(error) = fs::create_dir_all(out_dir) {
         return Err(vec![Diagnostic::error(
             "DADL_SITE_BUILD_ERROR",
@@ -871,17 +985,15 @@ pub fn build_site(
     }
 
     let mut pages = Vec::new();
-    for route in &site.routes {
-        let page = &site.pages[&route.page];
-        let html = render_page(&site, page);
-        let target = out_dir.join(&route.output);
+    for (path, html) in prepared_pages {
+        let target = out_dir.join(&path);
         if let Err(error) = write_output(&target, html.as_bytes(), out_dir) {
             return Err(vec![error]);
         }
-        pages.push(route.output.clone());
+        pages.push(path);
     }
     let mut assets = Vec::new();
-    for (path, bytes) in prepared_assets {
+    for (path, bytes) in all_assets {
         let target = out_dir.join(&path);
         if let Err(error) = write_output(&target, &bytes, out_dir) {
             return Err(vec![error]);
@@ -922,7 +1034,17 @@ fn write_output(target: &Path, bytes: &[u8], out_dir: &Path) -> Result<(), Diagn
     })
 }
 
-fn render_page(site: &SiteSpec, page: &PageSpec) -> String {
+fn render_page(
+    site: &SiteSpec,
+    page: &PageSpec,
+    registry: &PluginRegistry,
+) -> Result<(String, Vec<ComponentAsset>), Diagnostic> {
+    let mut body = String::new();
+    let mut head_extra = String::new();
+    let mut assets = Vec::new();
+    for node in &page.body {
+        render_node(node, 0, registry, &mut body, &mut head_extra, &mut assets)?;
+    }
     let title = page
         .title
         .as_deref()
@@ -982,54 +1104,119 @@ fn render_page(site: &SiteSpec, page: &PageSpec) -> String {
     }
     html.push_str("<title>");
     html.push_str(&escape_text(title));
-    html.push_str("</title>\n</head>\n<body>\n");
-    for node in &page.body {
-        render_node(node, 0, &mut html);
-    }
+    html.push_str("</title>\n");
+    html.push_str(&head_extra);
+    html.push_str("</head>\n<body>\n");
+    html.push_str(&body);
     html.push_str("</body>\n</html>\n");
-    html
+    Ok((html, assets))
 }
 
-fn render_node(node: &Node, depth: usize, out: &mut String) {
+fn append_component_html(out: &mut String, html: &str, depth: usize) {
     let indent = "  ".repeat(depth);
-    out.push_str(&indent);
-    out.push('<');
-    out.push_str(&node.tag);
-    if let Some(id) = &node.id {
-        out.push_str(" id=\"");
-        out.push_str(&escape_attr(id));
-        out.push('"');
-    }
-    if let Some(class) = &node.class {
-        out.push_str(" class=\"");
-        out.push_str(&escape_attr(class));
-        out.push('"');
-    }
-    for (key, value) in &node.attributes {
-        out.push(' ');
-        out.push_str(key);
-        out.push_str("=\"");
-        out.push_str(&escape_attr(value));
-        out.push('"');
-    }
-    out.push('>');
-    if VOID_ELEMENTS.contains(&node.tag.as_str()) {
-        out.push('\n');
-        return;
-    }
-    if let Some(text) = &node.text {
-        out.push_str(&escape_text(text));
-    }
-    if !node.children.is_empty() {
-        out.push('\n');
-        for child in &node.children {
-            render_node(child, depth + 1, out);
+    for line in html.lines() {
+        if line.is_empty() {
+            out.push('\n');
+        } else {
+            out.push_str(&indent);
+            out.push_str(line);
+            out.push('\n');
         }
-        out.push_str(&indent);
     }
-    out.push_str("</");
-    out.push_str(&node.tag);
-    out.push_str(">\n");
+}
+
+fn render_node(
+    node: &Node,
+    depth: usize,
+    registry: &PluginRegistry,
+    out: &mut String,
+    head_extra: &mut String,
+    assets: &mut Vec<ComponentAsset>,
+) -> Result<(), Diagnostic> {
+    let indent = "  ".repeat(depth);
+    match node {
+        Node::Component { path, name, props } => {
+            let rendered = registry
+                .render_component(name, props.as_ref())
+                .map_err(|diagnostic| {
+                    Diagnostic::error(
+                        "DADL_INVALID_SITE",
+                        path,
+                        format!("component `{name}` render failed: {}", diagnostic.message),
+                    )
+                })?
+                .ok_or_else(|| {
+                    Diagnostic::error(
+                        "DADL_INVALID_SITE",
+                        path,
+                        format!("unknown component `{name}`"),
+                    )
+                })?;
+            for asset in &rendered.assets {
+                if !is_safe_relative_path(&asset.path) {
+                    return Err(Diagnostic::error(
+                        "DADL_INVALID_SITE",
+                        path,
+                        format!(
+                            "component `{name}` returned unsafe asset path `{}`",
+                            asset.path
+                        ),
+                    ));
+                }
+            }
+            head_extra.push_str(&rendered.head_html);
+            append_component_html(out, &rendered.html, depth);
+            assets.extend(rendered.assets);
+        }
+        Node::Element {
+            tag,
+            id,
+            class,
+            attributes,
+            text,
+            children,
+        } => {
+            out.push_str(&indent);
+            out.push('<');
+            out.push_str(tag);
+            if let Some(id) = id {
+                out.push_str(" id=\"");
+                out.push_str(&escape_attr(id));
+                out.push('"');
+            }
+            if let Some(class) = class {
+                out.push_str(" class=\"");
+                out.push_str(&escape_attr(class));
+                out.push('"');
+            }
+            for (key, value) in attributes {
+                out.push(' ');
+                out.push_str(key);
+                out.push_str("=\"");
+                out.push_str(&escape_attr(value));
+                out.push('"');
+            }
+            out.push('>');
+            if VOID_ELEMENTS.contains(&tag.as_str()) {
+                out.push('\n');
+                return Ok(());
+            }
+            if let Some(text) = text {
+                out.push_str(&escape_text(text));
+            }
+            if !children.is_empty() {
+                out.push('\n');
+                for child in children {
+                    render_node(child, depth + 1, registry, out, head_extra, assets)?;
+                }
+                out.push_str(&indent);
+            }
+            out.push_str("</");
+            out.push_str(tag);
+            out.push_str(">\n");
+        }
+    }
+    Ok(())
 }
 
 fn escape_attr(value: &str) -> String {
@@ -1200,6 +1387,135 @@ site:
             diagnostic.code == "DADL_INVALID_SITE"
                 && diagnostic.path == "site.assets.0.file"
                 && diagnostic.message.contains("cannot read asset source")
+        }));
+        assert!(!out.exists());
+    }
+
+    struct TestComponentPlugin {
+        asset_path: &'static str,
+    }
+
+    impl dadl_kernel::Plugin for TestComponentPlugin {
+        fn manifest(&self) -> dadl_kernel::PluginManifest {
+            dadl_kernel::PluginManifest::new(
+                "test/site-component",
+                "0.1.0",
+                "^0.1",
+                "Site component test plugin",
+                &[],
+            )
+        }
+
+        fn render_component(
+            &self,
+            component: &str,
+            props: Option<&RawValue>,
+        ) -> Result<Option<dadl_kernel::ComponentRender>, Diagnostic> {
+            if component != "badge" {
+                return Ok(None);
+            }
+            let label = props
+                .and_then(|props| props.get("label"))
+                .and_then(RawValue::as_str)
+                .unwrap_or("badge");
+            Ok(Some(dadl_kernel::ComponentRender {
+                html: format!("<span class=\"badge\">{}</span>", escape_text(label)),
+                head_html: "<link rel=\"stylesheet\" href=\"/assets/badge.css\">\n".to_string(),
+                assets: vec![ComponentAsset {
+                    path: self.asset_path.to_string(),
+                    content: b".badge { color: red; }".to_vec(),
+                }],
+            }))
+        }
+    }
+
+    fn component_source() -> &'static str {
+        r#"
+version: 1
+application:
+  id: site-component
+  name: Site Component
+site:
+  pages:
+    home:
+      body:
+        - element: main
+          children:
+            - component: badge
+              props:
+                label: "A & B"
+            - component: badge
+              props:
+                label: Second
+  routes:
+    - path: /
+      page: home
+"#
+    }
+
+    #[test]
+    fn renders_component_nodes_and_dedupes_assets() {
+        let mut registry = PluginRegistry::new();
+        registry
+            .register_plugin(std::sync::Arc::new(TestComponentPlugin {
+                asset_path: "assets/badge.css",
+            }))
+            .expect("register");
+        let out = temp_dir("component");
+        let report = build_site_with_registry(
+            component_source(),
+            DocumentFormat::Yaml,
+            None,
+            &out,
+            &registry,
+        )
+        .expect("build component site");
+        assert_eq!(report.pages, vec!["index.html"]);
+        assert_eq!(report.assets, vec!["assets/badge.css"]);
+        let html = fs::read_to_string(out.join("index.html")).expect("index");
+        assert!(html.contains("<span class=\"badge\">A &amp; B</span>"));
+        assert!(html.contains("<span class=\"badge\">Second</span>"));
+        assert!(html.contains("<link rel=\"stylesheet\" href=\"/assets/badge.css\">"));
+        assert!(html.contains("<link rel=\"stylesheet\" href=\"/assets/badge.css\">"));
+        assert_eq!(
+            fs::read_to_string(out.join("assets/badge.css")).unwrap(),
+            ".badge { color: red; }"
+        );
+        let _ = fs::remove_dir_all(out);
+    }
+
+    #[test]
+    fn rejects_unknown_component_and_unsafe_component_asset_before_writes() {
+        let out = temp_dir("unknown-component");
+        let diagnostics = build_site(component_source(), DocumentFormat::Yaml, None, &out)
+            .expect_err("no component renderer");
+        assert!(diagnostics.iter().any(|diagnostic| {
+            diagnostic.code == "DADL_INVALID_SITE"
+                && diagnostic.path == "site.pages.home.body.0.children.0"
+                && diagnostic.message.contains("unknown component `badge`")
+        }));
+        assert!(!out.exists());
+
+        let mut registry = PluginRegistry::new();
+        registry
+            .register_plugin(std::sync::Arc::new(TestComponentPlugin {
+                asset_path: "../escape.css",
+            }))
+            .expect("register");
+        let out = temp_dir("unsafe-component");
+        let diagnostics = build_site_with_registry(
+            component_source(),
+            DocumentFormat::Yaml,
+            None,
+            &out,
+            &registry,
+        )
+        .expect_err("unsafe asset path");
+        assert!(diagnostics.iter().any(|diagnostic| {
+            diagnostic.code == "DADL_INVALID_SITE"
+                && diagnostic
+                    .message
+                    .contains("unsafe asset path `../escape.css`")
         }));
         assert!(!out.exists());
     }

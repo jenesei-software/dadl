@@ -8,7 +8,7 @@ use dadl_model::Diagnostic;
 use dadl_parser::RawValue;
 use std::sync::Arc;
 
-pub use site::{SiteBuildReport, build_site};
+pub use site::{SiteBuildReport, build_site, build_site_with_registry};
 
 pub const HTML_PLUGIN_ID: &str = "@dadl/plugin-html";
 pub const SITE_PLUGIN_ID: &str = "@dadl/plugin-site";
@@ -44,10 +44,15 @@ pub fn preset_site_manifest() -> PluginManifest {
         PRESET_SITE_ID,
         "0.1.0",
         "^0.1",
-        "Site preset: HTML primitives, static site builder, and docs",
+        "Site preset: HTML primitives, static site builder, docs, and wordmark",
         &[],
     )
-    .with_includes(&[HTML_PLUGIN_ID, SITE_PLUGIN_ID, "@dadl/plugin-docs"])
+    .with_includes(&[
+        HTML_PLUGIN_ID,
+        SITE_PLUGIN_ID,
+        "@dadl/plugin-docs",
+        "@dadl/plugin-particle-wordmark",
+    ])
 }
 
 pub fn manifests() -> Vec<PluginManifest> {
@@ -122,6 +127,18 @@ mod tests {
                 .with_requires(&[HTML_PLUGIN_ID, SITE_PLUGIN_ID]),
             )
             .expect("register docs test descriptor");
+        registry
+            .register(
+                PluginManifest::new(
+                    "@dadl/plugin-particle-wordmark",
+                    "0.1.0",
+                    "^0.1",
+                    "Wordmark test descriptor",
+                    &["site"],
+                )
+                .with_requires(&[HTML_PLUGIN_ID, SITE_PLUGIN_ID]),
+            )
+            .expect("register wordmark test descriptor");
         let ids: Vec<String> = registry
             .manifests()
             .into_iter()
@@ -132,6 +149,7 @@ mod tests {
             vec![
                 "@dadl/plugin-docs",
                 HTML_PLUGIN_ID,
+                "@dadl/plugin-particle-wordmark",
                 SITE_PLUGIN_ID,
                 PRESET_SITE_ID,
             ]
@@ -150,6 +168,7 @@ mod tests {
                 HTML_PLUGIN_ID,
                 SITE_PLUGIN_ID,
                 "@dadl/plugin-docs",
+                "@dadl/plugin-particle-wordmark",
                 PRESET_SITE_ID,
             ]
         );

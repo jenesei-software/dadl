@@ -1,9 +1,9 @@
 # Plugin Architecture
 
-Status: kernel + standard plugin package + HTML/site/docs plugin foundation implemented
-(`add-plugin-kernel`, `extract-standard-plugins`, `add-site-html-plugin`,
-`add-docs-plugin`); wordmark/components and external loading are still proposed
-follow-ups.
+Status: kernel + standard plugin package + HTML/site/docs/wordmark plugin foundation
+and declarative landing example implemented (`add-plugin-kernel`,
+`extract-standard-plugins`, `add-site-html-plugin`, `add-docs-plugin`,
+`add-wordmark-landing`); external loading remains a proposed follow-up.
 
 DADL should grow into a **plugin-first kernel**: the core knows how to load a
 document, resolve plugins, validate plugin contributions, and host a build/runtime.
@@ -57,16 +57,21 @@ Implemented kernel slice (`crates/dadl-kernel`, `crates/dadl-standard-plugins`,
   `@dadl/plugin-data-core` (`entities`), `@dadl/plugin-permissions` (`permissions`),
   `@dadl/plugin-workflows` (`workflows`), `@dadl/plugin-views` (`views`), and
   `@dadl/preset-app` including all four;
-- plugin implementations can implement kernel `Plugin` with a
-  `validate_section(section, root, diagnostics)` hook; analyzer invokes hooks for
-  enabled plugin-provided root sections (used by `@dadl/plugin-site`);
+- plugin implementations can implement kernel `Plugin` with
+  `validate_section(section, root, diagnostics)` and `render_component(component, props)`
+  hooks; analyzer invokes section hooks for enabled plugin-provided root sections and
+  site build dispatches component nodes to enabled renderers returning markup/head/assets;
 - `dadl-plugin-site` provides `@dadl/plugin-html` (HTML primitives/assets),
   `@dadl/plugin-site` (`site` section static builder) and `@dadl/preset-site`
-  including html, site, and docs; `dadl build <model> --out <dir>` renders static
-  pages/assets using the site model schema in [`docs/site.md`](site.md);
+  including html, site, docs, and particle-wordmark; `dadl build <model> --out <dir>`
+  renders static pages/assets using the site model schema in
+  [`docs/site.md`](site.md);
 - `dadl-plugin-docs` provides `@dadl/plugin-docs` (`docs` Markdown collection/sidebar/
   TOC/link-routing/static docs pages) integrated into `dadl build`; schema in
   [`docs-plugin.md`](docs-plugin.md);
+- `dadl-plugin-wordmark` provides `@dadl/plugin-particle-wordmark` (`particle_wordmark`
+  component markup, head links, and bundled CSS/JS particle behavior); schema/example in
+  [`wordmark-plugin.md`](wordmark-plugin.md);
 - declarations accept string ids or `{id, version?, config?}` mappings; unknown,
   malformed, duplicate, cyclic, and version-incompatible plugins report path-scoped
   diagnostics (`DADL_UNKNOWN_PLUGIN`/`DADL_INVALID_PLUGIN`);
@@ -82,7 +87,7 @@ Implemented kernel slice (`crates/dadl-kernel`, `crates/dadl-standard-plugins`,
 
 Still proposed: moving the existing analyzer/runtime implementation files into
 capability plugin modules incrementally, external JS/WASM/process plugin loading,
-runtime hooks/sandbox, and site/HTML/docs/wordmark plugins.
+runtime hooks/sandbox, and additional UI components beyond the particle wordmark.
 
 ## Plugin manifest and capabilities
 
