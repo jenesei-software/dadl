@@ -129,16 +129,21 @@ return structured `{error:{code,message}}` JSON with status 401 and code
 
 ### Requirement: Static web runtime hosting
 
-`dadl-runtime` SHALL accept an optional `--web-dir <dir>` path and serve the built web
-runtime from that directory with SPA fallback to `index.html` for non-API paths, while
-existing `/health`, `/api/model`, and entity API routes retain precedence. Startup MUST
-fail with an error if the configured directory does not exist. Library callers MUST be
-able to configure the same hosting on a runtime router.
+`dadl-runtime` SHALL accept optional `--web-dir <dir>` and serve built web assets while
+`/health`, `/api/model`, and entity API routes keep precedence. Unknown non-API paths
+MUST serve `<web-dir>/404.html` with `404 Not Found` when present; otherwise they fall
+back to `index.html` (SPA). Startup MUST fail if the directory does not exist; library
+callers MUST configure the same hosting on a runtime router.
 
 #### Scenario: Static assets and SPA fallback are served
 
-- **WHEN** `--web-dir` points to a built app containing `index.html` and assets
+- **WHEN** `--web-dir` points to a built app containing `index.html` and assets without `404.html`
 - **THEN** root/assets requests return those files and unknown non-API paths return `index.html`
+
+#### Scenario: Static not-found page is served with 404
+
+- **WHEN** `--web-dir` contains `404.html` and a client requests an unknown non-API path
+- **THEN** the response has status 404 and returns the `404.html` content
 
 #### Scenario: API routes keep precedence
 

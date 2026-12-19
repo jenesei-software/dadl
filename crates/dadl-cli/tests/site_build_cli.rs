@@ -240,6 +240,7 @@ fn build_renders_declarative_website_landing_and_docs() {
     assert_eq!(
         report["pages"],
         serde_json::json!([
+            "404.html",
             "docs/index.html",
             "docs/language/index.html",
             "docs/plugins/index.html",
@@ -251,6 +252,7 @@ fn build_renders_declarative_website_landing_and_docs() {
         serde_json::json!([
             "assets/particle-wordmark.css",
             "assets/particle-wordmark.js",
+            "assets/site.js",
             "docs/docs.css",
             "site.css"
         ])
@@ -281,6 +283,16 @@ fn build_renders_declarative_website_landing_and_docs() {
     let language = std::fs::read_to_string(out.join("docs/language/index.html")).unwrap();
     assert!(language.contains("Language Reference"));
     assert!(language.contains("href=\"/docs/\""));
+    let not_found = std::fs::read_to_string(out.join("404.html")).unwrap();
+    assert!(not_found.contains("<main class=\"not-found-page\">"));
+    assert!(not_found.contains("<h1 id=\"not-found-title\">Page not found</h1>"));
+    assert!(not_found.contains("<p id=\"not-found-message\">"));
+    assert!(not_found.contains("<a href=\"/docs\">Documentation</a>"));
+    assert!(not_found.contains("<a href=\"/\">Landing</a>"));
+    assert!(not_found.contains("/assets/site.js"));
+    let not_found_js = std::fs::read_to_string(out.join("assets/site.js")).unwrap();
+    assert!(not_found_js.contains("Document not found"));
+    assert!(not_found_js.contains("not-found-message"));
     let _ = std::fs::remove_dir_all(out);
 }
 

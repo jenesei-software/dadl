@@ -25,6 +25,7 @@ struct SiteSpec {
     head: HeadSpec,
     pages: BTreeMap<String, PageSpec>,
     routes: Vec<RouteSpec>,
+    not_found: Option<String>,
     assets: Vec<AssetSpec>,
 }
 
@@ -166,7 +167,7 @@ fn parse_site_section(root: &RawValue, diagnostics: &mut Vec<Diagnostic>) -> Opt
     for (key, _) in entries {
         if !matches!(
             key.as_str(),
-            "title" | "lang" | "head" | "pages" | "routes" | "assets"
+            "title" | "lang" | "head" | "pages" | "routes" | "not_found" | "assets"
         ) {
             error(
                 diagnostics,
@@ -188,6 +189,22 @@ fn parse_site_section(root: &RawValue, diagnostics: &mut Vec<Diagnostic>) -> Opt
     let head = parse_head(site_value.get("head"), diagnostics);
     let pages = parse_pages(site_value.get("pages"), diagnostics);
     let routes = parse_routes(site_value.get("routes"), &pages, diagnostics);
+    let not_found = match site_value.get("not_found") {
+        None => None,
+        Some(_) => {
+            let page = non_empty_string(site_value.get("not_found"), "site.not_found", diagnostics);
+            if let Some(page) = &page
+                && !pages.contains_key(page)
+            {
+                error(
+                    diagnostics,
+                    "site.not_found",
+                    format!("not_found references unknown page `{page}`"),
+                );
+            }
+            page
+        }
+    };
     let assets = parse_assets(site_value.get("assets"), diagnostics);
 
     Some(SiteSpec {
@@ -196,6 +213,7 @@ fn parse_site_section(root: &RawValue, diagnostics: &mut Vec<Diagnostic>) -> Opt
         head,
         pages,
         routes,
+        not_found,
         assets,
     })
 }
@@ -946,14 +964,31 @@ pub fn build_site_with_registry(
 
     let mut prepared_pages = Vec::new();
     let mut component_assets: Vec<(String, Vec<u8>)> = Vec::new();
+    let mut rendered_pages: Vec<(&str, &str)> = Vec::new();
     for route in &site.routes {
-        let page = &site.pages[&route.page];
+        rendered_pages.push((route.output.as_str(), route.page.as_str()));
+    }
+    if let Some(not_found) = &site.not_found {
+        rendered_pages.push(("404.html", not_found.as_str()));
+    }
+    for (output, page_id) in rendered_pages {
+        let page = &site.pages[page_id];
         match render_page(&site, page, registry) {
             Ok((html, assets)) => {
+                if prepared_pages
+                    .iter()
+                    .any(|(existing, _): &(String, String)| existing == output)
+                {
+                    return Err(vec![Diagnostic::error(
+                        "DADL_INVALID_SITE",
+                        "site.not_found",
+                        format!("duplicate site output path `{output}`"),
+                    )]);
+                }
                 for asset in assets {
                     component_assets.push((asset.path, asset.content));
                 }
-                prepared_pages.push((route.output.clone(), html));
+                prepared_pages.push((output.to_string(), html));
             }
             Err(diagnostic) => return Err(vec![diagnostic]),
         }
@@ -1389,6 +1424,62 @@ site:
                 && diagnostic.message.contains("cannot read asset source")
         }));
         assert!(!out.exists());
+    }
+
+    #[test]
+    fn builds_not_found_page_and_rejects_invalid_reference() {
+        let source = r#"
+version: 1
+application:
+  id: site-not-found
+  name: Site Not Found
+site:
+  title: Demo
+  pages:
+    home:
+      body:
+        - element: main
+          text: Home
+    missing:
+      title: Missing
+      body:
+        - element: main
+          class: not-found-page
+          children:
+            - element: h1
+              text: Page not found
+            - element: a
+              attributes:
+                href: /docs
+              text: Documentation
+  routes:
+    - path: /
+      page: home
+  not_found: missing
+"#;
+        let out = temp_dir("not-found");
+        let report = build_site(source, DocumentFormat::Yaml, None, &out).expect("build site");
+        assert_eq!(report.pages, vec!["404.html", "index.html"]);
+        let not_found = fs::read_to_string(out.join("404.html")).expect("404 page");
+        assert!(not_found.contains("<title>Missing</title>"));
+        assert!(not_found.contains("<main class=\"not-found-page\">"));
+        assert!(not_found.contains("<h1>Page not found</h1>"));
+        assert!(not_found.contains("<a href=\"/docs\">Documentation</a>"));
+        let _ = fs::remove_dir_all(out);
+
+        let invalid = source.replace("not_found: missing", "not_found: ghost");
+        let diagnostics = build_site(
+            &invalid,
+            DocumentFormat::Yaml,
+            None,
+            &temp_dir("not-found-invalid"),
+        )
+        .expect_err("unknown not_found page");
+        assert!(diagnostics.iter().any(|diagnostic| {
+            diagnostic.code == "DADL_INVALID_SITE"
+                && diagnostic.path == "site.not_found"
+                && diagnostic.message.contains("unknown page `ghost`")
+        }));
     }
 
     struct TestComponentPlugin {

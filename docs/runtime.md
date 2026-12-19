@@ -36,7 +36,7 @@ Flags:
 | `--app-id <id>` | Storage app id; defaults to `model.application.id` and must match it |
 | `--bind <addr>` | HTTP bind address, default `127.0.0.1:3000` |
 | `--allow-destructive` | Opt in to destructive schema changes at startup |
-| `--web-dir <dir>` | Serve built web runtime assets with SPA fallback (optional) |
+| `--web-dir <dir>` | Serve built web assets (404 page when present, else SPA fallback) |
 | `--token-secret <secret>` | Enable signed bearer-token auth (env `DADL_AUTH_SECRET`) |
 | `--dev-endpoints` | Enable local `/api/dev/*` endpoints (disabled by default) |
 | `--cors-origin <origin>` | Allowed CORS origin (repeatable; env `DADL_CORS_ORIGINS` comma list) |
@@ -182,10 +182,11 @@ runtime; the React runtime in `apps/web-runtime` consumes `/api/model` and the e
 endpoints documented below. See `docs/web-runtime.md` for running the UI and static
 hosting.
 
-When `--web-dir <dir>` is passed, the runtime serves the built web runtime from that
-directory with SPA fallback to `index.html` while API routes keep precedence. Startup
-fails if the directory does not exist. Library callers can use
-`Runtime::router_with_web_dir`.
+When `--web-dir <dir>` is passed, the runtime serves the built web assets from that
+directory while API routes keep precedence. If `<dir>/404.html` exists, unknown non-API
+paths return that file with `404 Not Found` (used by declarative static sites); otherwise
+unknown paths fall back to `index.html` for SPA clients. Startup fails if the directory
+does not exist. Library callers can use `Runtime::router_with_web_dir`.
 
 ## Production security
 

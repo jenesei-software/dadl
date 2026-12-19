@@ -16,6 +16,8 @@ site:
         query: Bricolage+Grotesque:opsz,wght@12..96,800
     stylesheets:
       - /site.css
+    scripts:
+      - /assets/site.js
   pages:
     landing:
       body:
@@ -37,9 +39,33 @@ site:
               attributes:
                 href: /docs
               text: Docs
+    not_found:
+      title: Page not found
+      body:
+        - element: main
+          class: not-found-page
+          children:
+            - element: h1
+              id: not-found-title
+              text: Page not found
+            - element: p
+              id: not-found-message
+              text: The requested page does not exist.
+            - element: div
+              class: not-found-actions
+              children:
+                - element: a
+                  attributes:
+                    href: /docs
+                  text: Documentation
+                - element: a
+                  attributes:
+                    href: /
+                  text: Landing
   routes:
     - path: /
       page: landing
+  not_found: not_found
   assets:
     - path: site.css
       content: |
@@ -47,7 +73,9 @@ site:
           --bg: #0e0f12;
           --ink: #f3f2ee;
           --display: "Bricolage Grotesque", "Segoe UI", system-ui, sans-serif;
+          --panel-border: #272b33;
           --accent: #7cc2f5;
+          --muted: #9aa3b2;
         }
 
         * {
@@ -102,6 +130,73 @@ site:
           border-color: var(--accent);
           outline: none;
         }
+
+        .not-found-page {
+          min-height: 100vh;
+          display: flex;
+          flex-direction: column;
+          align-items: center;
+          justify-content: center;
+          gap: 0.6rem;
+          padding: 2rem;
+          text-align: center;
+          background: var(--bg);
+        }
+
+        .not-found-page h1 {
+          font-family: var(--display);
+          font-size: clamp(2rem, 6vw, 3.5rem);
+          margin: 0;
+          letter-spacing: -0.04em;
+        }
+
+        .not-found-page p {
+          color: var(--muted);
+          margin: 0;
+        }
+
+        .not-found-actions {
+          display: flex;
+          gap: 1rem;
+          margin-top: 0.8rem;
+        }
+
+        .not-found-actions a {
+          color: var(--accent);
+          text-decoration: none;
+          border: 1px solid var(--panel-border);
+          border-radius: 6px;
+          padding: 0.45rem 0.85rem;
+        }
+
+        .not-found-actions a:hover {
+          border-color: var(--accent);
+        }
+    - path: assets/site.js
+      content: |
+        (() => {
+          const page = document.querySelector(".not-found-page");
+          if (!page) return;
+          const title = page.querySelector("#not-found-title");
+          const message = page.querySelector("#not-found-message");
+          if (!title || !message) return;
+          const pathname = window.location.pathname;
+          let decoded = pathname;
+          try {
+            decoded = decodeURIComponent(pathname);
+          } catch {
+            decoded = pathname;
+          }
+          const normalized = decoded.replace(/\/+$/, "") || "/";
+          if (normalized.startsWith("/docs/")) {
+            const slug = normalized.slice("/docs/".length);
+            title.textContent = "Document not found";
+            message.textContent = `The documentation page \`${slug}\` does not exist.`;
+          } else {
+            title.textContent = "Page not found";
+            message.textContent = `The page \`${pathname}\` does not exist.`;
+          }
+        })();
 docs:
   title: Documentation
   brand: DADL

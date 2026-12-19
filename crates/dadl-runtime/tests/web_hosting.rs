@@ -130,3 +130,82 @@ async fn static_web_hosting_serves_assets_spa_fallback_and_keeps_api_precedence(
     assert!(matches!(error, RuntimeError::Io(_)));
     let _ = std::fs::remove_dir_all(&web_dir);
 }
+
+#[tokio::test]
+async fn static_web_hosting_serves_static_404_when_present() {
+    let web_dir = std::env::temp_dir().join(format!("dadl-web-404-{}", Uuid::new_v4().simple()));
+    std::fs::create_dir_all(web_dir.join("docs")).unwrap();
+    std::fs::write(
+        web_dir.join("index.html"),
+        "<!doctype html><html><body>LANDING</body></html>",
+    )
+    .unwrap();
+    std::fs::write(
+        web_dir.join("404.html"),
+        "<!doctype html><html><body><main class=\"not-found-page\">NOT FOUND PAGE</main></body></html>",
+    )
+    .unwrap();
+    std::fs::write(
+        web_dir.join("docs/index.html"),
+        "<!doctype html><html><body>DOCS INDEX</body></html>",
+    )
+    .unwrap();
+
+    let model = load_model_str(model_source(), DocumentFormat::Yaml).unwrap();
+    let runtime = Runtime::new(
+        Box::new(InMemoryStorage::new()),
+        model,
+        RuntimeOptions::default(),
+    )
+    .await
+    .unwrap();
+    let app = runtime.router_with_web_dir(&web_dir).unwrap();
+
+    let response = app
+        .clone()
+        .oneshot(Request::builder().uri("/").body(Body::empty()).unwrap())
+        .await
+        .unwrap();
+    assert_eq!(response.status(), StatusCode::OK);
+    assert!(body_text(response).await.contains("LANDING"));
+
+    let response = app
+        .clone()
+        .oneshot(
+            Request::builder()
+                .uri("/docs/")
+                .body(Body::empty())
+                .unwrap(),
+        )
+        .await
+        .unwrap();
+    assert_eq!(response.status(), StatusCode::OK);
+    assert!(body_text(response).await.contains("DOCS INDEX"));
+
+    let response = app
+        .clone()
+        .oneshot(
+            Request::builder()
+                .uri("/docs/does-not-exist")
+                .body(Body::empty())
+                .unwrap(),
+        )
+        .await
+        .unwrap();
+    assert_eq!(response.status(), StatusCode::NOT_FOUND);
+    assert!(body_text(response).await.contains("NOT FOUND PAGE"));
+
+    let response = app
+        .clone()
+        .oneshot(
+            Request::builder()
+                .uri("/api/model")
+                .body(Body::empty())
+                .unwrap(),
+        )
+        .await
+        .unwrap();
+    assert_eq!(response.status(), StatusCode::OK);
+    assert!(body_text(response).await.contains("\"id\":\"web-hosting\""));
+    let _ = std::fs::remove_dir_all(&web_dir);
+}

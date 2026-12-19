@@ -78,7 +78,10 @@ cargo run -p dadl-cli -- check examples/website/dadl.yaml
 cargo run -p dadl-cli -- build examples/website/dadl.yaml --out dist
 ```
 
-This emits `index.html`, `docs/index.html`, docs slug pages, `site.css`,
-`assets/particle-wordmark.css`, `assets/particle-wordmark.js`, and `docs/docs.css`.
-Real-browser visual regression/screenshot parity and serving via `dadl-runtime
---web-dir` remain follow-ups.
+This emits `index.html`, `404.html`, `docs/index.html`, docs slug pages, `site.css`,
+`assets/site.js`, `assets/particle-wordmark.css`, `assets/particle-wordmark.js`, and
+`docs/docs.css`. The model declares `not_found` for the styled not-found page; its
+`assets/site.js` updates the message/slug for `/docs/...` paths. Serving the built
+directory through `dadl-runtime --web-dir <dist>` returns `/docs/...` pages directly,
+assets with their content types, and `404.html` with HTTP 404 for unknown non-API
+paths. Real-browser visual regression/screenshot parity remains a follow-up.

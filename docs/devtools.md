@@ -48,10 +48,11 @@ body HTML including plugin component nodes (`particle_wordmark` from
 `@dadl/plugin-particle-wordmark` contributes markup, head tags, and CSS/JS assets),
 writes inline/file/component assets, then builds `docs` Markdown pages
 (sidebar/TOC/link routing/docs.css) via `@dadl/plugin-docs` when `docs` is declared.
-The merged human summary or JSON `{valid, output, pages, assets}` report lists all site,
-component, and docs outputs. Invalid models, missing site/docs capabilities or sections,
-unknown components, invalid wordmark props, unsafe paths, and missing asset/source files
-exit `1` with diagnostics. See `docs/site.md`, `docs/docs-plugin.md`, and
+When the site declares `not_found: <page>`, `<out>/404.html` is rendered and listed in
+the merged report; `dadl-runtime --web-dir <out>` serves it with status 404 for unknown
+non-API paths. Invalid models, missing site/docs capabilities or sections, unknown
+components, invalid wordmark props, unsafe paths, and missing asset/source files exit
+`1` with diagnostics. See `docs/site.md`, `docs/docs-plugin.md`, and
 `docs/wordmark-plugin.md` for schemas.
 
 ## `dadl dev` — one-command demo bootstrap

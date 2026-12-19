@@ -249,6 +249,21 @@ The website renders `README.md` and every `docs/*.md` page at `/docs/:slug`
 (`overview` is the README), with sidebar navigation, per-page headings, and
 client-side routing for relative Markdown links.
 
+Build and serve the declarative website model instead:
+
+```bash
+cargo run -p dadl-cli -- build examples/website/dadl.yaml --out examples/website/dist
+cargo run -p dadl-runtime -- \
+  --model examples/issue-tracker/dadl.yaml \
+  --database-url postgres://postgres:postgres@localhost:55432/dadl_test \
+  --bind 127.0.0.1:3000 \
+  --web-dir examples/website/dist
+```
+
+The generated directory includes landing `index.html`, docs pages/assets, wordmark
+CSS/JS, site CSS/script, and `404.html` (served with HTTP 404 by `--web-dir` for unknown
+routes).
+
 Invalid examples live under `examples/invalid/`.
 
 ## Development

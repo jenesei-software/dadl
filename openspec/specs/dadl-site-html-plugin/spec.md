@@ -46,12 +46,12 @@ exactly one of inline `content` or relative `file`.
 
 ### Requirement: Static site build and CLI
 
-`dadl build <model> --out <dir> [--format human|json]` SHALL validate the model with
-plugin gating and render every route/page to static HTML under `<dir>` (`/` ->
-`index.html`, `/x` or `/x/` -> `x/index.html`), include head charset/meta/fonts/
-stylesheets/scripts, escape text/attributes, write inline/file assets, reject path
-traversal/missing files without writing outside `<dir>`, and emit a deterministic build
-report (pages/assets).
+`dadl build <model> --out <dir> [--format human|json]` SHALL validate with plugin
+gating and render route pages to static HTML (`/` -> `index.html`, `/x` ->
+`x/index.html`). A `site.not_found` page MUST also render to `<dir>/404.html` and appear
+in the report. Build emits head tags, escapes text/attributes, writes inline/file
+assets, rejects unsafe paths/missing files, and returns a deterministic pages/assets
+report.
 
 #### Scenario: Build renders pages and assets
 
@@ -62,6 +62,16 @@ report (pages/assets).
 
 - **WHEN** the model is invalid, lacks a site section/capability, references an unsafe asset path or missing asset file
 - **THEN** the command exits non-zero with diagnostics and writes no files outside the output directory
+
+#### Scenario: Not-found page builds to 404.html
+
+- **WHEN** a valid site model declares `not_found: <page>` referencing a declared page
+- **THEN** build emits `<dir>/404.html` with that page's head/body/component output and lists `404.html` in the build report
+
+#### Scenario: Invalid not-found reference rejected
+
+- **WHEN** `site.not_found` is not a non-empty string or references an undeclared page
+- **THEN** validation fails with `DADL_INVALID_SITE` at `site.not_found`
 
 ### Requirement: Site component nodes and renderer dispatch
 

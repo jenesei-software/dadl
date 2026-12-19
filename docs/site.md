@@ -33,7 +33,10 @@ Without `@dadl/plugin-site`/`@dadl/preset-site`, declaring `site` fails with
 ## `site` section schema
 
 Allowed keys: `title`, `lang` (default `en`), `head`, `pages` (required, non-empty),
-`routes` (required, non-empty), `assets` (optional).
+`routes` (required, non-empty), `not_found` (optional declared page id), `assets`
+(optional). When `not_found` is set, build renders that page to `<out>/404.html` (with
+the same head/body/component handling) and includes `404.html` in the report; references
+to undeclared pages fail `DADL_INVALID_SITE` at `site.not_found`.
 
 ### `head`
 
@@ -106,7 +109,9 @@ Human output: `Built site to <out> (N pages, M assets)`. JSON output:
 Validation fails before any output is written when the model is invalid, the site
 capability/section is missing, or file assets cannot be read. Generated HTML escapes
 text/attribute values and is deterministic for the same model/assets. Arbitrary
-CSS/JS/assets are supported through asset content/file entries.
+CSS/JS/assets are supported through asset content/file entries. When `404.html` is
+present, `dadl-runtime --web-dir <out>` serves it with HTTP 404 for unknown non-API
+paths (otherwise the runtime keeps SPA fallback to `index.html`).
 
 ## Limitations / next steps
 
