@@ -6,6 +6,7 @@ edition.workspace = true
 [dependencies]
 async-trait.workspace = true
 dadl-data.workspace = true
+dadl-expressions.workspace = true
 dadl-model.workspace = true
 deadpool-postgres.workspace = true
 native-tls.workspace = true

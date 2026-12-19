@@ -18,17 +18,6 @@ Expression Engine evaluation and Dependency Engine invalidation are separate com
 - **WHEN** an Application Model declares a computed field
 - **THEN** its generated schema contains no physical column for that field
 
-### Requirement: No filter or sort on computed fields in v1
-
-The storage port MUST reject filters, sorting, and pagination predicates that target a
-computed field with `InvalidQuery` or `UnsupportedCapability` in v1. Query correctness
-MUST NOT depend on fetching rows and computing values after storage pagination.
-
-#### Scenario: Computed predicate is rejected
-
-- **WHEN** a query filters or sorts by a computed field
-- **THEN** the port rejects the query with `InvalidQuery` or `UnsupportedCapability` instead of returning incorrect paginated results
-
 ### Requirement: No implicit materialization
 
 The Data Engine MUST NOT implicitly cache or materialize computed values. A future
@@ -40,3 +29,21 @@ migration rules. Until then, materialization is unsupported.
 
 - **WHEN** a caller requests or the model implies making a computed field stored
 - **THEN** the Data Engine requires an explicit materialized field declaration and migration, otherwise returns `UnsupportedCapability`
+
+### Requirement: Computed field filter and sort pushdown
+
+Storage adapters SHALL allow filtering and sorting on declared computed fields by
+evaluating computed expressions in the query engine (PostgreSQL SQL translation or
+in-memory dependency evaluation) before pagination and total computation. Computed
+fields MUST remain virtual and non-writable; invalid literals or unknown fields MUST
+return `InvalidQuery` without mis-paginating results.
+
+#### Scenario: Computed filters and sorts are pushed down
+
+- **WHEN** a query filters or sorts by a declared computed field
+- **THEN** storage evaluates the computed expression before pagination and returns correct matching totals and items
+
+#### Scenario: Computed query validation and virtual storage
+
+- **WHEN** a computed query uses a wrong-typed literal, unknown field, or attempts a computed write
+- **THEN** storage/API rejects it with `InvalidQuery` or `SchemaConflict` while no physical computed column is created or written

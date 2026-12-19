@@ -108,13 +108,16 @@ Queries are typed logical queries over stored fields:
   comparison, membership, null checks, logical combinations). Supported operators are
   declared by adapter capabilities; the baseline port validates the query against the
   Application Model.
-- **Sorting** references stored fields only; a query requesting pagination or sorting
-  MUST produce a deterministic order (stable tie-breaker using `_id`).
+- **Filtering/sorting** supports stored and declared computed fields plus optional
+  `QueryPolicy` record condition; adapters evaluate computed expressions and policy
+  conditions before pagination/total (PostgreSQL SQL translation, in-memory dependency
+  evaluation). Sorting MUST produce deterministic order (stable `_id` tie-breaker,
+  ASC nulls first / DESC nulls last).
 - **Pagination** is expressed as a page request in the logical query and returns page
   metadata plus deterministic rows.
-- A query referencing an unknown field, a computed field where disallowed (§10), an
-  unsupported operator, or invalid pagination MUST fail with `InvalidQuery` before
-  execution.
+- A query referencing an unknown field, wrong-typed literal, invalid/non-boolean
+  policy expression, unsupported operator, or invalid pagination MUST fail with
+  `InvalidQuery` before execution; per-row policy evaluation failures fail closed.
 
 Correct pagination MUST NOT depend on fetching an unbounded result set and post-
 filtering or post-sorting in memory.
@@ -129,7 +132,7 @@ provider error codes or raw driver messages to distinguish them:
 | `NotFound` | Record or requested object does not exist |
 | `ConstraintViolation` | Unique, foreign-key, not-null, or check constraint failed; includes a stable violation kind |
 | `ConcurrencyConflict` | Expected record version did not match the stored version |
-| `InvalidQuery` | Unknown field/operator, computed-field predicate, or invalid pagination |
+| `InvalidQuery` | Unknown field/operator, wrong literal type, invalid policy expression, or invalid pagination |
 | `UnsupportedCapability` | Operation requires a capability absent from the adapter descriptor |
 | `SchemaConflict` | Target schema conflicts with current physical state or unsupported DDL transition |
 | `MigrationRequired` | Applying the plan requires missing/stale migration state or destructive opt-in |
@@ -340,15 +343,18 @@ computed fields. A standalone typed Expression Engine is implemented in
 `crates/dadl-expressions` (see `docs/expressions.md`) and the Dependency Engine is
 implemented in `crates/dadl-dependencies` (see `docs/dependencies.md`). Evaluating
 computed fields on runtime API read responses is implemented in `crates/dadl-runtime`
-(see `docs/runtime.md`); storage materialization and query pushdown remain follow-up
-components.
+(see `docs/runtime.md`); computed query filter/sort pushdown and policy query pushdown
+are implemented in both storage adapters (`add-query-pushdown`), while storage
+materialization remains a follow-up.
 
-### 8.2 No filter, sort, or pagination on computed fields
+### 8.2 Computed query filter/sort pushdown
 
-In v1, queries that filter, sort, or paginate by a computed field MUST be rejected
-with `InvalidQuery` or `UnsupportedCapability`. Correctness must not depend on
-post-processing fetched rows after storage pagination. Computed values may be
-evaluated later by the Expression Engine outside Data Engine pagination.
+Queries MAY filter, sort, and paginate by declared computed fields. The storage
+adapter MUST evaluate computed expressions (including dependencies and reference
+paths) before computing `total`, pagination, and ordering: PostgreSQL translates
+expressions to parameterized SQL; the in-memory adapter evaluates the dependency graph
+and resolves references. Computed fields remain virtual/non-writable, and correctness
+MUST NOT depend on fetching rows and post-filtering after storage pagination.
 
 ### 8.3 No implicit materialization
 
@@ -398,11 +404,12 @@ Planned/remaining follow-ups:
    incremental recomputation implemented in `crates/dadl-dependencies`;
    **`add-computed-fields`** — computed-field syntax/validation and virtual storage
    policy implemented; **`implement-runtime-api`** — record-level computed evaluation
-   on API reads implemented in `crates/dadl-runtime`; computed filter/sort
-   pushdown and storage materialization remain follow-ups.
+   on API reads implemented in `crates/dadl-runtime`; computed filter/sort query
+   pushdown implemented in both adapters (`add-query-pushdown`), storage
+   materialization remains a follow-up.
 5. **`add-permissions`** — role-based entity/action policies implemented in the model,
    analyzer, and runtime HTTP endpoints (`docs/language.md`, `docs/runtime.md`);
-   record/field-level filtering is implemented via policy where/ields rules (runtime enforcement; SQL pushdown remains a follow-up); token/session authentication OIDC/revocation remains follow-up.
+   record/field-level filtering is implemented via policy where/fields rules; list/query where conditions are pushed to storage (PostgreSQL SQL/in-memory parity), while field allowlists remain runtime checks and token/session authentication OIDC/revocation remains follow-up.
 6. **Runtime API / Issue Tracker vertical slice / Stage 7** — implemented in
    `crates/dadl-runtime`: bootstrap, computed evaluation, CRUD/query, role-based
    permissions, and state-machine workflows with transition roles/actions
@@ -410,10 +417,10 @@ Planned/remaining follow-ups:
    `views` definitions (`docs/language.md`) are rendered by the React web runtime in
    `apps/web-runtime` (`docs/web-runtime.md`) and can be served same-origin from
    `dadl-runtime --web-dir`. Transition guard expressions and durable workflow audit
-   history are implemented in `add-workflow-guards-audit`; record-level filtering SQL
-   pushdown, computed filter/sort pushdown, and runtime request concurrency remain
-   follow-ups (bearer auth/CORS/rate limiting added in item 8; PostgreSQL pool/TLS
-   added in item 8).
+   history are implemented in `add-workflow-guards-audit`; policy/computed query
+   pushdown is implemented in `add-query-pushdown`, while runtime request concurrency
+   remains a follow-up (bearer auth/CORS/rate limiting added in item 8; PostgreSQL
+   pool/TLS added in item 8).
 7. **Stage 9 Developer Experience / Studio** — implemented: `dadl-devtools` crate,
    `dadl inspect`/`graph`/`eval`/`init` CLI commands and templates
    (`docs/devtools.md`), local `/api/dev/*` runtime endpoints, and DADL Studio React
@@ -423,8 +430,9 @@ Planned/remaining follow-ups:
 8. **Production runtime hardening** — signed HMAC bearer-token authentication
    (dadl token), /api/dev/* disabled by default (--dev-endpoints), CORS allowlist,
    global rate limiting, and PostgreSQL connection pool/reconnect/TLS
-   (`harden-postgres-storage`, docs/runtime.md); OIDC/JWKS, distributed rate limiting,
-   SQL filter pushdown, and concurrent runtime storage sessions remain follow-ups.
+   (`harden-postgres-storage`, docs/runtime.md), plus policy/computed query pushdown
+   (`add-query-pushdown`, docs/runtime.md); OIDC/JWKS, distributed rate limiting, and
+   concurrent runtime storage sessions remain follow-ups.
 
 ### PostgreSQL pool, reconnect, and TLS
 
@@ -482,7 +490,8 @@ A future storage adapter is conformant when it:
 - creates/updates `_dadl` metadata and application schema objects exactly as specified
   in §5–§7;
 - preserves data on stable-id renames and treats name-only id changes as destructive;
-- refuses filters/sorts on computed fields and never implicitly materializes them;
+- evaluates filters/sorts on computed fields and query policy conditions before
+  pagination/total and never implicitly materializes computed fields;
 - refuses destructive apply without explicit opt-in and never activates a model
   version after failed apply.
 
@@ -504,7 +513,7 @@ A future storage adapter is conformant when it:
 | `dadl-schema-migrations` | Safe apply, opt-in, and history | §7.3 |
 | `dadl-schema-migrations` | Rename and type-change policy | §7.2 |
 | `dadl-computed-field-policy` | Computed fields are virtual by default | §4.5, §8.1 |
-| `dadl-computed-field-policy` | No filter or sort on computed fields in v1 | §8.2 |
+| `dadl-computed-field-policy` | Computed query filter/sort pushdown and no implicit materialization | §8.2–§8.3 |
 | `dadl-computed-field-policy` | No implicit materialization | §8.3 |
 
 Every scenario in the delta capability specs is covered by the requirement sections

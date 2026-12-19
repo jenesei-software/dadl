@@ -1,5 +1,9 @@
 use crate::capabilities::{ChangeClass, FilterOperator, IsolationLevel, StorageCapabilities};
 use crate::error::{ConstraintKind, DataError};
+use crate::expression::{
+    build_computed_runtimes, compile_policy_condition, computed_values_for_record,
+    evaluate_policy_condition,
+};
 use crate::port::StoragePort;
 use crate::query::{ComparisonOperator, Filter, Page, PageRequest, Query, SortDirection};
 use crate::record::{
@@ -319,25 +323,63 @@ impl StoragePort for InMemoryStorage {
             .ok_or_else(|| DataError::invalid_query(format!("unknown entity `{entity}`")))?;
         let capabilities = self.capabilities();
         validate_query(entity_model, query, &capabilities)?;
+        let runtimes = if entity_model
+            .fields
+            .values()
+            .any(|field| field.is_computed())
+        {
+            build_computed_runtimes(&model)?
+        } else {
+            BTreeMap::new()
+        };
+        let policy_compiled = query
+            .policy
+            .as_ref()
+            .map(|policy| compile_policy_condition(&model, entity, policy))
+            .transpose()?;
+        let has_computed = !runtimes.is_empty();
 
-        let mut records: Vec<Record> = state
+        let mut records = Vec::new();
+        for record in state
             .tables
             .get(entity)
             .into_iter()
             .flat_map(|table| table.values())
-            .filter(|record| {
-                query
-                    .filter
-                    .as_ref()
-                    .is_none_or(|filter| evaluate_filter(record, filter))
-            })
-            .cloned()
-            .collect();
+        {
+            if let (Some(policy), Some(compiled)) = (&query.policy, &policy_compiled)
+                && !evaluate_policy_condition(
+                    &model,
+                    &state.tables,
+                    entity,
+                    record,
+                    policy,
+                    compiled,
+                )
+            {
+                continue;
+            }
+            let computed = if has_computed {
+                computed_values_for_record(&model, &state.tables, &runtimes, entity, record)?
+            } else {
+                BTreeMap::new()
+            };
+            if query
+                .filter
+                .as_ref()
+                .is_some_and(|filter| !evaluate_filter(record, &computed, filter))
+            {
+                continue;
+            }
+            records.push((record.clone(), computed));
+        }
         sort_records(&mut records, &query.sort);
         let total = records.len();
         let start = (query.page.offset as usize).min(total);
         let end = start.saturating_add(query.page.limit as usize).min(total);
-        let items = records[start..end].to_vec();
+        let items = records[start..end]
+            .iter()
+            .map(|(record, _)| record.clone())
+            .collect();
         Ok(Page {
             items,
             total,
@@ -1199,15 +1241,10 @@ fn query_field_model<'a>(
     entity_model: &'a EntityModel,
     field: &str,
 ) -> Result<&'a FieldModel, DataError> {
-    match entity_model.fields.get(field) {
-        Some(field_model) if field_model.is_computed() => Err(DataError::invalid_query(format!(
-            "computed field `{field}` cannot be filtered or sorted in v1"
-        ))),
-        Some(field_model) => Ok(field_model),
-        None => Err(DataError::invalid_query(format!(
-            "unknown query field `{field}`"
-        ))),
-    }
+    entity_model
+        .fields
+        .get(field)
+        .ok_or_else(|| DataError::invalid_query(format!("unknown query field `{field}`")))
 }
 
 fn validate_filter(
@@ -1284,56 +1321,99 @@ fn validate_literal(
         .map_err(|error| DataError::invalid_query(error.to_string()))
 }
 
-fn evaluate_filter(record: &Record, filter: &Filter) -> bool {
+fn evaluate_filter(
+    record: &Record,
+    computed: &BTreeMap<String, DataValue>,
+    filter: &Filter,
+) -> bool {
     match filter {
         Filter::Compare {
             field,
             operator,
             value,
         } => {
-            let Some(actual) = record.fields.get(field) else {
+            let Some(actual) = query_value(record, computed, field) else {
                 return false;
             };
             if actual.is_null() {
                 return false;
             }
+            let equal = if matches!(
+                (actual, value),
+                (DataValue::Decimal(_), DataValue::Decimal(_))
+            ) {
+                compare_values(actual, value) == Ordering::Equal
+            } else {
+                actual == value
+            };
             match operator {
-                ComparisonOperator::Eq => actual == value,
-                ComparisonOperator::Ne => actual != value,
+                ComparisonOperator::Eq => equal,
+                ComparisonOperator::Ne => !equal,
                 ComparisonOperator::Lt => compare_values(actual, value) == Ordering::Less,
                 ComparisonOperator::Lte => compare_values(actual, value) != Ordering::Greater,
                 ComparisonOperator::Gt => compare_values(actual, value) == Ordering::Greater,
                 ComparisonOperator::Gte => compare_values(actual, value) != Ordering::Less,
             }
         }
-        Filter::In { field, values } => record
-            .fields
-            .get(field)
-            .is_some_and(|actual| !actual.is_null() && values.contains(actual)),
+        Filter::In { field, values } => {
+            query_value(record, computed, field).is_some_and(|actual| {
+                !actual.is_null()
+                    && values.iter().any(|value| {
+                        if matches!(
+                            (actual, value),
+                            (DataValue::Decimal(_), DataValue::Decimal(_))
+                        ) {
+                            compare_values(actual, value) == Ordering::Equal
+                        } else {
+                            actual == value
+                        }
+                    })
+            })
+        }
         Filter::IsNull { field, is_null } => {
-            let actual_is_null = record.fields.get(field).is_none_or(DataValue::is_null);
+            let actual_is_null =
+                query_value(record, computed, field).is_none_or(DataValue::is_null);
             actual_is_null == *is_null
         }
-        Filter::And(filters) => filters.iter().all(|filter| evaluate_filter(record, filter)),
-        Filter::Or(filters) => filters.iter().any(|filter| evaluate_filter(record, filter)),
-        Filter::Not(filter) => !evaluate_filter(record, filter),
+        Filter::And(filters) => filters
+            .iter()
+            .all(|filter| evaluate_filter(record, computed, filter)),
+        Filter::Or(filters) => filters
+            .iter()
+            .any(|filter| evaluate_filter(record, computed, filter)),
+        Filter::Not(filter) => !evaluate_filter(record, computed, filter),
     }
 }
 
-fn sort_records(records: &mut [Record], sorts: &[crate::query::Sort]) {
-    records.sort_by(|left, right| {
-        for sort in sorts {
-            let left_value = left.fields.get(&sort.field).unwrap_or(&DataValue::Null);
-            let right_value = right.fields.get(&sort.field).unwrap_or(&DataValue::Null);
-            let ordering = compare_values(left_value, right_value);
-            let ordering = match sort.direction {
-                SortDirection::Asc => ordering,
-                SortDirection::Desc => ordering.reverse(),
-            };
-            if ordering != Ordering::Equal {
-                return ordering;
+fn query_value<'a>(
+    record: &'a Record,
+    computed: &'a BTreeMap<String, DataValue>,
+    field: &str,
+) -> Option<&'a DataValue> {
+    computed.get(field).or_else(|| record.fields.get(field))
+}
+
+fn sort_records(
+    records: &mut [(Record, BTreeMap<String, DataValue>)],
+    sorts: &[crate::query::Sort],
+) {
+    records.sort_by(
+        |(left_record, left_computed), (right_record, right_computed)| {
+            for sort in sorts {
+                let left_value = query_value(left_record, left_computed, &sort.field)
+                    .unwrap_or(&DataValue::Null);
+                let right_value = query_value(right_record, right_computed, &sort.field)
+                    .unwrap_or(&DataValue::Null);
+                let ordering = compare_values(left_value, right_value);
+                let ordering = match sort.direction {
+                    SortDirection::Asc => ordering,
+                    SortDirection::Desc => ordering.reverse(),
+                };
+                if ordering != Ordering::Equal {
+                    return ordering;
+                }
             }
-        }
-        left.id.cmp(&right.id)
-    });
+            left_record.id.cmp(&right_record.id)
+        },
+    );
 }

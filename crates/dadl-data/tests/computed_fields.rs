@@ -102,16 +102,17 @@ fn planner_and_memory_adapter_enforce_virtual_computed_fields() {
                 }),
             )
             .await
-            .unwrap_err();
-        assert!(matches!(filtered, DataError::InvalidQuery { .. }));
+            .unwrap();
+        assert_eq!(filtered.total, 1);
+        assert_eq!(filtered.items[0].id, record.id);
         let sorted = storage
             .query(
                 "order",
                 &Query::new(PageRequest::new(10, 0)).with_sort(vec![Sort::asc("subtotal")]),
             )
             .await
-            .unwrap_err();
-        assert!(matches!(sorted, DataError::InvalidQuery { .. }));
+            .unwrap();
+        assert_eq!(sorted.total, 1);
 
         // Computed-only changes produce no physical plan changes.
         let mut v2 = order_model(2, true);
@@ -191,18 +192,17 @@ fn stored_to_computed_transition_drops_physical_field() {
         let stored = storage.get("order", record.id).await.unwrap().unwrap();
         assert!(!stored.fields.contains_key("subtotal"));
         assert!(stored.fields.contains_key("price"));
-        assert!(matches!(
-            storage
-                .query(
-                    "order",
-                    &Query::new(PageRequest::new(10, 0)).with_filter(Filter::IsNull {
-                        field: "subtotal".to_string(),
-                        is_null: true,
-                    }),
-                )
-                .await,
-            Err(DataError::InvalidQuery { .. })
-        ));
+        let null_filtered = storage
+            .query(
+                "order",
+                &Query::new(PageRequest::new(10, 0)).with_filter(Filter::IsNull {
+                    field: "subtotal".to_string(),
+                    is_null: true,
+                }),
+            )
+            .await
+            .unwrap();
+        assert_eq!(null_filtered.total, 0);
 
         // Computed-to-stored transition becomes an additive physical field.
         let mut restored = order_model(3, false);

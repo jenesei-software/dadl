@@ -1,6 +1,6 @@
 //! Typed DADL expression engine: parsing, type checking, and deterministic evaluation.
 
-mod ast;
+pub mod ast;
 mod compiler;
 mod env;
 mod error;

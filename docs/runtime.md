@@ -127,9 +127,11 @@ enforces role-based policies:
 - Single read/update/delete return `403 FORBIDDEN` when the condition is false; update
   and delete evaluate the condition inside the transaction against the current record
   after version verification.
-- List and query apply the condition before pagination: runtime fetches storage-matching
-  rows in chunks, filters by policy, then slices the requested `limit`/`offset` and
-  reports `total` of visible rows (no SQL predicate pushdown).
+- List and query pass the condition and resolved actor to storage via `QueryPolicy`;
+  PostgreSQL translates it into parameterized SQL `WHERE` and memory storage evaluates
+  it per row in parity mode before counting/paginating. Per-row null/error evaluations
+  fail closed (excluded); invalid/non-boolean policy expressions return
+  `400 INVALID_QUERY`. Runtime no longer fetches all rows to filter in memory.
 - Role checks run before record conditions; actions without `where` allow all records.
 
 ### Field-level `fields` allowlists
@@ -306,12 +308,14 @@ Responses use:
 }
 ```
 
-- Filters are ANDed; operators are `eq`, `ne`, `lt`, `lte`, `gt`, `gte`, `in`
-  (array value), and `isnull` (boolean, default `true`).
-- `sort` entries accept `asc` (default) or `desc`.
+- Filters accept both stored and declared computed fields (type-checked against the
+  declared field type), are ANDed, and support `eq`, `ne`, `lt`, `lte`, `gt`, `gte`,
+  `in` (array value), and `isnull` (boolean, default `true`).
+- `sort` entries accept `asc` (default) or `desc` on stored or computed fields;
+  null ordering matches memory semantics (ASC nulls first, DESC nulls last).
 - `limit`/`offset` must be non-negative integers in `u32` range.
-- Unknown fields, computed fields, unknown operators, wrong literal types, or bad
-  pagination return `400 INVALID_QUERY`.
+- Unknown fields, unknown operators, wrong literal types, or bad pagination return
+  `400 INVALID_QUERY`; computed fields remain non-writable (`400 SCHEMA_CONFLICT`).
 
 ## JSON type mapping
 
@@ -341,8 +345,10 @@ fields and constraint violations map to structured 422 errors.
   fallbacks. Cycles are guarded per `(entity, id)` path.
 - Results are attached under `computed` in create/read/update/list/query responses;
   they are never stored or materialized.
-- Writes containing computed fields are rejected (`400 SCHEMA_CONFLICT`); filters or
-  sorts on computed fields are rejected (`400 INVALID_QUERY`).
+- Query filters/sorts on computed fields are evaluated before pagination/total:
+  PostgreSQL pushes expressions (including reference paths and dependencies) into
+  parameterized SQL; in-memory storage evaluates the same dependency graph per row.
+- Writes containing computed fields are rejected (`400 SCHEMA_CONFLICT`).
 
 ## Error responses
 
@@ -424,19 +430,18 @@ CLI parity/inspect, and PostgreSQL schema validation tests.
 ## Known limitations and follow-ups
 
 - No OIDC/JWKS/refresh/revocation or login UI; bearer tokens use a shared HMAC secret.
-  No SQL pushdown for record/field filtering, runtime TLS termination,
-  per-IP/distributed rate limiting, or Studio visual editor. Permissions use
-  `Authorization: Bearer` when a token secret is configured, otherwise
-  `X-DADL-Actor`. The React web runtime lives in `apps/web-runtime`
-  (`docs/web-runtime.md`).
+  No runtime TLS termination, per-IP/distributed rate limiting, or Studio visual
+  editor. Permissions use `Authorization: Bearer` when a token secret is configured,
+  otherwise `X-DADL-Actor`. The React web runtime lives in `apps/web-runtime`
+  (`docs/web-runtime.md`). Record `where` conditions are pushed into storage queries
+  (Postgres SQL/in-memory); field `fields` allowlists remain runtime masking/checks.
 - Workflows support static transitions, role restrictions, literal `set` actions,
   boolean transition guards, and durable transition audit history; non-literal actions
   and retained audit UI remain follow-ups.
-- Computed filter/sort/materialization/pushdown is not implemented; the API rejects
-  computed fields in queries and writes.
+- Computed query filter/sort pushdown is implemented for both adapters; computed-field
+  storage materialization remains unsupported (virtual fields only).
 - HTTP runtime request execution remains serialized by the storage mutex; PostgreSQL
-  connections are pooled/reconnected/TLS-enabled, but concurrent storage sessions and
-  SQL permission/computed pushdown remain follow-ups. HTTP server TLS termination is
-  still expected at a reverse proxy.
+  connections are pooled/reconnected/TLS-enabled, but concurrent storage sessions
+  remain follow-ups. HTTP server TLS termination is still expected at a reverse proxy.
 - Backfill values and destructive opt-in are configured at library startup; no
   workflow-driven schema migration UI.

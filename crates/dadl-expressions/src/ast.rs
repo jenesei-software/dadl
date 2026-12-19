@@ -1,7 +1,7 @@
 use rust_decimal::Decimal;
 
 #[derive(Debug, Clone, PartialEq, Eq)]
-pub(crate) enum LiteralValue {
+pub enum LiteralValue {
     Null,
     Boolean(bool),
     Integer(i64),
@@ -10,13 +10,13 @@ pub(crate) enum LiteralValue {
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
-pub(crate) enum UnaryOp {
+pub enum UnaryOp {
     Neg,
     Not,
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
-pub(crate) enum BinaryOp {
+pub enum BinaryOp {
     Add,
     Sub,
     Mul,
@@ -33,7 +33,7 @@ pub(crate) enum BinaryOp {
 }
 
 #[derive(Debug, Clone, PartialEq, Eq)]
-pub(crate) enum Expr {
+pub enum Expr {
     Literal {
         value: LiteralValue,
         position: usize,

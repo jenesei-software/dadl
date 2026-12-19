@@ -398,6 +398,8 @@ version = "0.1.0"
 dependencies = [
  "async-trait",
  "chrono",
+ "dadl-dependencies",
+ "dadl-expressions",
  "dadl-model",
  "pollster",
  "serde_json",
@@ -411,6 +413,7 @@ version = "0.1.0"
 dependencies = [
  "async-trait",
  "dadl-data",
+ "dadl-expressions",
  "dadl-model",
  "deadpool-postgres",
  "native-tls",

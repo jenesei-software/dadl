@@ -1106,17 +1106,39 @@ async fn postgres_computed_field_policy() {
     assert!(matches!(write_computed, DataError::SchemaConflict { .. }));
     storage.rollback_transaction().await.unwrap();
 
-    for invalid in [
-        Query::new(PageRequest::new(10, 0)).with_filter(Filter::Compare {
-            field: "subtotal".to_string(),
-            operator: ComparisonOperator::Eq,
-            value: DataValue::Decimal("30.0".to_string()),
-        }),
-        Query::new(PageRequest::new(10, 0)).with_sort(vec![Sort::asc("subtotal")]),
-    ] {
-        let error = storage.query("order", &invalid).await.unwrap_err();
-        assert!(matches!(error, DataError::InvalidQuery { .. }));
-    }
+    let filtered = storage
+        .query(
+            "order",
+            &Query::new(PageRequest::new(10, 0)).with_filter(Filter::Compare {
+                field: "subtotal".to_string(),
+                operator: ComparisonOperator::Eq,
+                value: DataValue::Decimal("30.0".to_string()),
+            }),
+        )
+        .await
+        .unwrap();
+    assert_eq!(filtered.total, 1);
+    assert_eq!(filtered.items[0].id, record.id);
+    let sorted = storage
+        .query(
+            "order",
+            &Query::new(PageRequest::new(10, 0)).with_sort(vec![Sort::asc("subtotal")]),
+        )
+        .await
+        .unwrap();
+    assert_eq!(sorted.total, 1);
+    let invalid_literal = storage
+        .query(
+            "order",
+            &Query::new(PageRequest::new(10, 0)).with_filter(Filter::Compare {
+                field: "subtotal".to_string(),
+                operator: ComparisonOperator::Eq,
+                value: DataValue::String("thirty".to_string()),
+            }),
+        )
+        .await
+        .unwrap_err();
+    assert!(matches!(invalid_literal, DataError::InvalidQuery { .. }));
 }
 
 fn backfill_model(app_id: &str, version: u32) -> ApplicationModel {

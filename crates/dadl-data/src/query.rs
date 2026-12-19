@@ -1,5 +1,6 @@
 use crate::capabilities::FilterOperator;
 use crate::record::DataValue;
+use uuid::Uuid;
 
 /// Comparison operators for typed field filters.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -95,12 +96,21 @@ impl PageRequest {
     }
 }
 
-/// Typed logical query over stored fields.
+/// Record-level access condition evaluated by storage during a query.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct QueryPolicy {
+    pub expression: String,
+    pub actor_id: Option<Uuid>,
+    pub actor_role: Option<String>,
+}
+
+/// Typed logical query over stored and computed fields.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct Query {
     pub filter: Option<Filter>,
     pub sort: Vec<Sort>,
     pub page: PageRequest,
+    pub policy: Option<QueryPolicy>,
 }
 
 impl Query {
@@ -109,6 +119,7 @@ impl Query {
             filter: None,
             sort: Vec::new(),
             page,
+            policy: None,
         }
     }
 
@@ -119,6 +130,11 @@ impl Query {
 
     pub fn with_sort(mut self, sort: Vec<Sort>) -> Self {
         self.sort = sort;
+        self
+    }
+
+    pub fn with_policy(mut self, policy: QueryPolicy) -> Self {
+        self.policy = Some(policy);
         self
     }
 }

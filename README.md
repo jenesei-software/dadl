@@ -7,7 +7,7 @@ The repository currently implements the language toolchain (parsing restricted
 YAML/JSON, a typed normalized Application Model, static semantic validation, computed
 fields, and the `dadl check` CLI), the Data Engine with in-memory and PostgreSQL
 adapters, the HTTP Runtime API (`dadl-runtime`) with declarative role-based
-permissions (role-based plus record where conditions and field allowlists), state-machine workflows (transition roles, guards, `set` actions, and durable audit history), and UI view definitions, and the React web
+permissions (role-based plus record where conditions pushed into storage queries and field allowlists), state-machine workflows (transition roles, guards, `set` actions, and durable audit history), computed-field query filters/sorts pushed into storage, and UI view definitions, and the React web
 runtime (`apps/web-runtime`) rendering tables, forms, cards, navigation, filters,
 actions, and conditional elements over the Issue Tracker vertical slice (role, user,
 project, issue, comment). The DADL website (`apps/website`) provides an interactive

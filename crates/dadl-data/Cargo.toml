@@ -6,6 +6,8 @@ edition.workspace = true
 [dependencies]
 async-trait.workspace = true
 chrono.workspace = true
+dadl-dependencies.workspace = true
+dadl-expressions.workspace = true
 dadl-model.workspace = true
 serde_json.workspace = true
 sha2.workspace = true

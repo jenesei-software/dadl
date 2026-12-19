@@ -1524,14 +1524,19 @@ impl PostgresStorage {
             })?;
         let capabilities = self.capabilities();
         validate_query(entity_model, query, &capabilities)?;
-        let built = build_query(&self.schema_name, entity, entity_model, query)?;
+        let built = build_query(&self.schema_name, entity, model, query)?;
+        let count_param_refs: Vec<&(dyn ToSql + Sync)> = built
+            .count_params
+            .iter()
+            .map(|value| value as &(dyn ToSql + Sync))
+            .collect();
         let param_refs: Vec<&(dyn ToSql + Sync)> = built
             .params
             .iter()
             .map(|value| value as &(dyn ToSql + Sync))
             .collect();
         let count_row = client
-            .query_one(&built.count_sql, &param_refs)
+            .query_one(&built.count_sql, &count_param_refs)
             .await
             .map_err(map_pg_error)?;
         let total_text: String = count_row.try_get(0).map_err(map_pg_error)?;
@@ -1905,15 +1910,12 @@ fn query_field_model<'a>(
     entity_model: &'a EntityModel,
     field: &str,
 ) -> Result<&'a FieldModel, DataError> {
-    match entity_model.fields.get(field) {
-        Some(field_model) if field_model.is_computed() => Err(DataError::InvalidQuery {
-            message: format!("computed field `{field}` cannot be filtered or sorted in v1"),
-        }),
-        Some(field_model) => Ok(field_model),
-        None => Err(DataError::InvalidQuery {
+    entity_model
+        .fields
+        .get(field)
+        .ok_or_else(|| DataError::InvalidQuery {
             message: format!("unknown query field `{field}`"),
-        }),
-    }
+        })
 }
 
 fn validate_filter(

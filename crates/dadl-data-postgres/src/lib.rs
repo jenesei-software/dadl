@@ -3,6 +3,7 @@
 mod ddl;
 mod options;
 mod sql;
+mod sql_expr;
 mod storage;
 
 pub use ddl::{quote_ident, quote_literal, schema_name_for_app};

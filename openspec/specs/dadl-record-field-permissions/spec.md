@@ -9,11 +9,11 @@ allowlists for permissions-enabled DADL APIs.
 
 ### Requirement: Record-level condition enforcement
 
-When an action policy declares `where`, runtime SHALL evaluate it per record with
-stored fields, reference objects (`id` plus resolved target fields), `actor {id, role}`,
-and `record_id`. False MUST deny single read/update/delete with 403 `FORBIDDEN` without
-mutation. List/query MUST filter records before applying pagination and total. Role
-checks precede record conditions; absent `where` allows all records for that action.
+When an action policy declares `where`, runtime SHALL enforce it with stored fields,
+references (`id` plus target fields), `actor {id, role}`, and `record_id`. False denies
+single read/update/delete with 403 `FORBIDDEN` without mutation. List/query pass the
+condition to storage (PostgreSQL SQL or memory parity) so pagination/total follow
+filtering. Role checks precede conditions; absent `where` allows all records.
 
 #### Scenario: List and query filter records before pagination
 

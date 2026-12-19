@@ -142,9 +142,11 @@ Rules:
   expression `String`, `date` to `Date`, `datetime` to `DateTime`);
 - dependency cycles between computed fields in one entity are rejected;
 - computed fields are **virtual**: schema planner/adapters create no physical columns or
-  `_dadl.schema_objects` entries for them; records contain stored fields only; filters
-  and sorts by computed fields are rejected with `InvalidQuery` in v1; evaluation of
-  computed values on reads and materialization are follow-up work.
+  `_dadl.schema_objects` entries for them and writes are rejected; records contain
+  stored fields only. Filters and sorts by computed fields are allowed in queries and
+  evaluated by the storage adapter (PostgreSQL SQL translation or in-memory parity)
+  using the declared field type before pagination/total; storage materialization
+  remains a follow-up.
 
 ## Permissions
 
@@ -220,7 +222,9 @@ Rule mapping rules:
   environment: stored (non-computed) entity fields at root, reference fields as
   objects with `id` plus recursive stored target fields, `actor { id, role }` strings,
   and `record_id` string. Non-Boolean expressions fail validation; `where` is rejected
-  on `create` actions.
+  on `create` actions. List/query enforce `where` inside storage evaluation (SQL
+  pushdown on PostgreSQL, parity evaluation in memory) before pagination and total;
+  null-shape references mean `owner.id != null` checks presence.
 - `fields` is an optional non-empty unique list of declared field names. Computed
   fields are allowed for read/list `fields` but rejected for `create`/`update`.
 - Legacy bare role-name lists normalize to `{ roles: [...] }` without `where`/`fields`

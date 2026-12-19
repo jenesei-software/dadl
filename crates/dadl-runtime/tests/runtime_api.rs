@@ -380,6 +380,23 @@ async fn issue_tracker_crud_computed_query_lifecycle() {
         "Unassigned"
     );
 
+    let (status, computed_page) = call_as_actor(
+        &app,
+        admin,
+        Method::POST,
+        "/api/entities/issue/query",
+        Some(json!({
+            "filters": [{"field": "display", "op": "eq", "value": "Lonely [done]"}],
+            "sort": [{"field": "display", "direction": "asc"}],
+            "limit": 10,
+            "offset": 0,
+        })),
+    )
+    .await;
+    assert_eq!(status, StatusCode::OK);
+    assert_eq!(computed_page["total"], 1);
+    assert_eq!(computed_page["items"][0]["id"], lonely_id);
+
     let (status, in_page) = call_as_actor(
         &app,
         admin,
@@ -402,10 +419,10 @@ async fn issue_tracker_crud_computed_query_lifecycle() {
 
     for bad_body in [
         json!({"filters": [{"field": "nope", "op": "eq", "value": "x"}]}),
-        json!({"filters": [{"field": "display", "op": "eq", "value": "x"}]}),
         json!({"filters": [{"field": "status", "op": "like", "value": "x"}]}),
         json!({"filters": [{"field": "title", "op": "eq", "value": 123}]}),
-        json!({"sort": [{"field": "display", "direction": "asc"}]}),
+        json!({"filters": [{"field": "display", "op": "eq", "value": 123}]}),
+        json!({"sort": [{"field": "display", "direction": "sideways"}]}),
         json!({"limit": -1}),
         json!({"offset": "zero"}),
     ] {

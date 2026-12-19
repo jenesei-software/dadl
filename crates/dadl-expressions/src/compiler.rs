@@ -15,6 +15,10 @@ pub struct CompiledExpression {
 }
 
 impl CompiledExpression {
+    pub fn ast(&self) -> &Expr {
+        &self.expr
+    }
+
     pub fn result_type(&self) -> &ValueType {
         &self.result_type
     }

@@ -1,6 +1,7 @@
 use crate::ddl::quote_ident;
+use crate::sql_expr::{base_alias, translate_computed_field, translate_policy};
 use dadl_data::{ComparisonOperator, DataError, DataValue, Filter, Query, SortDirection};
-use dadl_model::{EntityModel, FieldModel, FieldType};
+use dadl_model::{ApplicationModel, EntityModel, FieldType};
 
 pub fn pg_cast(field_type: FieldType) -> &'static str {
     match field_type {
@@ -86,6 +87,7 @@ fn comparison_sql(operator: ComparisonOperator) -> &'static str {
 pub struct BuiltQuery {
     pub count_sql: String,
     pub page_sql: String,
+    pub count_params: Vec<Option<String>>,
     pub params: Vec<Option<String>>,
 }
 
@@ -107,30 +109,76 @@ pub fn select_columns(entity_model: &EntityModel) -> String {
 pub fn build_query(
     schema: &str,
     entity: &str,
-    entity_model: &EntityModel,
+    model: &ApplicationModel,
     query: &Query,
 ) -> Result<BuiltQuery, DataError> {
+    let entity_model = model
+        .entities
+        .get(entity)
+        .ok_or_else(|| DataError::InvalidQuery {
+            message: format!("unknown entity `{entity}`"),
+        })?;
     let mut params = Vec::new();
-    let where_clause = match &query.filter {
-        Some(filter) => format!(
-            " WHERE {}",
-            build_filter_sql(filter, entity_model, &mut params)?
-        ),
-        None => String::new(),
+    let mut conditions = Vec::new();
+    if let Some(policy) = &query.policy {
+        let policy_sql = translate_policy(model, schema, entity, policy, &mut params)?;
+        conditions.push(format!("COALESCE(({policy_sql}), FALSE)"));
+    }
+    if let Some(filter) = &query.filter {
+        conditions.push(build_filter_sql(
+            filter,
+            entity,
+            entity_model,
+            model,
+            schema,
+            &mut params,
+        )?);
+    }
+    let where_clause = if conditions.is_empty() {
+        String::new()
+    } else {
+        format!(" WHERE {}", conditions.join(" AND "))
     };
-    let table = format!("{}.{}", quote_ident(schema), quote_ident(entity));
+    let table = format!(
+        "{}.{} AS {}",
+        quote_ident(schema),
+        quote_ident(entity),
+        quote_ident(base_alias())
+    );
     let columns = select_columns(entity_model);
     let count_sql = format!("SELECT COUNT(*)::text FROM {table}{where_clause}");
+    let count_params = params.clone();
+    let mut page_params = params;
     let mut order = Vec::new();
     for sort in &query.sort {
-        stored_field(entity_model, &sort.field)?;
+        let field_model =
+            entity_model
+                .fields
+                .get(&sort.field)
+                .ok_or_else(|| DataError::InvalidQuery {
+                    message: format!("unknown query field `{}`", sort.field),
+                })?;
         let direction = match sort.direction {
-            SortDirection::Asc => "ASC",
-            SortDirection::Desc => "DESC",
+            SortDirection::Asc => "ASC NULLS FIRST",
+            SortDirection::Desc => "DESC NULLS LAST",
         };
-        order.push(format!("{} {direction}", quote_ident(&sort.field)));
+        if field_model.is_computed() {
+            let expression =
+                translate_computed_field(model, schema, entity, &sort.field, &mut page_params)?;
+            order.push(format!("({expression}) {direction}"));
+        } else {
+            order.push(format!(
+                "{}.{} {direction}",
+                quote_ident(base_alias()),
+                quote_ident(&sort.field)
+            ));
+        }
     }
-    order.push(format!("{} ASC", quote_ident("_id")));
+    order.push(format!(
+        "{}.{} ASC",
+        quote_ident(base_alias()),
+        quote_ident("_id")
+    ));
     let page_sql = format!(
         "SELECT {columns} FROM {table}{where_clause} ORDER BY {} LIMIT {} OFFSET {}",
         order.join(", "),
@@ -140,13 +188,42 @@ pub fn build_query(
     Ok(BuiltQuery {
         count_sql,
         page_sql,
-        params,
+        count_params,
+        params: page_params,
     })
+}
+
+fn field_sql(
+    field: &str,
+    entity: &str,
+    entity_model: &EntityModel,
+    model: &ApplicationModel,
+    schema: &str,
+    params: &mut Vec<Option<String>>,
+) -> Result<(String, FieldType), DataError> {
+    let field_model = entity_model
+        .fields
+        .get(field)
+        .ok_or_else(|| DataError::InvalidQuery {
+            message: format!("unknown query field `{field}`"),
+        })?;
+    if field_model.is_computed() {
+        let expression = translate_computed_field(model, schema, entity, field, params)?;
+        Ok((format!("({expression})"), field_model.field_type))
+    } else {
+        Ok((
+            format!("{}.{}", quote_ident(base_alias()), quote_ident(field)),
+            field_model.field_type,
+        ))
+    }
 }
 
 fn build_filter_sql(
     filter: &Filter,
+    entity: &str,
     entity_model: &EntityModel,
+    model: &ApplicationModel,
+    schema: &str,
     params: &mut Vec<Option<String>>,
 ) -> Result<String, DataError> {
     match filter {
@@ -155,18 +232,19 @@ fn build_filter_sql(
             operator,
             value,
         } => {
-            let field_model = stored_field(entity_model, field)?;
+            let (expression, field_type) =
+                field_sql(field, entity, entity_model, model, schema, params)?;
             let index = push_param(params, value);
-            let cast = pg_cast(field_model.field_type);
+            let cast = pg_cast(field_type);
             Ok(format!(
-                "{} {} ${index}::text::{cast}",
-                quote_ident(field),
+                "{expression} {} ${index}::text::{cast}",
                 comparison_sql(*operator)
             ))
         }
         Filter::In { field, values } => {
-            let field_model = stored_field(entity_model, field)?;
-            let cast = pg_cast(field_model.field_type);
+            let (expression, field_type) =
+                field_sql(field, entity, entity_model, model, schema, params)?;
+            let cast = pg_cast(field_type);
             if values.is_empty() {
                 return Ok("FALSE".to_string());
             }
@@ -175,17 +253,12 @@ fn build_filter_sql(
                 let index = push_param(params, value);
                 placeholders.push(format!("${index}::text::{cast}"));
             }
-            Ok(format!(
-                "{} IN ({})",
-                quote_ident(field),
-                placeholders.join(", ")
-            ))
+            Ok(format!("{expression} IN ({})", placeholders.join(", ")))
         }
         Filter::IsNull { field, is_null } => {
-            stored_field(entity_model, field)?;
+            let (expression, _) = field_sql(field, entity, entity_model, model, schema, params)?;
             Ok(format!(
-                "{} IS {}NULL",
-                quote_ident(field),
+                "{expression} IS {}NULL",
                 if *is_null { "" } else { "NOT " }
             ))
         }
@@ -195,7 +268,7 @@ fn build_filter_sql(
             }
             let parts = filters
                 .iter()
-                .map(|filter| build_filter_sql(filter, entity_model, params))
+                .map(|filter| build_filter_sql(filter, entity, entity_model, model, schema, params))
                 .collect::<Result<Vec<_>, _>>()?;
             Ok(format!("({})", parts.join(" AND ")))
         }
@@ -205,29 +278,14 @@ fn build_filter_sql(
             }
             let parts = filters
                 .iter()
-                .map(|filter| build_filter_sql(filter, entity_model, params))
+                .map(|filter| build_filter_sql(filter, entity, entity_model, model, schema, params))
                 .collect::<Result<Vec<_>, _>>()?;
             Ok(format!("({})", parts.join(" OR ")))
         }
         Filter::Not(filter) => Ok(format!(
             "(NOT {})",
-            build_filter_sql(filter, entity_model, params)?
+            build_filter_sql(filter, entity, entity_model, model, schema, params)?
         )),
-    }
-}
-
-fn stored_field<'a>(
-    entity_model: &'a EntityModel,
-    field: &str,
-) -> Result<&'a FieldModel, DataError> {
-    match entity_model.fields.get(field) {
-        Some(field_model) if field_model.is_computed() => Err(DataError::InvalidQuery {
-            message: format!("computed field `{field}` cannot be filtered or sorted in v1"),
-        }),
-        Some(field_model) => Ok(field_model),
-        None => Err(DataError::InvalidQuery {
-            message: format!("unknown query field `{field}`"),
-        }),
     }
 }
 
@@ -240,10 +298,10 @@ fn push_param(params: &mut Vec<Option<String>>, value: &DataValue) -> usize {
 mod tests {
     use super::*;
     use dadl_data::{ComparisonOperator, Filter, PageRequest, Query, Sort};
-    use dadl_model::EntityModel;
+    use dadl_model::{EntityModel, FieldModel};
     use std::collections::BTreeMap;
 
-    fn entity() -> EntityModel {
+    fn model() -> ApplicationModel {
         let mut fields = BTreeMap::new();
         fields.insert(
             "title".to_string(),
@@ -261,9 +319,20 @@ mod tests {
             "assignee".to_string(),
             FieldModel::new("field:x.assignee", FieldType::Reference),
         );
-        EntityModel {
+        let entity = EntityModel {
             id: "entity:issue".to_string(),
             fields,
+        };
+        ApplicationModel {
+            version: 1,
+            application: dadl_model::ApplicationMeta {
+                id: "x".to_string(),
+                name: "X".to_string(),
+            },
+            entities: BTreeMap::from([("issue".to_string(), entity)]),
+            permissions: None,
+            workflows: BTreeMap::new(),
+            views: None,
         }
     }
 
@@ -303,7 +372,7 @@ mod tests {
 
     #[test]
     fn builds_parameterized_filters_and_sorts() {
-        let model = entity();
+        let model = model();
         let query = Query::new(PageRequest::new(10, 20))
             .with_filter(Filter::And(vec![
                 Filter::Compare {
@@ -336,20 +405,22 @@ mod tests {
         assert!(
             built
                 .count_sql
-                .contains("SELECT COUNT(*)::text FROM \"dadl_demo\".\"issue\"")
+                .contains("SELECT COUNT(*)::text FROM \"dadl_demo\".\"issue\" AS \"__base\"")
         );
-        assert!(built.count_sql.contains("\"priority\" >= $1::text::bigint"));
         assert!(
             built
                 .count_sql
-                .contains("\"status\" IN ($2::text::text, $3::text::text)")
+                .contains("\"__base\".\"priority\" >= $1::text::bigint")
         );
-        assert!(built.count_sql.contains("\"assignee\" IS NULL"));
         assert!(
             built
-                .page_sql
-                .contains("ORDER BY \"priority\" DESC, \"title\" ASC, \"_id\" ASC")
+                .count_sql
+                .contains("\"__base\".\"status\" IN ($2::text::text, $3::text::text)")
         );
+        assert!(built.count_sql.contains("\"__base\".\"assignee\" IS NULL"));
+        assert!(built.page_sql.contains(
+            "ORDER BY \"__base\".\"priority\" DESC NULLS LAST, \"__base\".\"title\" ASC NULLS FIRST, \"__base\".\"_id\" ASC"
+        ));
         assert!(built.page_sql.contains("LIMIT 10 OFFSET 20"));
         assert!(
             built
@@ -360,7 +431,7 @@ mod tests {
 
     #[test]
     fn unknown_filter_field_is_invalid_query() {
-        let model = entity();
+        let model = model();
         let query = Query::new(PageRequest::new(1, 0)).with_filter(Filter::Compare {
             field: "ghost".to_string(),
             operator: ComparisonOperator::Eq,

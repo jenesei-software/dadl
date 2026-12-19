@@ -2,6 +2,7 @@
 
 mod capabilities;
 mod error;
+mod expression;
 mod memory;
 mod port;
 mod query;
@@ -12,9 +13,12 @@ mod workflow;
 
 pub use capabilities::{ChangeClass, FilterOperator, IsolationLevel, StorageCapabilities};
 pub use error::{ConstraintKind, DataError};
+pub use expression::{computed_environment, policy_environment};
 pub use memory::InMemoryStorage;
 pub use port::StoragePort;
-pub use query::{ComparisonOperator, Filter, Page, PageRequest, Query, Sort, SortDirection};
+pub use query::{
+    ComparisonOperator, Filter, Page, PageRequest, Query, QueryPolicy, Sort, SortDirection,
+};
 pub use record::{DataValue, NewRecord, Record, RecordId, RecordPatch};
 pub use schema::{
     ApplyOptions, BackfillTransformation, FieldChange, MigrationRecord, MigrationStatus,

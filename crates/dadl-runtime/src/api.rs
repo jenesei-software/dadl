@@ -15,7 +15,7 @@ use axum::middleware;
 use axum::response::{IntoResponse, Response};
 use axum::routing::{any, get, post};
 use dadl_data::{
-    DataError, Filter, NewRecord, NewWorkflowAuditEntry, Page, PageRequest, Query, Record,
+    DataError, Filter, NewRecord, NewWorkflowAuditEntry, PageRequest, Query, QueryPolicy, Record,
     RecordPatch, StoragePort, WorkflowAuditEntry,
 };
 use dadl_model::{ApplicationModel, EntityModel, PermissionAction};
@@ -645,59 +645,34 @@ async fn execute_query(
         .as_ref()
         .and_then(Authorization::allowed_fields)
         .map(<[String]>::to_vec);
-    let page = if authorization
+    let storage_query = match authorization
         .as_ref()
-        .is_some_and(|authorized| authorized.condition.is_some())
-    {
-        let authorized = authorization
-            .as_ref()
-            .expect("condition present when authorized");
-        let mut all_records = Vec::new();
-        let mut fetch_offset = 0u32;
-        loop {
-            let fetch_query = Query {
-                filter: query.filter.clone(),
-                sort: query.sort.clone(),
-                page: PageRequest::new(PageRequest::MAX_LIMIT, fetch_offset),
-            };
-            let fetched = guard
-                .query(entity, &fetch_query)
-                .await
-                .map_err(ApiError::from_data_error)?;
-            let page_len = fetched.items.len();
-            let page_total = fetched.total;
-            all_records.extend(fetched.items);
-            if all_records.len() >= page_total || page_len == 0 {
-                break;
-            }
-            fetch_offset = fetch_offset.saturating_add(page_len as u32);
+        .and_then(|authorized| {
+            authorized
+                .policy
+                .as_ref()
+                .map(|policy| (authorized, policy))
+        })
+        .and_then(|(authorized, policy)| {
+            policy
+                .condition
+                .as_ref()
+                .map(|condition| (authorized, condition))
+        }) {
+        Some((authorized, condition)) => {
+            let actor = authorized.actor.as_ref();
+            query.clone().with_policy(QueryPolicy {
+                expression: condition.clone(),
+                actor_id: actor.map(|actor| actor.id),
+                actor_role: actor.map(|actor| actor.role.clone()),
+            })
         }
-        let mut filtered = Vec::new();
-        for record in all_records {
-            if evaluate_record_policy(runtime.model(), authorized, &mut **guard, entity, &record)
-                .await?
-            {
-                filtered.push(record);
-            }
-        }
-        let total = filtered.len();
-        let items = filtered
-            .into_iter()
-            .skip(query.page.offset as usize)
-            .take(query.page.limit as usize)
-            .collect();
-        Page {
-            items,
-            total,
-            limit: query.page.limit,
-            offset: query.page.offset,
-        }
-    } else {
-        guard
-            .query(entity, query)
-            .await
-            .map_err(ApiError::from_data_error)?
+        None => query.clone(),
     };
+    let page = guard
+        .query(entity, &storage_query)
+        .await
+        .map_err(ApiError::from_data_error)?;
     let mut items = Vec::with_capacity(page.items.len());
     for record in &page.items {
         let evaluated = evaluate_record(

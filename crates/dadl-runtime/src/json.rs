@@ -145,15 +145,10 @@ pub(crate) fn stored_field_model<'a>(
     entity_model: &'a EntityModel,
     field: &str,
 ) -> Result<&'a FieldModel, ApiError> {
-    match entity_model.fields.get(field) {
-        Some(field_model) if field_model.is_computed() => Err(ApiError::invalid_query(format!(
-            "computed field `{field}` cannot be filtered or sorted in v1"
-        ))),
-        Some(field_model) => Ok(field_model),
-        None => Err(ApiError::invalid_query(format!(
-            "unknown query field `{field}`"
-        ))),
-    }
+    entity_model
+        .fields
+        .get(field)
+        .ok_or_else(|| ApiError::invalid_query(format!("unknown query field `{field}`")))
 }
 
 pub(crate) fn parse_query_body(
