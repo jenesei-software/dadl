@@ -11,6 +11,7 @@
     "studio:test": "pnpm --dir apps/studio test",
     "website:dev": "pnpm --dir apps/website dev",
     "website:build": "pnpm --dir apps/website build",
-    "website:test": "pnpm --dir apps/website test"
+    "website:test": "pnpm --dir apps/website test",
+    "website:parity": "pnpm --dir apps/website parity"
   }
 }

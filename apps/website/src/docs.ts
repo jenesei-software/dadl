@@ -71,21 +71,53 @@ export function extractHeadings(source: string): HeadingEntry[] {
   const headings: HeadingEntry[] = [];
   const seen = new Map<string, number>();
   let inFence = false;
-  for (const line of source.split(/\r?\n/)) {
-    if (line.trimStart().startsWith("```")) {
-      inFence = !inFence;
-      continue;
-    }
-    if (inFence) continue;
-    const match = /^(##|###)\s+(.+?)\s*$/.exec(line);
-    if (!match) continue;
-    const level = match[1] === "##" ? 2 : 3;
-    const text = match[2].replace(/`/g, "").trim();
+  let paragraph: string[] = [];
+
+  const pushHeading = (level: number, rawText: string) => {
+    if (level !== 2 && level !== 3) return;
+    const text = rawText.replace(/`/g, "").trim();
+    if (!text) return;
     const base = slugifyHeading(text) || "section";
     const count = seen.get(base) ?? 0;
     seen.set(base, count + 1);
     const id = count === 0 ? base : `${base}-${count}`;
-    headings.push({ id, text, level });
+    headings.push({ id, text, level: level as 2 | 3 });
+  };
+
+  for (const line of source.split(/\r?\n/)) {
+    if (line.trimStart().startsWith("```")) {
+      inFence = !inFence;
+      paragraph = [];
+      continue;
+    }
+    if (inFence) continue;
+
+    const leadingSpaces = line.length - line.trimStart().length;
+    const marker = line.trim();
+    const isSetext =
+      leadingSpaces <= 3 &&
+      marker.length > 0 &&
+      (/^-+$/.test(marker) || /^=+$/.test(marker));
+    if (isSetext && paragraph.length > 0) {
+      const level = marker.startsWith("=") ? 1 : 2;
+      const rawText = paragraph.join(" ").replace(/\s+/g, " ").trim();
+      paragraph = [];
+      pushHeading(level, rawText);
+      continue;
+    }
+
+    const match = /^(##|###)\s+(.+?)\s*$/.exec(line);
+    if (match) {
+      paragraph = [];
+      pushHeading(match[1] === "##" ? 2 : 3, match[2]);
+      continue;
+    }
+
+    if (!line.trim()) {
+      paragraph = [];
+    } else {
+      paragraph.push(line);
+    }
   }
   return headings;
 }

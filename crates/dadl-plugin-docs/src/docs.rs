@@ -561,28 +561,37 @@ fn slugify_heading(text: &str) -> String {
     out.trim_matches('-').to_string()
 }
 
+fn setext_underline(line: &str) -> Option<u8> {
+    let indentation = line.len() - line.trim_start_matches(' ').len();
+    if indentation > 3 {
+        return None;
+    }
+    let marker = line.trim();
+    if marker.is_empty() {
+        return None;
+    }
+    if marker.chars().all(|ch| ch == '-') {
+        Some(2)
+    } else if marker.chars().all(|ch| ch == '=') {
+        Some(1)
+    } else {
+        None
+    }
+}
+
 fn extract_headings(source: &str) -> Vec<Heading> {
     let mut headings = Vec::new();
     let mut seen: BTreeMap<String, usize> = BTreeMap::new();
     let mut in_fence = false;
-    for line in source.lines() {
-        if line.trim_start().starts_with("```") {
-            in_fence = !in_fence;
-            continue;
+    let mut paragraph: Vec<&str> = Vec::new();
+    let mut push_heading = |level: u8, text: String| {
+        if level != 2 && level != 3 {
+            return;
         }
-        if in_fence {
-            continue;
-        }
-        let (level, raw_text) = if let Some(rest) = line.strip_prefix("### ") {
-            (3u8, rest)
-        } else if let Some(rest) = line.strip_prefix("## ") {
-            (2u8, rest)
-        } else {
-            continue;
-        };
-        let text = raw_text.trim().replace('`', "");
+        let text = text.replace('`', "");
+        let text = text.trim().to_string();
         if text.is_empty() {
-            continue;
+            return;
         }
         let base = slugify_heading(&text);
         let base = if base.is_empty() {
@@ -598,6 +607,42 @@ fn extract_headings(source: &str) -> Vec<Heading> {
             format!("{base}-{count}")
         };
         headings.push(Heading { id, text, level });
+    };
+    for line in source.lines() {
+        if line.trim_start().starts_with("```") {
+            in_fence = !in_fence;
+            paragraph.clear();
+            continue;
+        }
+        if in_fence {
+            continue;
+        }
+        if let Some(level) = setext_underline(line)
+            && !paragraph.is_empty()
+        {
+            let text = paragraph
+                .iter()
+                .flat_map(|part| part.split_whitespace())
+                .collect::<Vec<_>>()
+                .join(" ");
+            paragraph.clear();
+            push_heading(level, text);
+            continue;
+        }
+        let atx = line
+            .strip_prefix("### ")
+            .map(|rest| (3u8, rest))
+            .or_else(|| line.strip_prefix("## ").map(|rest| (2u8, rest)));
+        if let Some((level, raw_text)) = atx {
+            paragraph.clear();
+            push_heading(level, raw_text.to_string());
+            continue;
+        }
+        if line.trim().is_empty() {
+            paragraph.clear();
+        } else {
+            paragraph.push(line);
+        }
     }
     headings
 }
@@ -1132,6 +1177,24 @@ docs:
         assert!(out.join("docs/docs.css").is_file());
         let _ = fs::remove_dir_all(dir);
         let _ = fs::remove_dir_all(out);
+    }
+
+    #[test]
+    fn extracts_atx_and_setext_headings_outside_fences() {
+        let source = "# Title\n\n## Atx `code`\n\n## Atx `code`\n\n```md\n## fenced\n```\n\nSetext heading\n---\n\nIgnored h1\n===\n";
+        let headings = extract_headings(source);
+        let pairs: Vec<(&str, &str, u8)> = headings
+            .iter()
+            .map(|heading| (heading.id.as_str(), heading.text.as_str(), heading.level))
+            .collect();
+        assert_eq!(
+            pairs,
+            vec![
+                ("atx-code", "Atx code", 2),
+                ("atx-code-1", "Atx code", 2),
+                ("setext-heading", "Setext heading", 2),
+            ]
+        );
     }
 
     #[test]

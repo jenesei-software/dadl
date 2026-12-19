@@ -237,6 +237,7 @@ documentation browser):
 ```bash
 pnpm website:dev                # http://127.0.0.1:5175, landing at /, docs at /docs
 pnpm website:test
+pnpm website:parity             # build static DADL website and compare DOM/docs/CSS parity
 pnpm website:build              # dist servable with --web-dir apps/website/dist
 cargo run -p dadl-runtime -- \
   --model examples/issue-tracker/dadl.yaml \
@@ -263,7 +264,10 @@ cargo run -p dadl-runtime -- \
 The generated directory includes landing `index.html`, `docs/index.html` from the
 repository README plus every `docs/*.md` slug page (via `source_root: ../..`), docs
 CSS, wordmark CSS/JS, site CSS/script, and `404.html` (served with HTTP 404 by
-`--web-dir` for unknown routes).
+`--web-dir` for unknown routes). `pnpm website:parity` builds this model to a temporary
+directory and compares every docs page (titles/sidebar/TOC/headings/links) plus landing
+semantic DOM, head tags, and key CSS tokens/declarations against `apps/website` and the
+prototype styles.
 
 Invalid examples live under `examples/invalid/`.
 

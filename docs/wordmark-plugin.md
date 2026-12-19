@@ -86,4 +86,7 @@ The model declares `not_found` for the styled not-found page; its
 `assets/site.js` updates the message/slug for `/docs/...` paths. Serving the built
 directory through `dadl-runtime --web-dir <dist>` returns `/docs/...` pages directly,
 assets with their content types, and `404.html` with HTTP 404 for unknown non-API
-paths. Real-browser visual regression/screenshot parity remains a follow-up.
+paths. `pnpm website:parity` builds this model and compares every generated docs page
+(titles/sidebar/TOC/headings/links) plus landing/not-found semantic DOM, head assets,
+and key CSS tokens/declarations against `apps/website` sources and the prototype styles.
+Optional pixel screenshot diff remains a follow-up.

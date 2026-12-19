@@ -42,10 +42,10 @@ manifests, resolving to a static `dist/` that matches the current site one-to-on
 **Definition of done for the landing task:**
 
 - [x] Model passes plugin-aware validation; no feature works without its plugin.
-- [ ] Landing/docs DOM, styling, canvas animation parameters, reduced-motion and
+- [x] Landing/docs DOM, styling, canvas animation parameters, reduced-motion and
   cleanup behavior match the current `apps/website` implementation (DOM/style/asset
-  assertions, algorithm port, and full repository docs bundle exist; browser screenshot
-  parity remains).
+  assertions, algorithm port, full repository docs bundle, and `pnpm website:parity`
+  DOM/docs/CSS parity harness; optional pixel screenshot diff not automated).
 - [x] `/`, `/docs`, `/docs/:slug`, markdown links and unknown-route behavior match
   (static `404.html` + runtime 404/asset/directory hosting; docs bundle full repository
   README + `docs/*.md` via `source_root`).
@@ -65,7 +65,7 @@ manifests, resolving to a static `dist/` that matches the current site one-to-on
 | P-03 | Extract standard plugins + explicit presets (`preset-app`, `preset-site`) | Standard manifests/preset extracted to `dadl-standard-plugins` (kernel empty); feature implementation extraction can proceed incrementally; `preset-site` waits for site plugins |
 | P-04 | Frontend/site plugin host (Node/Vite ESM plugins, components, assets, HTML/CSS/JS primitives) | Static HTML/site plugin foundation done in `add-site-html-plugin` (`dadl-plugin-site`, `dadl build`, plugin section hooks); component/Node/Vite plugin host remains |
 | P-05 | Docs plugin (Markdown collections/layout/routes/link rewriting) | Done in `add-docs-plugin` (`@dadl/plugin-docs`, static docs pages/sidebar/TOC/link routing, merged CLI build report) |
-| P-06 | Particle-wordmark plugin + DADL landing example + parity tests | Done in `add-wordmark-landing` + `add-static-site-hosting` + `add-website-docs-bundle` (`@dadl/plugin-particle-wordmark`, `examples/website/dadl.yaml` with full repository README/docs via `source_root: ../..`, `404.html` runtime 404 hosting, DOM/asset/algorithm tests); real-browser visual regression remains follow-up |
+| P-06 | Particle-wordmark plugin + DADL landing example + parity tests | Done in `add-wordmark-landing` + `add-static-site-hosting` + `add-website-docs-bundle` + `add-website-parity-harness` (`@dadl/plugin-particle-wordmark`, `examples/website/dadl.yaml` with full repository README/docs via `source_root: ../..`, `404.html` runtime 404 hosting, DOM/asset/algorithm tests, `pnpm website:parity` docs/DOM/CSS parity); optional pixel screenshot diff remains follow-up |
 | P-07 | External plugin loading/sandbox (WASM runtime plugins, capability permissions, integrity) | After in-repo plugin boundaries stabilize |
 | P-08 | Standard plugin docs, templates, scaffolding for plugin authors | Developer adoption |
 
@@ -105,13 +105,14 @@ manifests, resolving to a static `dist/` that matches the current site one-to-on
 | ID | Task | Notes |
 |---|---|---|
 | Q-01 | Keep roadmap/plugin docs linked from README and website docs browser | This file + `docs/plugins.md` |
-| Q-02 | Add visual regression/parity harness for landing once plugin-built | Needed for one-to-one acceptance |
+| Q-02 | Add visual regression/parity harness for landing once plugin-built | Done via `pnpm website:parity` DOM/docs/CSS parity harness (`add-website-parity-harness`); optional pixel screenshot diff remains |
 
 ## Recommended next step
 
 `add-plugin-kernel` (P-01/P-02), `extract-standard-plugins` (P-03), the static HTML/site
 foundation (P-04), the docs plugin (P-05), the wordmark component plugin, declarative
-website example, full repository docs bundle, and static 404 hosting (P-06) are
-implemented; next are browser visual parity and optional Node/Vite plugin loading. The
-landing model is the acceptance test for the plugin architecture: if it cannot describe
-the current site without kernel special cases, the plugin boundaries are wrong.
+website example, full repository docs bundle, static 404 hosting, and the DOM/docs/CSS
+parity harness (P-06/Q-02) are implemented; next are optional pixel screenshot diff and
+Node/Vite plugin loading. The landing model is the acceptance test for the plugin
+architecture: if it cannot describe the current site without kernel special cases, the
+plugin boundaries are wrong.

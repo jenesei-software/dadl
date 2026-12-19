@@ -189,5 +189,10 @@ describe("documentation helpers", () => {
     const { html } = renderMarkdown(source);
     expect(html).toContain('<h2 id="first-section">First Section</h2>');
     expect(html).toContain('<h3 id="details-code">Details <code>code</code></h3>');
+
+    const setext = extractHeadings("Setext heading\n---\n\nIgnored h1\n===\n");
+    expect(setext).toEqual([
+      { id: "setext-heading", text: "Setext heading", level: 2 },
+    ]);
   });
 });
