@@ -1,7 +1,8 @@
 use crate::ddl::{
     add_column_sql, add_enum_check_sql, add_foreign_key_sql, add_unique_constraint_sql,
     create_reference_index_sql, create_table_sql, default_literal, drop_column_sql,
-    drop_constraint_sql, drop_table_sql, pg_type, quote_ident, schema_name_for_app,
+    drop_constraint_sql, drop_table_sql, pg_type, quote_ident, reference_index_name,
+    schema_name_for_app,
 };
 use crate::options::{PostgresOptions, PostgresTlsMode};
 use crate::sql::{build_query, decode_value, encode_parameter, select_columns};
@@ -340,6 +341,7 @@ impl PostgresStorage {
             .map_err(map_pg_error)?;
 
         let mut deferred_foreign_keys: Vec<(String, String, FieldModel)> = Vec::new();
+        let mut renamed_entities: BTreeMap<String, String> = BTreeMap::new();
         for change in &plan.changes {
             match &change.kind {
                 SchemaChangeKind::CreateEntity { entity } => {
@@ -454,15 +456,28 @@ impl PostgresStorage {
                         quote_ident(to)
                     );
                     client.batch_execute(&sql).await.map_err(map_pg_error)?;
+                    renamed_entities.insert(to.clone(), from.clone());
+                    if let Some(entity_model) = plan.target_model.entities.get(to) {
+                        for (field_name, field) in &entity_model.fields {
+                            if field.field_type != FieldType::Reference || field.target.is_none() {
+                                continue;
+                            }
+                            let old_index = reference_index_name(from, field_name);
+                            let new_index = reference_index_name(to, field_name);
+                            if old_index != new_index {
+                                self.rename_index_if_exists(client, schema, &old_index, &new_index)
+                                    .await?;
+                            }
+                        }
+                    }
                 }
                 SchemaChangeKind::RenameField { entity, from, to } => {
-                    if plan
+                    let target_field = plan
                         .target_model
                         .entities
                         .get(entity)
-                        .and_then(|entity_model| entity_model.fields.get(to))
-                        .is_some_and(|field| !field.has_physical_column())
-                    {
+                        .and_then(|entity_model| entity_model.fields.get(to));
+                    if target_field.is_some_and(|field| !field.has_physical_column()) {
                         return Err(DataError::SchemaConflict {
                             message: format!(
                                 "computed field `{entity}.{to}` has no physical column"
@@ -477,7 +492,22 @@ impl PostgresStorage {
                         quote_ident(to)
                     );
                     client.batch_execute(&sql).await.map_err(map_pg_error)?;
+                    if target_field.is_some_and(|field| {
+                        field.field_type == FieldType::Reference && field.target.is_some()
+                    }) {
+                        let old_entity = renamed_entities
+                            .get(entity)
+                            .map(String::as_str)
+                            .unwrap_or(entity);
+                        let old_index = reference_index_name(old_entity, from);
+                        let new_index = reference_index_name(entity, to);
+                        if old_index != new_index {
+                            self.rename_index_if_exists(client, schema, &old_index, &new_index)
+                                .await?;
+                        }
+                    }
                 }
+                SchemaChangeKind::AdoptEntityId { .. } | SchemaChangeKind::AdoptFieldId { .. } => {}
                 SchemaChangeKind::AlterField {
                     entity,
                     field,
@@ -692,6 +722,22 @@ impl PostgresStorage {
             .await
             .map_err(map_pg_error)?;
 
+        for change in &plan.changes {
+            let (from_id, to_id) = match &change.kind {
+                SchemaChangeKind::AdoptEntityId { from_id, to_id, .. }
+                | SchemaChangeKind::AdoptFieldId { from_id, to_id, .. } => (from_id, to_id),
+                _ => continue,
+            };
+            client
+                .execute(
+                    "UPDATE _dadl.schema_objects SET logical_id = $3, dropped_version = NULL \
+                     WHERE app_id = $1 AND logical_id = $2",
+                    &[&self.app_id, from_id, to_id],
+                )
+                .await
+                .map_err(map_pg_error)?;
+        }
+
         let existing_ids: BTreeSet<String> = client
             .query(
                 "SELECT logical_id FROM _dadl.schema_objects \
@@ -772,6 +818,34 @@ impl PostgresStorage {
             )
             .await
             .map_err(map_pg_error)?;
+        Ok(())
+    }
+
+    async fn rename_index_if_exists(
+        &self,
+        client: &tokio_postgres::Client,
+        schema: &str,
+        from: &str,
+        to: &str,
+    ) -> Result<(), DataError> {
+        let exists = client
+            .query_opt(
+                "SELECT 1 FROM pg_class c \
+                 JOIN pg_namespace n ON n.oid = c.relnamespace \
+                 WHERE n.nspname = $1::text AND c.relname = $2::text AND c.relkind = 'i'",
+                &[&schema, &from],
+            )
+            .await
+            .map_err(map_pg_error)?;
+        if exists.is_some() {
+            let sql = format!(
+                "ALTER INDEX {}.{} RENAME TO {}",
+                quote_ident(schema),
+                quote_ident(from),
+                quote_ident(to)
+            );
+            client.batch_execute(&sql).await.map_err(map_pg_error)?;
+        }
         Ok(())
     }
 
@@ -2065,7 +2139,9 @@ fn class_matches_change(change: &SchemaChange) -> bool {
     match &change.kind {
         SchemaChangeKind::CreateEntity { .. }
         | SchemaChangeKind::RenameEntity { .. }
-        | SchemaChangeKind::RenameField { .. } => change.class == ChangeClass::Additive,
+        | SchemaChangeKind::RenameField { .. }
+        | SchemaChangeKind::AdoptEntityId { .. }
+        | SchemaChangeKind::AdoptFieldId { .. } => change.class == ChangeClass::Additive,
         SchemaChangeKind::AddField { .. } => {
             change.class == ChangeClass::Additive || change.class == ChangeClass::Backfill
         }

@@ -4,7 +4,7 @@ use crate::schema::{
     BackfillTransformation, FieldChange, SchemaChange, SchemaChangeKind, SchemaPlan,
 };
 use dadl_model::{ApplicationModel, EntityModel, FieldModel, FieldType};
-use std::collections::BTreeMap;
+use std::collections::{BTreeMap, BTreeSet};
 
 /// Pure schema planner that diffs Application Models by stable identifiers.
 pub struct SchemaPlanner;
@@ -57,49 +57,84 @@ fn plan_changes(
     let target_entities = entities_by_id(target);
     let mut changes = Vec::new();
 
-    // 1. Entity renames.
-    let mut renamed_entities: Vec<(&String, &String)> = target_entities
-        .iter()
-        .filter_map(|(id, (target_name, _))| {
-            current_entities.get(id).and_then(|(current_name, _)| {
-                (*current_name != *target_name).then_some((*current_name, *target_name))
+    let mut matched_current_ids = BTreeSet::new();
+    let mut matched_target_ids = BTreeSet::new();
+    // (target_name, current_name, current_entity, target_entity)
+    let mut retained: Vec<(&String, &String, &EntityModel, &EntityModel)> = Vec::new();
+    for (target_id, (target_name, target_entity)) in &target_entities {
+        if let Some((current_name, current_entity)) = current_entities.get(target_id) {
+            matched_current_ids.insert(target_id.clone());
+            matched_target_ids.insert(target_id.clone());
+            retained.push((*target_name, *current_name, *current_entity, *target_entity));
+        }
+    }
+    let mut entity_adoptions: Vec<(String, String, String)> = Vec::new();
+    for (target_id, (target_name, target_entity)) in &target_entities {
+        if matched_target_ids.contains(target_id) {
+            continue;
+        }
+        let candidate = current_entities
+            .iter()
+            .find(|(current_id, (current_name, _))| {
+                !matched_current_ids.contains(*current_id)
+                    && *current_name == *target_name
+                    && **current_id == format!("entity:{current_name}")
+                    && *current_id != target_id
             })
-        })
+            .map(|(current_id, (current_name, current_entity))| {
+                (current_id.clone(), *current_name, *current_entity)
+            });
+        if let Some((current_id, current_name, current_entity)) = candidate {
+            matched_current_ids.insert(current_id.clone());
+            matched_target_ids.insert(target_id.clone());
+            entity_adoptions.push(((*target_name).clone(), current_id, (*target_id).clone()));
+            retained.push((*target_name, current_name, current_entity, *target_entity));
+        }
+    }
+    entity_adoptions.sort();
+
+    // 1. Entity renames.
+    let mut renamed_entities: Vec<(String, String)> = retained
+        .iter()
+        .filter(|(target_name, current_name, _, _)| current_name != target_name)
+        .map(|(target_name, current_name, _, _)| ((*current_name).clone(), (*target_name).clone()))
         .collect();
     renamed_entities.sort();
     for (from, to) in renamed_entities {
         changes.push(SchemaChange::new(
             ChangeClass::Additive,
-            SchemaChangeKind::RenameEntity {
-                from: from.clone(),
-                to: to.clone(),
+            SchemaChangeKind::RenameEntity { from, to },
+        ));
+    }
+
+    // 2. Entity id adoptions for name-derived ids.
+    for (entity, from_id, to_id) in entity_adoptions {
+        changes.push(SchemaChange::new(
+            ChangeClass::Additive,
+            SchemaChangeKind::AdoptEntityId {
+                entity,
+                from_id,
+                to_id,
             },
         ));
     }
 
-    // 2. Field changes within retained entities.
-    let mut retained: Vec<(&String, &EntityModel, &EntityModel)> = current_entities
-        .iter()
-        .filter_map(|(id, (_, current_entity))| {
-            target_entities
-                .get(id)
-                .map(|(target_name, target_entity)| (*target_name, *current_entity, *target_entity))
-        })
-        .collect();
+    // 3. Field changes within retained entities.
     retained.sort_by(|left, right| left.0.cmp(right.0));
-    for (target_entity_name, current_entity, target_entity) in retained {
+    for (target_entity_name, current_entity_name, current_entity, target_entity) in retained {
         changes.extend(plan_entity_fields(
             target_entity_name,
+            current_entity_name,
             current_entity,
             target_entity,
             backfills,
         ));
     }
 
-    // 3. Entity drops.
+    // 4. Entity drops.
     let mut dropped: Vec<&String> = current_entities
         .iter()
-        .filter(|(id, _)| !target_entities.contains_key(*id))
+        .filter(|(id, _)| !matched_current_ids.contains(*id))
         .map(|(_, (name, _))| *name)
         .collect();
     dropped.sort();
@@ -113,10 +148,10 @@ fn plan_changes(
         ));
     }
 
-    // 4. Entity creates.
+    // 5. Entity creates.
     let mut created: Vec<&String> = target_entities
         .iter()
-        .filter(|(id, _)| !current_entities.contains_key(*id))
+        .filter(|(id, _)| !matched_target_ids.contains(*id))
         .map(|(_, (name, _))| *name)
         .collect();
     created.sort();
@@ -167,6 +202,7 @@ fn fields_by_id(entity: &EntityModel) -> BTreeMap<String, (&String, &FieldModel)
 
 fn plan_entity_fields(
     target_entity_name: &str,
+    current_entity_name: &str,
     current_entity: &EntityModel,
     target_entity: &EntityModel,
     backfills: &BTreeMap<String, DataValue>,
@@ -182,9 +218,55 @@ fn plan_entity_fields(
         .map(|(name, _)| name)
         .collect();
     target_field_names.sort();
+
+    let mut matched_fields: BTreeMap<String, (&String, &FieldModel)> = BTreeMap::new();
+    let mut matched_current_field_ids = BTreeSet::new();
+    for (target_field_id, (current_field_name, current_field)) in &current_fields {
+        if target_fields.contains_key(target_field_id) {
+            matched_fields.insert(
+                target_field_id.clone(),
+                (*current_field_name, *current_field),
+            );
+            matched_current_field_ids.insert(target_field_id.clone());
+        }
+    }
+    let mut field_adoptions: Vec<(String, String, String)> = Vec::new();
+    for target_field_name in &target_field_names {
+        let target_field = &target_entity.fields[*target_field_name];
+        if matched_fields.contains_key(&target_field.id) {
+            continue;
+        }
+        if let Some(current_field) = current_entity.fields.get(*target_field_name)
+            && current_field.has_physical_column()
+        {
+            let derived = format!("field:{current_entity_name}.{target_field_name}");
+            if current_field.id == derived && !matched_current_field_ids.contains(&current_field.id)
+            {
+                matched_fields.insert(target_field.id.clone(), (*target_field_name, current_field));
+                matched_current_field_ids.insert(current_field.id.clone());
+                field_adoptions.push((
+                    (*target_field_name).clone(),
+                    current_field.id.clone(),
+                    target_field.id.clone(),
+                ));
+            }
+        }
+    }
+    for (field, from_id, to_id) in field_adoptions {
+        changes.push(SchemaChange::new(
+            ChangeClass::Additive,
+            SchemaChangeKind::AdoptFieldId {
+                entity: target_entity_name.to_string(),
+                field,
+                from_id,
+                to_id,
+            },
+        ));
+    }
+
     for target_field_name in target_field_names {
         let target_field = &target_entity.fields[target_field_name];
-        if let Some((current_field_name, current_field)) = current_fields.get(&target_field.id) {
+        if let Some((current_field_name, current_field)) = matched_fields.get(&target_field.id) {
             if *current_field_name != target_field_name {
                 changes.push(SchemaChange::new(
                     ChangeClass::Additive,
@@ -244,7 +326,9 @@ fn plan_entity_fields(
     let mut dropped_field_names: Vec<&String> = current_entity
         .fields
         .iter()
-        .filter(|(_, field)| field.has_physical_column() && !target_fields.contains_key(&field.id))
+        .filter(|(_, field)| {
+            field.has_physical_column() && !matched_current_field_ids.contains(&field.id)
+        })
         .map(|(name, _)| name)
         .collect();
     dropped_field_names.sort();

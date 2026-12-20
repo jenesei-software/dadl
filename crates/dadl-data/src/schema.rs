@@ -65,6 +65,17 @@ pub enum SchemaChangeKind {
         from: String,
         to: String,
     },
+    AdoptEntityId {
+        entity: String,
+        from_id: String,
+        to_id: String,
+    },
+    AdoptFieldId {
+        entity: String,
+        field: String,
+        from_id: String,
+        to_id: String,
+    },
     AlterField {
         entity: String,
         field: String,
@@ -175,6 +186,27 @@ impl SchemaPlan {
                         entity.clone(),
                         Some(from.clone()),
                         Some(format!("{from} -> {to}")),
+                    ),
+                    SchemaChangeKind::AdoptEntityId {
+                        entity,
+                        from_id,
+                        to_id,
+                    } => (
+                        "adopt_entity_id",
+                        entity.clone(),
+                        None,
+                        Some(format!("{from_id} -> {to_id}")),
+                    ),
+                    SchemaChangeKind::AdoptFieldId {
+                        entity,
+                        field,
+                        from_id,
+                        to_id,
+                    } => (
+                        "adopt_field_id",
+                        entity.clone(),
+                        Some(field.clone()),
+                        Some(format!("{from_id} -> {to_id}")),
                     ),
                     SchemaChangeKind::AlterField {
                         entity,

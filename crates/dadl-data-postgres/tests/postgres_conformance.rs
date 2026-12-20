@@ -2352,3 +2352,240 @@ async fn postgres_query_projection_selects_only_requested_columns() {
         .unwrap_err();
     assert!(matches!(computed, DataError::InvalidQuery { .. }));
 }
+
+#[tokio::test]
+async fn postgres_adopts_name_derived_ids_without_dropping_data() {
+    let url = match std::env::var("DADL_TEST_DATABASE_URL") {
+        Ok(value) if !value.trim().is_empty() => value,
+        _ => {
+            eprintln!("skipping postgres adoption test: DADL_TEST_DATABASE_URL is not set");
+            return;
+        }
+    };
+    let app_id = format!("adopt-{}", Uuid::new_v4().simple());
+    let mut title = field("field:note.title", FieldType::String);
+    title.required = true;
+    let body = field("field:note.body", FieldType::String);
+    let v1 = ApplicationModel {
+        version: 1,
+        application: ApplicationMeta {
+            id: app_id.clone(),
+            name: "Postgres Adoption".to_string(),
+        },
+        entities: BTreeMap::from([(
+            "note".to_string(),
+            entity(
+                "note",
+                vec![("title", title.clone()), ("body", body.clone())],
+            ),
+        )]),
+        permissions: None,
+        workflows: BTreeMap::new(),
+        views: None,
+
+        plugins: Vec::new(),
+        plugin_lock: None,
+    };
+    let mut storage = PostgresStorage::connect(&url, &app_id).await.unwrap();
+    storage
+        .apply_schema_plan(SchemaPlanner::plan(None, &v1), ApplyOptions::default())
+        .await
+        .unwrap();
+    storage.begin_transaction().await.unwrap();
+    let note = storage
+        .insert(
+            "note",
+            NewRecord::new(fields(vec![
+                ("title", DataValue::String("Hello".to_string())),
+                ("body", DataValue::String("World".to_string())),
+            ])),
+        )
+        .await
+        .unwrap();
+    storage.commit_transaction().await.unwrap();
+
+    let mut title_explicit = title;
+    title_explicit.id = "field:title-core".to_string();
+    let mut body_explicit = body;
+    body_explicit.id = "field:body-core".to_string();
+    let v2 = ApplicationModel {
+        version: 2,
+        application: v1.application.clone(),
+        entities: BTreeMap::from([(
+            "note".to_string(),
+            EntityModel {
+                id: "entity:note-core".to_string(),
+                fields: BTreeMap::from([
+                    ("title".to_string(), title_explicit),
+                    ("body".to_string(), body_explicit),
+                ]),
+            },
+        )]),
+        permissions: None,
+        workflows: BTreeMap::new(),
+        views: None,
+
+        plugins: Vec::new(),
+        plugin_lock: None,
+    };
+    let plan = SchemaPlanner::plan(Some(&v1), &v2);
+    assert!(
+        plan.changes
+            .iter()
+            .all(|change| change.class == ChangeClass::Additive)
+    );
+    storage
+        .apply_schema_plan(plan, ApplyOptions::default())
+        .await
+        .unwrap();
+    let stored = storage.get("note", note.id).await.unwrap().unwrap();
+    assert_eq!(
+        stored.fields.get("title"),
+        Some(&DataValue::String("Hello".to_string()))
+    );
+    assert_eq!(
+        stored.fields.get("body"),
+        Some(&DataValue::String("World".to_string()))
+    );
+
+    let raw = raw_client(&url).await;
+    let active_ids: Vec<String> = raw
+        .query(
+            "SELECT logical_id::text FROM _dadl.schema_objects \
+             WHERE app_id = $1::text AND dropped_version IS NULL ORDER BY logical_id",
+            &[&app_id],
+        )
+        .await
+        .unwrap()
+        .into_iter()
+        .map(|row| row.get(0))
+        .collect();
+    assert_eq!(
+        active_ids,
+        vec![
+            "entity:note-core".to_string(),
+            "field:body-core".to_string(),
+            "field:title-core".to_string(),
+        ]
+    );
+    let old_rows: i64 = raw
+        .query_one(
+            "SELECT count(*)::bigint FROM _dadl.schema_objects \
+             WHERE app_id = $1::text \
+               AND logical_id IN ('entity:note', 'field:note.title', 'field:note.body')",
+            &[&app_id],
+        )
+        .await
+        .unwrap()
+        .get(0);
+    assert_eq!(old_rows, 0);
+}
+
+#[tokio::test]
+async fn postgres_reference_indexes_rename_with_stable_ids() {
+    let url = match std::env::var("DADL_TEST_DATABASE_URL") {
+        Ok(value) if !value.trim().is_empty() => value,
+        _ => {
+            eprintln!("skipping postgres index rename test: DADL_TEST_DATABASE_URL is not set");
+            return;
+        }
+    };
+    let app_id = format!("ir-{}", Uuid::new_v4().simple());
+    let mut role = field("field:user_role", FieldType::Reference);
+    role.target = Some("role".to_string());
+    let v1 = ApplicationModel {
+        version: 1,
+        application: ApplicationMeta {
+            id: app_id.clone(),
+            name: "Postgres Index Rename".to_string(),
+        },
+        entities: BTreeMap::from([
+            (
+                "role".to_string(),
+                entity(
+                    "role-core",
+                    vec![("name", field("field:role_name", FieldType::String))],
+                ),
+            ),
+            (
+                "user".to_string(),
+                entity("user-core", vec![("role", role.clone())]),
+            ),
+        ]),
+        permissions: None,
+        workflows: BTreeMap::new(),
+        views: None,
+
+        plugins: Vec::new(),
+        plugin_lock: None,
+    };
+    let mut storage = PostgresStorage::connect(&url, &app_id).await.unwrap();
+    let schema = storage.schema_name().to_string();
+    storage
+        .apply_schema_plan(SchemaPlanner::plan(None, &v1), ApplyOptions::default())
+        .await
+        .unwrap();
+    storage.begin_transaction().await.unwrap();
+    let role_record = storage
+        .insert(
+            "role",
+            NewRecord::new(fields(vec![(
+                "name",
+                DataValue::String("admin".to_string()),
+            )])),
+        )
+        .await
+        .unwrap();
+    let user = storage
+        .insert(
+            "user",
+            NewRecord::new(fields(vec![("role", DataValue::Uuid(role_record.id))])),
+        )
+        .await
+        .unwrap();
+    storage.commit_transaction().await.unwrap();
+
+    let mut v2 = v1.clone();
+    v2.version = 2;
+    let user_entity = v2.entities.remove("user").unwrap();
+    v2.entities.insert("account".to_string(), user_entity);
+    let account = v2.entities.get_mut("account").unwrap();
+    let role_field = account.fields.remove("role").unwrap();
+    account.fields.insert("role_ref".to_string(), role_field);
+    let plan = SchemaPlanner::plan(Some(&v1), &v2);
+    assert!(
+        plan.changes
+            .iter()
+            .all(|change| change.class == ChangeClass::Additive)
+    );
+    storage
+        .apply_schema_plan(plan, ApplyOptions::default())
+        .await
+        .unwrap();
+    let stored = storage.get("account", user.id).await.unwrap().unwrap();
+    assert_eq!(
+        stored.fields.get("role_ref"),
+        Some(&DataValue::Uuid(role_record.id))
+    );
+
+    let raw = raw_client(&url).await;
+    let indexes: Vec<String> = raw
+        .query(
+            "SELECT indexname::text FROM pg_indexes \
+             WHERE schemaname = $1::text AND tablename = 'account' ORDER BY indexname",
+            &[&schema],
+        )
+        .await
+        .unwrap()
+        .into_iter()
+        .map(|row| row.get(0))
+        .collect();
+    assert!(
+        indexes.iter().any(|name| name == "idx_account_role_ref"),
+        "{indexes:?}"
+    );
+    assert!(
+        !indexes.iter().any(|name| name == "idx_user_role"),
+        "{indexes:?}"
+    );
+}

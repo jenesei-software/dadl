@@ -108,8 +108,12 @@ pub fn column_definition(name: &str, field: &FieldModel) -> String {
     definition
 }
 
+pub fn reference_index_name(entity_name: &str, field_name: &str) -> String {
+    constraint_name("idx", &[entity_name, field_name])
+}
+
 pub fn create_reference_index_sql(schema: &str, entity_name: &str, field_name: &str) -> String {
-    let name = constraint_name("idx", &[entity_name, field_name]);
+    let name = reference_index_name(entity_name, field_name);
     format!(
         "CREATE INDEX IF NOT EXISTS {} ON {}.{} ({})",
         quote_ident(&name),

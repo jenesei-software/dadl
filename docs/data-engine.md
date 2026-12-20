@@ -265,9 +265,13 @@ no heuristic auto-rename. Planner/adapters implement stable-id rename execution:
 fields; PostgreSQL executes transactional `ALTER TABLE ... RENAME`/`RENAME COLUMN`
 and updates `_dadl.schema_objects` physical names). Coverage is exercised by memory
 planner tests (`crates/dadl-data/tests/schema_planner.rs`) and PostgreSQL planner
-conformance (`crates/dadl-data-postgres/tests/postgres_conformance.rs`). Automatic
-adoption/migration of already-created name-derived schemas to explicit ids remains
-follow-up work; index names after column/table renames remain valid but are not renamed.
+conformance (`crates/dadl-data-postgres/tests/postgres_conformance.rs`). Existing
+name-derived schemas can adopt explicit ids when physical entity/field names stay the
+same: planner emits additive `AdoptEntityId`/`AdoptFieldId` changes instead of
+drop/create; memory preserves data and PostgreSQL transfers `_dadl.schema_objects`
+logical-id rows without dropping data. PostgreSQL also renames deterministic reference
+indexes (`idx_<entity>_<field>`) on stable-id entity/field renames (including combined
+renames); other constraint names remain stable and valid.
 
 ## 7. Schema planning and migrations
 
@@ -278,6 +282,8 @@ The automatic planner is implemented in `dadl-data` as
 It matches entities and fields by stable id (`EntityModel.id`, `FieldModel.id`), not
 by names, and produces an ordered `SchemaPlan` with deterministic hash. Entity/field
 renames with preserved stable id are `RenameEntity`/`RenameField` additive changes;
+same-name name-derived-to-explicit id transitions emit additive
+`AdoptEntityId`/`AdoptFieldId` changes;
 name-only id changes are destructive drop + additive create. Plan change order is:
 entity renames, retained-entity field changes, entity drops, entity creates.
 
@@ -503,10 +509,9 @@ The logical port and adapters implemented so far:
 Planned/remaining follow-ups:
 
 1. **`add-rename-stable-identifiers`** — implemented in the DADL language/Application
-   Model (`id` property on entities/fields) and in schema-planner/adapter rename
-   execution (memory + PostgreSQL conformance tests); remaining gap: adopting
-   already-created name-derived schemas to explicit ids and optional index renaming on
-   physical renames.
+   Model (`id` property on entities/fields), schema-planner/adapter rename execution,
+   name-derived id adoption to explicit ids, and PostgreSQL reference-index renaming
+   on stable-id physical renames (memory + PostgreSQL conformance tests).
 2. **`implement-data-engine-port`** — implemented in `crates/dadl-data`.
 3. **`implement-postgres-data-adapter`** — implemented in `crates/dadl-data-postgres`;
    automatic schema planner (`SchemaPlanner` in `dadl-data`), rename/additive alteration

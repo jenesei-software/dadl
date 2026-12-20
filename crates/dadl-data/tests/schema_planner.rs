@@ -546,3 +546,121 @@ fn memory_destructive_type_alter_requires_opt_in_and_backfill_rejected() {
         assert_eq!(state.active_model.as_ref().unwrap().version, 3);
     });
 }
+
+#[test]
+fn name_derived_ids_are_adopted_without_drop_create() {
+    pollster::block_on(async {
+        let mut title = field("field:note.title", FieldType::String);
+        title.required = true;
+        let body = field("field:note.body", FieldType::String);
+        let current = ApplicationModel {
+            version: 1,
+            application: ApplicationMeta {
+                id: "adopt-demo".to_string(),
+                name: "Adopt Demo".to_string(),
+            },
+            entities: BTreeMap::from([(
+                "note".to_string(),
+                entity(
+                    "entity:note",
+                    vec![("title", title.clone()), ("body", body.clone())],
+                ),
+            )]),
+            permissions: None,
+            workflows: BTreeMap::new(),
+            views: None,
+
+            plugins: Vec::new(),
+            plugin_lock: None,
+        };
+        let mut storage = InMemoryStorage::new();
+        storage
+            .apply_schema_plan(SchemaPlanner::plan(None, &current), ApplyOptions::default())
+            .await
+            .unwrap();
+        storage.begin_transaction().await.unwrap();
+        let record = storage
+            .insert(
+                "note",
+                NewRecord::new(fields(vec![
+                    ("title", DataValue::String("Hello".to_string())),
+                    ("body", DataValue::String("World".to_string())),
+                ])),
+            )
+            .await
+            .unwrap();
+        storage.commit_transaction().await.unwrap();
+
+        let mut title_explicit = title;
+        title_explicit.id = "field:title-core".to_string();
+        let mut body_explicit = body;
+        body_explicit.id = "field:body-core".to_string();
+        let target = ApplicationModel {
+            version: 2,
+            application: current.application.clone(),
+            entities: BTreeMap::from([(
+                "note".to_string(),
+                EntityModel {
+                    id: "entity:note-core".to_string(),
+                    fields: BTreeMap::from([
+                        ("title".to_string(), title_explicit),
+                        ("body".to_string(), body_explicit),
+                    ]),
+                },
+            )]),
+            permissions: None,
+            workflows: BTreeMap::new(),
+            views: None,
+
+            plugins: Vec::new(),
+            plugin_lock: None,
+        };
+        let plan = SchemaPlanner::plan(Some(&current), &target);
+        assert!(
+            plan.changes
+                .iter()
+                .all(|change| change.class == ChangeClass::Additive)
+        );
+        assert!(plan.changes.iter().any(|change| matches!(
+            &change.kind,
+            SchemaChangeKind::AdoptEntityId { entity, from_id, to_id }
+                if entity == "note" && from_id == "entity:note" && to_id == "entity:note-core"
+        )));
+        assert!(plan.changes.iter().any(|change| matches!(
+            &change.kind,
+            SchemaChangeKind::AdoptFieldId { entity, field, from_id, to_id }
+                if entity == "note"
+                    && field == "title"
+                    && from_id == "field:note.title"
+                    && to_id == "field:title-core"
+        )));
+        assert!(!plan.changes.iter().any(|change| matches!(
+            change.kind,
+            SchemaChangeKind::DropEntity { .. }
+                | SchemaChangeKind::CreateEntity { .. }
+                | SchemaChangeKind::DropField { .. }
+        )));
+        assert!(
+            plan.to_json()["changes"]
+                .as_array()
+                .unwrap()
+                .iter()
+                .any(|change| change["kind"] == "adopt_entity_id"
+                    && change["detail"] == "entity:note -> entity:note-core")
+        );
+
+        storage
+            .apply_schema_plan(plan, ApplyOptions::default())
+            .await
+            .unwrap();
+        let stored = storage.get("note", record.id).await.unwrap().unwrap();
+        assert_eq!(
+            stored.fields.get("title"),
+            Some(&DataValue::String("Hello".to_string()))
+        );
+        assert_eq!(
+            stored.fields.get("body"),
+            Some(&DataValue::String("World".to_string()))
+        );
+    });
+}

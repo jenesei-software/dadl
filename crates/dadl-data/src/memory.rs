@@ -787,6 +787,7 @@ fn apply_plan_inner(
                     record.fields.insert(to.clone(), value);
                 }
             }
+            SchemaChangeKind::AdoptEntityId { .. } | SchemaChangeKind::AdoptFieldId { .. } => {}
             SchemaChangeKind::AlterField {
                 entity,
                 field,
@@ -949,7 +950,9 @@ fn class_matches_change(change: &SchemaChange) -> bool {
     match &change.kind {
         SchemaChangeKind::CreateEntity { .. }
         | SchemaChangeKind::RenameEntity { .. }
-        | SchemaChangeKind::RenameField { .. } => change.class == ChangeClass::Additive,
+        | SchemaChangeKind::RenameField { .. }
+        | SchemaChangeKind::AdoptEntityId { .. }
+        | SchemaChangeKind::AdoptFieldId { .. } => change.class == ChangeClass::Additive,
         SchemaChangeKind::AddField { .. } => {
             change.class == ChangeClass::Additive || change.class == ChangeClass::Backfill
         }
