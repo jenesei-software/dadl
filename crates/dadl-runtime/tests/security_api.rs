@@ -549,6 +549,16 @@ fn metric_value(body: &str, name: &str) -> f64 {
         .unwrap_or_else(|| panic!("missing metric {name} in:\n{body}"))
 }
 
+fn metric_labeled(body: &str, metric: &str) -> f64 {
+    body.lines()
+        .find_map(|line| {
+            line.strip_prefix(metric)
+                .and_then(|rest| rest.strip_prefix(' '))
+                .and_then(|value| value.trim().parse().ok())
+        })
+        .unwrap_or_else(|| panic!("missing metric {metric} in:\n{body}"))
+}
+
 #[tokio::test]
 async fn metrics_endpoint_reports_request_counters() {
     let runtime = minimal_runtime(SecurityOptions::default()).await;
@@ -558,17 +568,105 @@ async fn metrics_endpoint_reports_request_counters() {
     let (status, _, _) = send(&app, Method::GET, "/missing-route", &[], None).await;
     assert_eq!(status, StatusCode::NOT_FOUND);
 
+    let (status, _, created) = send(
+        &app,
+        Method::POST,
+        "/api/entities/note",
+        &[],
+        Some(json!({"fields": {"title": "One"}})),
+    )
+    .await;
+    assert_eq!(status, StatusCode::CREATED, "{created}");
+    let note_id = created["id"].as_str().unwrap().to_string();
+    let note_uri = format!("/api/entities/note/{note_id}");
+    let (status, _, _) = send(&app, Method::GET, &note_uri, &[], None).await;
+    assert_eq!(status, StatusCode::OK);
+    let (status, _, _) = send(&app, Method::GET, "/api/entities/note", &[], None).await;
+    assert_eq!(status, StatusCode::OK);
+    let (status, _, _) = send(
+        &app,
+        Method::POST,
+        "/api/entities/note/query",
+        &[],
+        Some(json!({"limit": 10})),
+    )
+    .await;
+    assert_eq!(status, StatusCode::OK);
+    let (status, _, _) = send(
+        &app,
+        Method::PATCH,
+        &note_uri,
+        &[],
+        Some(json!({"version": 1, "fields": {"title": "Two"}})),
+    )
+    .await;
+    assert_eq!(status, StatusCode::OK);
+    let (status, _, _) = send(
+        &app,
+        Method::DELETE,
+        &format!("{note_uri}?version=2"),
+        &[],
+        None,
+    )
+    .await;
+    assert_eq!(status, StatusCode::NO_CONTENT);
+    let (status, _, _) = send(
+        &app,
+        Method::GET,
+        "/api/entities/note/00000000-0000-0000-0000-000000000000",
+        &[],
+        None,
+    )
+    .await;
+    assert_eq!(status, StatusCode::NOT_FOUND);
+
     let (status, content_type, body) = get_text(&app, "/metrics").await;
     assert_eq!(status, StatusCode::OK);
     assert!(content_type.starts_with("text/plain; version=0.0.4"));
-    assert_eq!(metric_value(&body, "dadl_http_requests_total"), 2.0);
-    assert_eq!(metric_value(&body, "dadl_http_errors_total"), 1.0);
+    assert_eq!(metric_value(&body, "dadl_http_requests_total"), 9.0);
+    assert_eq!(metric_value(&body, "dadl_http_errors_total"), 2.0);
     assert_eq!(
         metric_value(&body, "dadl_http_request_duration_seconds_count"),
-        2.0
+        9.0
     );
     assert!(metric_value(&body, "dadl_http_request_duration_seconds_sum") >= 0.0);
     assert_eq!(metric_value(&body, "dadl_rate_limited_requests_total"), 0.0);
+    for operation in ["create", "update", "delete", "list", "query"] {
+        assert_eq!(
+            metric_labeled(
+                &body,
+                &format!("dadl_entity_operations_total{{operation=\"{operation}\",result=\"ok\"}}")
+            ),
+            1.0,
+            "{body}"
+        );
+    }
+    assert_eq!(
+        metric_labeled(
+            &body,
+            "dadl_entity_operations_total{operation=\"read\",result=\"ok\"}"
+        ),
+        1.0
+    );
+    assert_eq!(
+        metric_labeled(
+            &body,
+            "dadl_entity_operations_total{operation=\"read\",result=\"error\"}"
+        ),
+        1.0
+    );
+    assert_eq!(
+        metric_labeled(&body, "dadl_storage_pool_connections{state=\"available\"}"),
+        0.0
+    );
+    assert_eq!(
+        metric_labeled(&body, "dadl_storage_pool_connections{state=\"max\"}"),
+        0.0
+    );
+    assert_eq!(
+        metric_value(&body, "dadl_storage_pool_waiting_requests"),
+        0.0
+    );
     assert!(body.contains("dadl_build_info{runtime_version=\""));
 }
 

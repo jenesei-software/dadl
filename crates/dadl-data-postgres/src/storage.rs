@@ -1117,6 +1117,16 @@ impl StoragePort for PostgresStorage {
         &["storage:postgres"]
     }
 
+    fn pool_stats(&self) -> Option<dadl_data::PoolStats> {
+        let status = self.pool.status();
+        Some(dadl_data::PoolStats {
+            size: status.size,
+            available: status.available,
+            max_size: status.max_size,
+            waiting: status.waiting,
+        })
+    }
+
     fn capabilities(&self) -> StorageCapabilities {
         let filter_operators = BTreeSet::from([
             FilterOperator::Eq,

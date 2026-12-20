@@ -31,6 +31,15 @@ pub enum ChangeClass {
     Destructive,
 }
 
+/// Optional connection-pool statistics exposed by pooled adapters.
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]
+pub struct PoolStats {
+    pub size: usize,
+    pub available: usize,
+    pub max_size: usize,
+    pub waiting: usize,
+}
+
 /// Structured descriptor of the capabilities implemented by a storage adapter.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct StorageCapabilities {

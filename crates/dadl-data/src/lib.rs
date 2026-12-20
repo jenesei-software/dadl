@@ -11,7 +11,9 @@ mod schema;
 mod schema_planner;
 mod workflow;
 
-pub use capabilities::{ChangeClass, FilterOperator, IsolationLevel, StorageCapabilities};
+pub use capabilities::{
+    ChangeClass, FilterOperator, IsolationLevel, PoolStats, StorageCapabilities,
+};
 pub use error::{ConstraintKind, DataError};
 pub use expression::{
     MaterializedFieldValues, computed_environment, evaluate_materialized_fields,

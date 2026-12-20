@@ -78,12 +78,14 @@ async fn health() -> Json<Value> {
 }
 
 async fn metrics(State(runtime): State<Runtime>) -> Response {
+    let mut lease = runtime.storage_lease().await;
+    let pool = lease.as_port().pool_stats();
     (
         [(
             axum::http::header::CONTENT_TYPE,
             "text/plain; version=0.0.4; charset=utf-8",
         )],
-        runtime.inner.metrics.render(),
+        runtime.inner.metrics.render(pool),
     )
         .into_response()
 }
@@ -495,7 +497,12 @@ async fn create_entity(
     apply_create_workflow(runtime.model(), &entity, &mut fields)?;
     let extra = body.get("extra").cloned().unwrap_or_else(|| json!({}));
     let new_record = NewRecord::new(fields).with_extra(extra);
-    let record = insert_transaction(&mut *storage, &entity, new_record).await?;
+    let record_result = insert_transaction(&mut *storage, &entity, new_record).await;
+    runtime
+        .inner
+        .metrics
+        .record_entity_operation("create", record_result.is_ok());
+    let record = record_result?;
     let evaluated = evaluate_record(
         &mut *storage,
         runtime.model(),
@@ -534,10 +541,15 @@ async fn read_entity(
         PermissionAction::Read,
     )
     .await?;
-    let record = storage
+    let record_result = storage
         .get(&entity, id)
         .await
-        .map_err(ApiError::from_data_error)?
+        .map_err(ApiError::from_data_error);
+    runtime
+        .inner
+        .metrics
+        .record_entity_operation("read", matches!(&record_result, Ok(Some(_))));
+    let record = record_result?
         .ok_or_else(|| ApiError::not_found(format!("record `{entity}` `{id}` was not found")))?;
     if let Some(authorized) = authorization.as_ref()
         && !evaluate_record_policy(runtime.model(), authorized, &mut *storage, &entity, &record)
@@ -605,7 +617,7 @@ async fn update_entity(
     if let Some(extra) = object.get("extra") {
         patch = patch.with_extra(extra.clone());
     }
-    let record = update_transaction(
+    let record_result = update_transaction(
         &mut *storage,
         runtime.model(),
         authorization.as_ref(),
@@ -614,7 +626,12 @@ async fn update_entity(
         version,
         patch,
     )
-    .await?;
+    .await;
+    runtime
+        .inner
+        .metrics
+        .record_entity_operation("update", record_result.is_ok());
+    let record = record_result?;
     let evaluated = evaluate_record(
         &mut *storage,
         runtime.model(),
@@ -652,7 +669,7 @@ async fn delete_entity(
         PermissionAction::Delete,
     )
     .await?;
-    delete_transaction(
+    let delete_result = delete_transaction(
         &mut *storage,
         runtime.model(),
         authorization.as_ref(),
@@ -660,7 +677,12 @@ async fn delete_entity(
         id,
         version,
     )
-    .await?;
+    .await;
+    runtime
+        .inner
+        .metrics
+        .record_entity_operation("delete", delete_result.is_ok());
+    delete_result?;
     Ok(StatusCode::NO_CONTENT.into_response())
 }
 
@@ -785,7 +807,7 @@ async fn list_entity(
     let entity_model = entity_model(&runtime, &entity)?;
     let page = parse_page_params(&params)?;
     let query = Query::new(page);
-    execute_query(&runtime, &entity, &entity_model, &query, &headers).await
+    execute_query(&runtime, &entity, &entity_model, &query, &headers, "list").await
 }
 
 async fn query_entity(
@@ -797,7 +819,7 @@ async fn query_entity(
     let entity_model = entity_model(&runtime, &entity)?;
     let body = parse_json_body(&body, true)?;
     let query = parse_query_body(&entity_model, &body)?;
-    execute_query(&runtime, &entity, &entity_model, &query, &headers).await
+    execute_query(&runtime, &entity, &entity_model, &query, &headers, "query").await
 }
 
 async fn execute_query(
@@ -806,6 +828,7 @@ async fn execute_query(
     entity_model: &EntityModel,
     query: &Query,
     headers: &HeaderMap,
+    operation: &str,
 ) -> Result<Response, ApiError> {
     let mut lease = runtime.storage_lease().await;
     let storage = lease.as_port();
@@ -846,10 +869,15 @@ async fn execute_query(
         }
         None => query.clone(),
     };
-    let page = storage
+    let page_result = storage
         .query(entity, &storage_query)
         .await
-        .map_err(ApiError::from_data_error)?;
+        .map_err(ApiError::from_data_error);
+    runtime
+        .inner
+        .metrics
+        .record_entity_operation(operation, page_result.is_ok());
+    let page = page_result?;
     let mut items = Vec::with_capacity(page.items.len());
     for record in &page.items {
         let evaluated = evaluate_record(

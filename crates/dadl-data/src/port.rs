@@ -1,4 +1,4 @@
-use crate::capabilities::StorageCapabilities;
+use crate::capabilities::{PoolStats, StorageCapabilities};
 use crate::error::DataError;
 use crate::query::{Page, PageRequest, Query};
 use crate::record::{NewRecord, Record, RecordId, RecordPatch};
@@ -24,6 +24,11 @@ pub trait StoragePort: Send {
     /// `storage:postgres`, ...). Empty for custom/legacy adapters.
     fn provider_ids(&self) -> &'static [&'static str] {
         &[]
+    }
+
+    /// Optional connection-pool statistics for observability.
+    fn pool_stats(&self) -> Option<PoolStats> {
+        None
     }
 
     /// Optional independent session sharing the adapter's pool/metadata. Returning

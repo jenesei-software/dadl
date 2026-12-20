@@ -284,6 +284,11 @@ with per-process HTTP observability counters:
 - `dadl_http_errors_total` — responses with status >= 400;
 - `dadl_http_request_duration_seconds_sum` / `_count`;
 - `dadl_rate_limited_requests_total` — requests rejected by the rate limiter;
+- `dadl_entity_operations_total{operation="create|read|update|delete|list|query",result="ok|error"}`
+  — storage operation outcomes;
+- `dadl_storage_pool_connections{state="available|in_use|max"}` and
+  `dadl_storage_pool_waiting_requests` — `StoragePort::pool_stats()` gauges
+  (PostgreSQL deadpool status; zeros for adapters without a pool);
 - `dadl_build_info{runtime_version="..."} 1`.
 
 Metrics are in-memory and reset on restart; `/metrics` is open (like `/health` and
