@@ -123,10 +123,19 @@ normalizes workflows, and `@dadl/plugin-views` normalizes views through kernel
 `compile_section`/`validate_model` hooks (shared helpers live in
 `dadl-analyzer-support`). Disabled capability validators do not run.
 
-Still proposed: runtime/storage/HTTP feature implementation extraction into plugin
-modules (the standard plugin catalog and runtime capability gating), external JS/TS
-UI plugin loading, process plugins, network host imports, and additional UI components
-beyond the particle wordmark.
+The standard catalog also declares runtime/storage/web providers through manifest
+`providers` metadata (`storage:memory`, `storage:postgres`, `runtime:http`,
+`web-runtime:spa`). Normalized `ApplicationModel` stores resolved `plugins` ids and
+`plugin_lock`; runtime startup rejects feature-bearing models whose required plugins
+are not enabled (model plugins, `runtime:http`, `web-runtime:spa` for views, and the
+adapter provider matching `StoragePort::provider_ids()`), while bare envelope models
+remain usable for adapter-level tests. `@dadl/preset-app` includes all eight standard
+application plugins.
+
+Still proposed: physical crate/file split of runtime/storage implementations into
+plugin modules (catalog and capability gating are complete; implementations remain the
+static in-repo Rust tier), external JS/TS UI plugin loading, process plugins, network
+host imports, and additional UI components beyond the particle wordmark.
 
 ## Plugin manifest and capabilities
 
@@ -178,7 +187,7 @@ Examples of a useful standard set:
 | Plugin | Contributes |
 |---|---|
 | `@dadl/plugin-data-core` | `entities`, fields, constraints, computed fields/dependency graph |
-| `@dadl/plugin-storage-memory` / `-postgres` | storage port adapters |
+| `@dadl/plugin-storage-memory` / `@dadl/plugin-storage-postgres` | storage port adapters (`storage:memory`, `storage:postgres`) |
 | `@dadl/plugin-permissions` | role/record/field policy sections and enforcement |
 | `@dadl/plugin-workflows` | workflow sections, guards, audit |
 | `@dadl/plugin-runtime-http` | runtime HTTP server, CRUD/query endpoints, security |

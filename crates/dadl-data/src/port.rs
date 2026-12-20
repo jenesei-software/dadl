@@ -20,6 +20,12 @@ pub fn revocation_keys(token_hash: &str, token_id: Option<&str>) -> Vec<String> 
 pub trait StoragePort: Send {
     fn capabilities(&self) -> StorageCapabilities;
 
+    /// Plugin provider descriptors implemented by this adapter (`storage:memory`,
+    /// `storage:postgres`, ...). Empty for custom/legacy adapters.
+    fn provider_ids(&self) -> &'static [&'static str] {
+        &[]
+    }
+
     /// Optional independent session sharing the adapter's pool/metadata. Returning
     /// `None` keeps exclusive runtime locking around this storage instance.
     fn open_session(&self) -> Option<Box<dyn StoragePort>> {

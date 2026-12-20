@@ -1113,6 +1113,10 @@ impl StoragePort for PostgresStorage {
         }))
     }
 
+    fn provider_ids(&self) -> &'static [&'static str] {
+        &["storage:postgres"]
+    }
+
     fn capabilities(&self) -> StorageCapabilities {
         let filter_operators = BTreeSet::from([
             FilterOperator::Eq,

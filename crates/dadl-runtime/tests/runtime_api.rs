@@ -1978,6 +1978,65 @@ workflows:
     }
 }
 
+#[tokio::test]
+async fn runtime_requires_enabled_plugin_capabilities() {
+    let data_core_only = r#"
+version: 1
+plugins:
+  - "@dadl/plugin-data-core"
+application:
+  id: plugin-gate
+  name: Plugin Gate
+entities:
+  note:
+    fields:
+      title:
+        type: string
+"#;
+    let model = load_model_str(data_core_only, DocumentFormat::Yaml).unwrap();
+    let error = Runtime::new(
+        Box::new(InMemoryStorage::new()),
+        model,
+        RuntimeOptions::default(),
+    )
+    .await
+    .err()
+    .expect("data-core only model must fail runtime gating");
+    let message = error.to_string();
+    assert!(
+        message.contains("@dadl/plugin-runtime-http"),
+        "unexpected error: {message}"
+    );
+
+    let runtime_http_only = r#"
+version: 1
+plugins:
+  - "@dadl/plugin-data-core"
+  - "@dadl/plugin-runtime-http"
+application:
+  id: plugin-gate-storage
+  name: Plugin Gate Storage
+entities:
+  note:
+    fields:
+      title:
+        type: string
+"#;
+    let model = load_model_str(runtime_http_only, DocumentFormat::Yaml).unwrap();
+    let error = Runtime::new(
+        Box::new(InMemoryStorage::new()),
+        model,
+        RuntimeOptions::default(),
+    )
+    .await
+    .err()
+    .expect("model without storage plugin must fail runtime gating");
+    assert!(
+        error.to_string().contains("@dadl/plugin-storage-memory"),
+        "unexpected error: {error}"
+    );
+}
+
 #[derive(Clone)]
 struct SharedStorage {
     inner: Arc<Mutex<InMemoryStorage>>,

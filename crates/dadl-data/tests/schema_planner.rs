@@ -68,6 +68,9 @@ fn stable_model(version: u32) -> ApplicationModel {
         permissions: None,
         workflows: BTreeMap::new(),
         views: None,
+
+        plugins: Vec::new(),
+        plugin_lock: None,
     }
 }
 

@@ -26,6 +26,9 @@ fn memory_audit_retention_prunes_by_cutoff() {
             permissions: None,
             workflows: BTreeMap::new(),
             views: None,
+
+            plugins: Vec::new(),
+            plugin_lock: None,
         };
         let mut storage = InMemoryStorage::new();
         storage

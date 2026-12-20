@@ -15,6 +15,10 @@ pub struct ApplicationModel {
     pub workflows: BTreeMap<String, WorkflowModel>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub views: Option<ViewsModel>,
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub plugins: Vec<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub plugin_lock: Option<String>,
 }
 
 impl ApplicationModel {
@@ -601,6 +605,9 @@ mod tests {
             permissions: None,
             workflows: BTreeMap::new(),
             views: None,
+
+            plugins: Vec::new(),
+            plugin_lock: None,
         };
 
         let json: Value = serde_json::from_str(&model.to_canonical_json()).unwrap();

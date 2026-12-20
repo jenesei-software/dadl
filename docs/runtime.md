@@ -97,17 +97,24 @@ starting Docker Compose/UI builds.
 1. Load and analyze the model (`load_model` / `load_model_str`) with
    `dadl-analyzer`. Invalid documents abort startup with `RuntimeError::InvalidModel`
    containing diagnostics.
-2. Read `storage.schema_state()`.
-3. Compare the parsed model with the active model after normalizing `version` to `0`
+2. Validate plugin capabilities: feature-bearing models must include the resolved
+   model plugins (`data-core`, `permissions`, `workflows`, `views`, `runtime-http`,
+   `web-runtime` for views) and the adapter provider plugin matching
+   `StoragePort::provider_ids()` (`storage:memory`/`storage:postgres`); otherwise
+   startup fails with `RuntimeError::Config` naming the missing plugin. Normalized
+   models persist resolved `plugins`/`plugin_lock`, so plugin changes participate in
+   canonical model comparison.
+3. Read `storage.schema_state()`.
+4. Compare the parsed model with the active model after normalizing `version` to `0`
    (`canonical_without_version`). Identical content skips migration and reuses the
    active model (its stored version is kept).
-4. When the model is new or changed, the runtime sets target `version` to
+5. When the model is new or changed, the runtime sets target `version` to
    `active.version + 1` (or keeps the parsed version for initial bootstrap), plans with
    `SchemaPlanner::plan_with_backfills(current, target, &options.backfills)`, and
    applies the plan with `ApplyOptions { allow_destructive }`.
-5. Schema or migration failures abort startup (`RuntimeError::Storage`); the runtime
+6. Schema or migration failures abort startup (`RuntimeError::Storage`); the runtime
    does not serve requests when startup fails.
-6. Build per-entity computed runtimes for the effective model.
+7. Build per-entity computed runtimes for the effective model.
 
 `Runtime::schema_state()` exposes the active model and migration history for
 operational checks and tests.

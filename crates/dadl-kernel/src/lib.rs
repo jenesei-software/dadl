@@ -30,6 +30,8 @@ pub struct PluginCapabilities {
     pub components: Vec<String>,
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub commands: Vec<String>,
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub providers: Vec<String>,
 }
 
 /// Declared external-plugin permissions. Host imports must be granted by these lists.
@@ -71,6 +73,7 @@ impl PluginCapabilities {
             sections: sections.iter().map(|section| section.to_string()).collect(),
             components: Vec::new(),
             commands: Vec::new(),
+            providers: Vec::new(),
         }
     }
 }
@@ -125,6 +128,11 @@ impl PluginManifest {
 
     pub fn with_requires(mut self, requires: &[&str]) -> Self {
         self.requires = requires.iter().map(|id| id.to_string()).collect();
+        self
+    }
+
+    pub fn with_providers(mut self, providers: &[&str]) -> Self {
+        self.capabilities.providers = providers.iter().map(|id| id.to_string()).collect();
         self
     }
 }

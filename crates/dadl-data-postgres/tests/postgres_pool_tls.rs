@@ -40,6 +40,9 @@ fn note_model(app_id: &str) -> ApplicationModel {
         permissions: None,
         workflows: BTreeMap::new(),
         views: None,
+
+        plugins: Vec::new(),
+        plugin_lock: None,
     }
 }
 

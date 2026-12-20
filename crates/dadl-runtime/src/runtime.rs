@@ -81,6 +81,15 @@ impl Runtime {
         }
         validate_cors_origins(&options.security.cors_origins)?;
         crate::oidc::validate_oidc_config(&options.security).map_err(RuntimeError::Config)?;
+        let required_plugins =
+            required_model_plugins(&model, storage.provider_ids()).map_err(RuntimeError::Config)?;
+        for plugin_id in required_plugins {
+            if !model.plugins.iter().any(|enabled| enabled == plugin_id) {
+                return Err(RuntimeError::Config(format!(
+                    "model requires enabled plugin `{plugin_id}`"
+                )));
+            }
+        }
         let rate_limit_per_ip = options.security.rate_limit_per_ip;
         let rate_limiter = options
             .security
@@ -239,6 +248,42 @@ pub async fn serve(
     )
     .await
     .map_err(|error| RuntimeError::Bind(error.to_string()))
+}
+
+fn required_model_plugins(
+    model: &ApplicationModel,
+    provider_ids: &[&'static str],
+) -> Result<BTreeSet<&'static str>, String> {
+    let mut required = BTreeSet::new();
+    if !model.entities.is_empty() {
+        required.insert("@dadl/plugin-data-core");
+    }
+    if model.permissions.is_some() {
+        required.insert("@dadl/plugin-permissions");
+    }
+    if !model.workflows.is_empty() {
+        required.insert("@dadl/plugin-workflows");
+    }
+    if model.views.is_some() {
+        required.insert("@dadl/plugin-views");
+        required.insert("@dadl/plugin-web-runtime");
+    }
+    let has_feature = !model.entities.is_empty()
+        || model.permissions.is_some()
+        || !model.workflows.is_empty()
+        || model.views.is_some();
+    if has_feature {
+        required.insert("@dadl/plugin-runtime-http");
+        for provider in provider_ids {
+            let plugin_id = match *provider {
+                "storage:memory" => "@dadl/plugin-storage-memory",
+                "storage:postgres" => "@dadl/plugin-storage-postgres",
+                other => return Err(format!("unknown storage provider `{other}`")),
+            };
+            required.insert(plugin_id);
+        }
+    }
+    Ok(required)
 }
 
 async fn prune_audit_once(runtime: &Runtime, days: u32) -> Result<usize, RuntimeError> {

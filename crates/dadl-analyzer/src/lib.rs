@@ -135,6 +135,9 @@ fn analyze_root(
         permissions: None,
         workflows: BTreeMap::new(),
         views: None,
+
+        plugins: Vec::new(),
+        plugin_lock: None,
     };
     for section in ["entities", "permissions", "workflows", "views"] {
         if root.get(section).is_none() || !resolved.provides_section(section) {
@@ -164,6 +167,8 @@ fn analyze_root(
         .iter()
         .map(|plugin| plugin.id.clone())
         .collect();
+    model.plugins = resolved_ids.clone();
+    model.plugin_lock = (!resolved.plugins.is_empty()).then(|| resolved.lock_hash.clone());
     for plugin_id in resolved_ids {
         if let Some(plugin) = registry.plugin(&plugin_id) {
             plugin.validate_model(&model, &mut analyzer.diagnostics);
@@ -2307,11 +2312,18 @@ permissions: {}
                 "@dadl/plugin-permissions",
                 "@dadl/plugin-workflows",
                 "@dadl/plugin-views",
+                "@dadl/plugin-storage-memory",
+                "@dadl/plugin-storage-postgres",
+                "@dadl/plugin-runtime-http",
+                "@dadl/plugin-web-runtime",
                 "@dadl/preset-app",
             ]
         );
         assert!(result.plugin_lock.is_some());
-        assert!(result.model.unwrap().entities.contains_key("user"));
+        let model = result.model.unwrap();
+        assert_eq!(model.plugins, result.plugins);
+        assert_eq!(model.plugin_lock, result.plugin_lock);
+        assert!(model.entities.contains_key("user"));
     }
 
     #[test]

@@ -50,6 +50,9 @@ fn model() -> ApplicationModel {
         permissions: None,
         workflows: BTreeMap::new(),
         views: None,
+
+        plugins: Vec::new(),
+        plugin_lock: None,
     }
 }
 

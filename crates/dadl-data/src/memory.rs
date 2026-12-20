@@ -55,6 +55,10 @@ impl InMemoryStorage {
 
 #[async_trait]
 impl StoragePort for InMemoryStorage {
+    fn provider_ids(&self) -> &'static [&'static str] {
+        &["storage:memory"]
+    }
+
     fn capabilities(&self) -> StorageCapabilities {
         let filter_operators = BTreeSet::from([
             FilterOperator::Eq,

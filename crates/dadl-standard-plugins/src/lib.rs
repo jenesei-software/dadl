@@ -208,6 +208,81 @@ pub mod views {
     }
 }
 
+/// Standard in-memory storage adapter plugin.
+pub mod storage_memory {
+    use dadl_kernel::PluginManifest;
+
+    pub const ID: &str = "@dadl/plugin-storage-memory";
+
+    pub fn manifest() -> PluginManifest {
+        PluginManifest::new(
+            ID,
+            "0.1.0",
+            "^0.1",
+            "In-memory transactional storage adapter",
+            &[],
+        )
+        .with_providers(&["storage:memory"])
+    }
+}
+
+/// Standard PostgreSQL storage adapter plugin (deployment adapter supplied by host).
+pub mod storage_postgres {
+    use dadl_kernel::PluginManifest;
+
+    pub const ID: &str = "@dadl/plugin-storage-postgres";
+
+    pub fn manifest() -> PluginManifest {
+        PluginManifest::new(
+            ID,
+            "0.1.0",
+            "^0.1",
+            "PostgreSQL transactional storage adapter",
+            &[],
+        )
+        .with_providers(&["storage:postgres"])
+        .with_requires(&["@dadl/plugin-data-core"])
+    }
+}
+
+/// Standard HTTP runtime API plugin.
+pub mod runtime_http {
+    use dadl_kernel::PluginManifest;
+
+    pub const ID: &str = "@dadl/plugin-runtime-http";
+
+    pub fn manifest() -> PluginManifest {
+        PluginManifest::new(
+            ID,
+            "0.1.0",
+            "^0.1",
+            "HTTP runtime API, CRUD/query, security, and workflows",
+            &[],
+        )
+        .with_providers(&["runtime:http"])
+        .with_requires(&["@dadl/plugin-data-core"])
+    }
+}
+
+/// Standard generic React web runtime plugin.
+pub mod web_runtime {
+    use dadl_kernel::PluginManifest;
+
+    pub const ID: &str = "@dadl/plugin-web-runtime";
+
+    pub fn manifest() -> PluginManifest {
+        PluginManifest::new(
+            ID,
+            "0.1.0",
+            "^0.1",
+            "Model-driven React web runtime (tables, forms, cards, history)",
+            &[],
+        )
+        .with_providers(&["web-runtime:spa"])
+        .with_requires(&["@dadl/plugin-views"])
+    }
+}
+
 /// Standard application preset bundle.
 pub mod presets {
     use dadl_kernel::PluginManifest;
@@ -219,7 +294,7 @@ pub mod presets {
             PRESET_APP,
             "0.1.0",
             "^0.1",
-            "Standard application preset: data core, permissions, workflows, views",
+            "Standard application preset: model, permissions, workflows, views, storage, runtime, web runtime",
             &[],
         )
         .with_includes(&[
@@ -227,6 +302,10 @@ pub mod presets {
             "@dadl/plugin-permissions",
             "@dadl/plugin-workflows",
             "@dadl/plugin-views",
+            "@dadl/plugin-storage-memory",
+            "@dadl/plugin-storage-postgres",
+            "@dadl/plugin-runtime-http",
+            "@dadl/plugin-web-runtime",
         ])
     }
 }
@@ -237,6 +316,10 @@ fn app_manifests() -> Vec<PluginManifest> {
         permissions::manifest(),
         workflows::manifest(),
         views::manifest(),
+        storage_memory::manifest(),
+        storage_postgres::manifest(),
+        runtime_http::manifest(),
+        web_runtime::manifest(),
         presets::preset_app(),
     ]
 }
@@ -265,9 +348,17 @@ pub fn standard_registry() -> PluginRegistry {
     registry
         .register_plugin(Arc::new(views::ViewsPlugin))
         .expect("standard plugin manifests are valid");
-    registry
-        .register(presets::preset_app())
-        .expect("standard plugin manifests are valid");
+    for manifest in [
+        storage_memory::manifest(),
+        storage_postgres::manifest(),
+        runtime_http::manifest(),
+        web_runtime::manifest(),
+        presets::preset_app(),
+    ] {
+        registry
+            .register(manifest)
+            .expect("standard plugin manifests are valid");
+    }
     dadl_plugin_site::register(&mut registry).expect("site plugin manifests are valid");
     dadl_plugin_docs::register(&mut registry).expect("docs plugin manifests are valid");
     dadl_plugin_wordmark::register(&mut registry).expect("wordmark plugin manifests are valid");
@@ -275,11 +366,15 @@ pub fn standard_registry() -> PluginRegistry {
 }
 
 /// Ordered plugin ids resolved from `@dadl/preset-app`, including dependency order.
-pub const STANDARD_APP_PLUGIN_IDS: [&str; 5] = [
+pub const STANDARD_APP_PLUGIN_IDS: [&str; 9] = [
     data_core::ID,
     permissions::ID,
     workflows::ID,
     views::ID,
+    storage_memory::ID,
+    storage_postgres::ID,
+    runtime_http::ID,
+    web_runtime::ID,
     presets::PRESET_APP,
 ];
 
@@ -312,12 +407,48 @@ mod tests {
                 dadl_plugin_site::HTML_PLUGIN_ID,
                 dadl_plugin_wordmark::WORDMARK_PLUGIN_ID,
                 permissions::ID,
+                runtime_http::ID,
                 dadl_plugin_site::SITE_PLUGIN_ID,
+                storage_memory::ID,
+                storage_postgres::ID,
                 views::ID,
+                web_runtime::ID,
                 workflows::ID,
                 presets::PRESET_APP,
                 dadl_plugin_site::PRESET_SITE_ID,
             ]
+        );
+        assert_eq!(
+            registry
+                .manifest(storage_memory::ID)
+                .unwrap()
+                .capabilities
+                .providers,
+            vec!["storage:memory"]
+        );
+        assert_eq!(
+            registry
+                .manifest(storage_postgres::ID)
+                .unwrap()
+                .capabilities
+                .providers,
+            vec!["storage:postgres"]
+        );
+        assert_eq!(
+            registry
+                .manifest(runtime_http::ID)
+                .unwrap()
+                .capabilities
+                .providers,
+            vec!["runtime:http"]
+        );
+        assert_eq!(
+            registry
+                .manifest(web_runtime::ID)
+                .unwrap()
+                .capabilities
+                .providers,
+            vec!["web-runtime:spa"]
         );
         assert!(!registry.section_providers("entities").is_empty());
         assert!(

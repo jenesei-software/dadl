@@ -86,6 +86,9 @@ fn base_model(app_id: &str) -> ApplicationModel {
         permissions: None,
         workflows: BTreeMap::new(),
         views: None,
+
+        plugins: Vec::new(),
+        plugin_lock: None,
     }
 }
 
@@ -789,6 +792,9 @@ fn planner_model(app_id: &str, version: u32) -> ApplicationModel {
         permissions: None,
         workflows: BTreeMap::new(),
         views: None,
+
+        plugins: Vec::new(),
+        plugin_lock: None,
     }
 }
 
@@ -835,6 +841,9 @@ async fn postgres_reference_columns_have_indexes() {
         permissions: None,
         workflows: BTreeMap::new(),
         views: None,
+
+        plugins: Vec::new(),
+        plugin_lock: None,
     };
     storage
         .apply_schema_plan(SchemaPlanner::plan(None, &v1), ApplyOptions::default())
@@ -1156,6 +1165,9 @@ async fn postgres_computed_field_policy() {
         permissions: None,
         workflows: BTreeMap::new(),
         views: None,
+
+        plugins: Vec::new(),
+        plugin_lock: None,
     };
     storage
         .apply_schema_plan(SchemaPlanner::plan(None, &model), ApplyOptions::default())
@@ -1309,6 +1321,9 @@ fn backfill_model(app_id: &str, version: u32) -> ApplicationModel {
         permissions: None,
         workflows: BTreeMap::new(),
         views: None,
+
+        plugins: Vec::new(),
+        plugin_lock: None,
     }
 }
 
@@ -1644,6 +1659,9 @@ async fn postgres_materialized_computed_fields_recompute_and_backfill() {
             permissions: None,
             workflows: BTreeMap::new(),
             views: None,
+
+            plugins: Vec::new(),
+            plugin_lock: None,
         }
     };
 
@@ -1946,6 +1964,9 @@ async fn postgres_audit_retention_prunes_by_cutoff() {
         permissions: None,
         workflows: BTreeMap::new(),
         views: None,
+
+        plugins: Vec::new(),
+        plugin_lock: None,
     };
     let mut storage = PostgresStorage::connect(&url, &app_id).await.unwrap();
     storage

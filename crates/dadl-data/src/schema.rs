@@ -227,6 +227,9 @@ mod tests {
             permissions: None,
             workflows: BTreeMap::new(),
             views: None,
+
+            plugins: Vec::new(),
+            plugin_lock: None,
         }
     }
 

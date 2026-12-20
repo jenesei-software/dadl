@@ -1468,6 +1468,7 @@ fn print_plugin_summary_human(
     sections: &[String],
     components: &[String],
     commands: &[String],
+    providers: &[String],
     includes: &[String],
     requires: &[String],
     permissions: &PluginPermissions,
@@ -1483,6 +1484,9 @@ fn print_plugin_summary_human(
     }
     if !commands.is_empty() {
         details.push(format!("commands={}", commands.join(",")));
+    }
+    if !providers.is_empty() {
+        details.push(format!("providers={}", providers.join(",")));
     }
     if !includes.is_empty() {
         details.push(format!("includes={}", includes.join(",")));
@@ -1509,6 +1513,7 @@ fn print_plugin_manifest_human(manifest: &PluginManifest) {
         &manifest.capabilities.sections,
         &manifest.capabilities.components,
         &manifest.capabilities.commands,
+        &manifest.capabilities.providers,
         &manifest.includes,
         &manifest.requires,
         &manifest.permissions,
@@ -1683,6 +1688,7 @@ fn run_plugins(model: Option<PathBuf>, format: OutputFormat, plugin_dirs: &[Path
                     &plugin.capabilities.sections,
                     &plugin.capabilities.components,
                     &plugin.capabilities.commands,
+                    &plugin.capabilities.providers,
                     &plugin.includes,
                     &plugin.requires,
                     &plugin.permissions,

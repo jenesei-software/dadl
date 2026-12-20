@@ -46,6 +46,9 @@ fn task_model(version: u32, materialized: bool) -> ApplicationModel {
         permissions: None,
         workflows: BTreeMap::new(),
         views: None,
+
+        plugins: Vec::new(),
+        plugin_lock: None,
     }
 }
 
@@ -247,6 +250,9 @@ fn nested_reference_chain_invalidates_downstream_materialized_fields() {
             permissions: None,
             workflows: BTreeMap::new(),
             views: None,
+
+            plugins: Vec::new(),
+            plugin_lock: None,
         };
         let mut storage = InMemoryStorage::new();
         storage
@@ -368,6 +374,9 @@ fn materialized_recomputation_failure_rolls_back() {
             permissions: None,
             workflows: BTreeMap::new(),
             views: None,
+
+            plugins: Vec::new(),
+            plugin_lock: None,
         };
         let mut storage = InMemoryStorage::new();
         storage
