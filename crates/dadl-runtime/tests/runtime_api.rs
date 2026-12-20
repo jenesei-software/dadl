@@ -1288,6 +1288,62 @@ workflows:
     assert_eq!(paged["items"].as_array().unwrap().len(), 1);
     assert_eq!(paged["items"][0]["to"], "done");
 
+    let csv_response = app
+        .clone()
+        .oneshot(
+            Request::builder()
+                .method(Method::GET)
+                .uri(format!("{history_uri}?format=csv"))
+                .header("x-dadl-actor", admin)
+                .body(Body::empty())
+                .unwrap(),
+        )
+        .await
+        .unwrap();
+    assert_eq!(csv_response.status(), StatusCode::OK);
+    let content_type = csv_response
+        .headers()
+        .get("content-type")
+        .and_then(|value| value.to_str().ok())
+        .unwrap_or("");
+    assert!(content_type.starts_with("text/csv"), "{content_type}");
+    let disposition = csv_response
+        .headers()
+        .get("content-disposition")
+        .and_then(|value| value.to_str().ok())
+        .unwrap_or("");
+    assert!(
+        disposition.contains("attachment; filename="),
+        "{disposition}"
+    );
+    let csv_bytes = axum::body::to_bytes(csv_response.into_body(), usize::MAX)
+        .await
+        .unwrap();
+    let csv_text = String::from_utf8(csv_bytes.to_vec()).unwrap();
+    let lines: Vec<&str> = csv_text.lines().collect();
+    assert_eq!(
+        lines[0],
+        "id,entity,record_id,from,to,actor_id,actor_role,occurred_at"
+    );
+    assert_eq!(lines.len(), 3);
+    assert!(lines[1].contains(&format!(
+        ",ticket,{ticket_id},open,in_progress,{admin_id},admin,"
+    )));
+    assert!(lines[2].contains(&format!(
+        ",ticket,{ticket_id},in_progress,done,{admin_id},admin,"
+    )));
+
+    let (status, bad_format) = call_as_actor(
+        &app,
+        admin,
+        Method::GET,
+        &format!("{history_uri}?format=xml"),
+        None,
+    )
+    .await;
+    assert_eq!(status, StatusCode::BAD_REQUEST);
+    assert_eq!(bad_format["error"]["code"], "INVALID_QUERY");
+
     let missing_id = "00000000-0000-0000-0000-000000000000";
     let (status, missing_record) = call_as_actor(
         &app,

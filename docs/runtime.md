@@ -299,7 +299,7 @@ publicly without an access boundary.
 | `POST` | `/api/entities/{entity}` | Insert record | `201` record |
 | `POST` | `/api/entities/{entity}/query` | Typed filtered/sorted page | `200` page |
 | `GET` | `/api/entities/{entity}/{id}` | Read record | `200` record |
-| `GET` | `/api/entities/{entity}/{id}/history` | Paged workflow transition history (`?limit=&offset=`, oldest-first) | `200` page |
+| `GET` | `/api/entities/{entity}/{id}/history` | Paged workflow transition history (`?limit=&offset=`, oldest-first; `?format=csv` export) | `200` page/CSV |
 | `PATCH` | `/api/entities/{entity}/{id}` | Optimistic update | `200` record |
 | `DELETE` | `/api/entities/{entity}/{id}?version=n` | Optimistic delete | `204` |
 
@@ -328,6 +328,11 @@ Responses use:
   "occurred_at" }` ordered oldest-first. Unknown entity/record returns `404 NOT_FOUND`;
   with permissions enabled, read authorization and record `where` conditions apply
   (401/403).
+- `GET /api/entities/{entity}/{id}/history?format=csv&limit=&offset=` exports the same
+  paginated, oldest-first rows as an RFC-4180 CSV attachment
+  (`text/csv; charset=utf-8`, `Content-Disposition: attachment`) with header
+  `id,entity,record_id,from,to,actor_id,actor_role,occurred_at`. `format` accepts
+  `json` (default) or `csv`; other values return `400 INVALID_QUERY`.
 
 ### Typed query body
 

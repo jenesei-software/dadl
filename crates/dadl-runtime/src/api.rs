@@ -604,14 +604,66 @@ async fn history_entity(
         .workflow_history(&entity, id, page_request)
         .await
         .map_err(ApiError::from_data_error)?;
-    let items: Vec<Value> = page.items.iter().map(workflow_audit_to_json).collect();
-    Ok(Json(json!({
-        "items": items,
-        "total": page.total,
-        "limit": page.limit,
-        "offset": page.offset,
-    }))
-    .into_response())
+    match params.get("format").map(String::as_str).unwrap_or("json") {
+        "json" => {
+            let items: Vec<Value> = page.items.iter().map(workflow_audit_to_json).collect();
+            Ok(Json(json!({
+                "items": items,
+                "total": page.total,
+                "limit": page.limit,
+                "offset": page.offset,
+            }))
+            .into_response())
+        }
+        "csv" => {
+            let csv = workflow_history_csv(&page.items);
+            let filename = format!("{entity}-{id}-history.csv");
+            Ok((
+                [
+                    (
+                        axum::http::header::CONTENT_TYPE,
+                        "text/csv; charset=utf-8".to_string(),
+                    ),
+                    (
+                        axum::http::header::CONTENT_DISPOSITION,
+                        format!("attachment; filename=\"{filename}\""),
+                    ),
+                ],
+                csv,
+            )
+                .into_response())
+        }
+        other => Err(ApiError::invalid_query(format!(
+            "unsupported history format `{other}`; expected json or csv"
+        ))),
+    }
+}
+
+fn csv_field(value: &str) -> String {
+    if value.contains([',', '"', '\n', '\r']) {
+        format!("\"{}\"", value.replace('"', "\"\""))
+    } else {
+        value.to_string()
+    }
+}
+
+fn workflow_history_csv(items: &[WorkflowAuditEntry]) -> String {
+    let mut output = String::from("id,entity,record_id,from,to,actor_id,actor_role,occurred_at\n");
+    for entry in items {
+        let fields = [
+            entry.id.to_string(),
+            csv_field(&entry.entity),
+            entry.record_id.to_string(),
+            csv_field(&entry.from_state),
+            csv_field(&entry.to_state),
+            entry.actor_id.map(|id| id.to_string()).unwrap_or_default(),
+            csv_field(entry.actor_role.as_deref().unwrap_or("")),
+            csv_field(&entry.occurred_at),
+        ];
+        output.push_str(&fields.join(","));
+        output.push('\n');
+    }
+    output
 }
 
 fn workflow_audit_to_json(entry: &WorkflowAuditEntry) -> Value {
