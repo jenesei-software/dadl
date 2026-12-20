@@ -129,6 +129,30 @@ impl StoragePort for SharedStorage {
             .workflow_history(entity, record_id, page)
             .await
     }
+
+    async fn is_token_revoked(
+        &mut self,
+        token_hash: &str,
+        token_id: Option<&str>,
+    ) -> Result<bool, DataError> {
+        self.inner
+            .lock()
+            .await
+            .is_token_revoked(token_hash, token_id)
+            .await
+    }
+
+    async fn revoke_token(
+        &mut self,
+        token_hash: &str,
+        token_id: Option<&str>,
+    ) -> Result<(), DataError> {
+        self.inner
+            .lock()
+            .await
+            .revoke_token(token_hash, token_id)
+            .await
+    }
 }
 
 fn issue_tracker_model() -> dadl_model::ApplicationModel {
@@ -941,4 +965,186 @@ async fn oidc_jwks_rs256_authorizes_and_rejects() {
     assert!(matches!(result, Err(RuntimeError::Config(_))));
     let _ = std::fs::remove_file(path);
     let _ = std::fs::remove_file(invalid_path);
+}
+
+#[tokio::test]
+async fn oidc_discovery_and_jwks_url_fetch_is_cached() {
+    use std::io::{Read, Write};
+    use std::sync::atomic::{AtomicBool, AtomicUsize, Ordering};
+    let listener = std::net::TcpListener::bind("127.0.0.1:0").unwrap();
+    listener.set_nonblocking(true).unwrap();
+    let port = listener.local_addr().unwrap().port();
+    let requests = std::sync::Arc::new(AtomicUsize::new(0));
+    let stop = std::sync::Arc::new(AtomicBool::new(false));
+    let requests_thread = requests.clone();
+    let stop_thread = stop.clone();
+    std::thread::spawn(move || {
+        while !stop_thread.load(Ordering::Relaxed) {
+            match listener.accept() {
+                Ok((mut stream, _)) => {
+                    requests_thread.fetch_add(1, Ordering::Relaxed);
+                    let _ = stream.set_nonblocking(false);
+                    let mut buffer = [0u8; 4096];
+                    let read = stream.read(&mut buffer).unwrap_or(0);
+                    let request = String::from_utf8_lossy(&buffer[..read]);
+                    let path = request
+                        .lines()
+                        .next()
+                        .and_then(|line| line.split_whitespace().nth(1))
+                        .unwrap_or("/");
+                    let body = if path == "/discovery" {
+                        format!(
+                            r#"{{"issuer":"https://issuer.test","jwks_uri":"http://127.0.0.1:{port}/jwks"}}"#
+                        )
+                    } else if path == "/jwks" {
+                        OIDC_JWKS.to_string()
+                    } else {
+                        String::new()
+                    };
+                    let status = if path == "/discovery" || path == "/jwks" {
+                        "200 OK"
+                    } else {
+                        "404 Not Found"
+                    };
+                    let response = format!(
+                        "HTTP/1.1 {status}\r\nContent-Type: application/json\r\nContent-Length: {}\r\nConnection: close\r\n\r\n{body}",
+                        body.len()
+                    );
+                    let _ = stream.write_all(response.as_bytes());
+                }
+                Err(error) if error.kind() == std::io::ErrorKind::WouldBlock => {
+                    std::thread::sleep(std::time::Duration::from_millis(5));
+                }
+                Err(_) => break,
+            }
+        }
+    });
+    let runtime = minimal_runtime(SecurityOptions {
+        oidc_discovery_url: Some(format!("http://127.0.0.1:{port}/discovery")),
+        oidc_issuer: Some("https://issuer.test".to_string()),
+        oidc_audience: Some("dadl-runtime".to_string()),
+        oidc_jwks_cache_seconds: 60,
+        ..Default::default()
+    })
+    .await;
+    let app = runtime.router();
+    for _ in 0..2 {
+        let (status, _, body) = send(
+            &app,
+            Method::GET,
+            "/api/entities/note",
+            &[("authorization", &format!("Bearer {OIDC_VALID_JWT}"))],
+            None,
+        )
+        .await;
+        assert_eq!(status, StatusCode::OK, "{body}");
+    }
+    assert_eq!(requests.load(Ordering::Relaxed), 2);
+
+    // Invalid token triggers one forced discovery+JWKS refresh retry.
+    let (status, _, _) = send(
+        &app,
+        Method::GET,
+        "/api/entities/note",
+        &[("authorization", &format!("Bearer {OIDC_VALID_JWT}x"))],
+        None,
+    )
+    .await;
+    assert_eq!(status, StatusCode::UNAUTHORIZED);
+    assert_eq!(requests.load(Ordering::Relaxed), 4);
+    stop.store(true, Ordering::Relaxed);
+
+    let bad_model = load_model_str(
+        "version: 1\napplication:\n  id: oidc-bad-url\n  name: Oidc Bad Url\n",
+        DocumentFormat::Yaml,
+    )
+    .unwrap();
+    let result = Runtime::new(
+        Box::new(InMemoryStorage::new()),
+        bad_model,
+        RuntimeOptions {
+            security: SecurityOptions {
+                oidc_discovery_url: Some("ftp://bad".to_string()),
+                ..Default::default()
+            },
+            ..Default::default()
+        },
+    )
+    .await;
+    assert!(matches!(result, Err(RuntimeError::Config(_))));
+}
+
+#[tokio::test]
+async fn durable_revocation_survives_runtime_restart() {
+    let model = load_model_str(
+        "version: 1\nplugins:\n  - \"@dadl/preset-app\"\napplication:\n  id: revoke-restart\n  name: Revoke Restart\nentities:\n  note:\n    fields:\n      title:\n        type: string\n        required: true\n",
+        DocumentFormat::Yaml,
+    )
+    .unwrap();
+    let shared = SharedStorage::new();
+    let security = SecurityOptions {
+        token_secret: Some("restart-secret".to_string()),
+        ..Default::default()
+    };
+    let runtime = Runtime::new(
+        Box::new(shared.clone()),
+        model.clone(),
+        RuntimeOptions {
+            security: security.clone(),
+            ..Default::default()
+        },
+    )
+    .await
+    .unwrap();
+    let admin_id = Uuid::new_v4();
+    let token = issue_actor_token("restart-secret", admin_id, Some(3600)).unwrap();
+    let authorization = format!("Bearer {token}");
+    let app = runtime.router();
+    let (status, _, _) = send(
+        &app,
+        Method::GET,
+        "/api/entities/note",
+        &[("authorization", &authorization)],
+        None,
+    )
+    .await;
+    assert_eq!(status, StatusCode::OK);
+    let (status, _, _) = send(
+        &app,
+        Method::POST,
+        "/api/auth/revoke",
+        &[("authorization", &authorization)],
+        None,
+    )
+    .await;
+    assert_eq!(status, StatusCode::NO_CONTENT);
+    drop(app);
+    drop(runtime);
+
+    let restarted = Runtime::new(
+        Box::new(shared),
+        model,
+        RuntimeOptions {
+            security,
+            ..Default::default()
+        },
+    )
+    .await
+    .unwrap();
+    let app = restarted.router();
+    let (status, _, body) = send(
+        &app,
+        Method::GET,
+        "/api/entities/note",
+        &[("authorization", &authorization)],
+        None,
+    )
+    .await;
+    assert_eq!(status, StatusCode::UNAUTHORIZED);
+    assert!(
+        body["error"]["message"]
+            .as_str()
+            .unwrap()
+            .contains("revoked")
+    );
 }

@@ -78,6 +78,12 @@ CREATE TABLE IF NOT EXISTS _dadl.workflow_audit (
 );
 CREATE INDEX IF NOT EXISTS workflow_audit_record_idx
     ON _dadl.workflow_audit (app_id, entity, record_id, id);
+CREATE TABLE IF NOT EXISTS _dadl.revoked_tokens (
+    app_id text NOT NULL REFERENCES _dadl.applications(app_id) ON DELETE CASCADE,
+    token_value text NOT NULL,
+    revoked_at timestamptz NOT NULL DEFAULT now(),
+    PRIMARY KEY (app_id, token_value)
+);
 "#;
 
 /// PostgreSQL implementation of the logical DADL storage port.
@@ -995,6 +1001,27 @@ impl PostgresStorage {
             .await
     }
 
+    async fn is_token_revoked_with_client(
+        &self,
+        client: &tokio_postgres::Client,
+        keys: &[String],
+    ) -> Result<bool, DataError> {
+        for key in keys {
+            let row = client
+                .query_opt(
+                    "SELECT 1 FROM _dadl.revoked_tokens \
+                     WHERE app_id = $1 AND token_value = $2",
+                    &[&self.app_id, key],
+                )
+                .await
+                .map_err(map_pg_error)?;
+            if row.is_some() {
+                return Ok(true);
+            }
+        }
+        Ok(false)
+    }
+
     async fn get_existing(
         &self,
         client: &tokio_postgres::Client,
@@ -1555,6 +1582,41 @@ impl StoragePort for PostgresStorage {
             .await
             .map_err(map_pg_error)?;
         Ok(affected as usize)
+    }
+
+    async fn is_token_revoked(
+        &mut self,
+        token_hash: &str,
+        token_id: Option<&str>,
+    ) -> Result<bool, DataError> {
+        let keys = dadl_data::revocation_keys(token_hash, token_id);
+        if let Some(client) = self.transaction.as_ref() {
+            let client: &tokio_postgres::Client = client;
+            return self.is_token_revoked_with_client(client, &keys).await;
+        }
+        let client = self.checkout().await?;
+        let client: &tokio_postgres::Client = &client;
+        self.is_token_revoked_with_client(client, &keys).await
+    }
+
+    async fn revoke_token(
+        &mut self,
+        token_hash: &str,
+        token_id: Option<&str>,
+    ) -> Result<(), DataError> {
+        self.require_transaction()?;
+        let client = self.transaction_client()?;
+        for key in dadl_data::revocation_keys(token_hash, token_id) {
+            client
+                .execute(
+                    "INSERT INTO _dadl.revoked_tokens (app_id, token_value) \
+                     VALUES ($1, $2) ON CONFLICT (app_id, token_value) DO NOTHING",
+                    &[&self.app_id, &key],
+                )
+                .await
+                .map_err(map_pg_error)?;
+        }
+        Ok(())
     }
 }
 

@@ -18,7 +18,7 @@ pub use expression::{
     evaluate_materialized_fields_for_records, policy_environment,
 };
 pub use memory::InMemoryStorage;
-pub use port::StoragePort;
+pub use port::{StoragePort, revocation_keys};
 pub use query::{
     ComparisonOperator, Filter, Page, PageRequest, Query, QueryPolicy, Sort, SortDirection,
 };

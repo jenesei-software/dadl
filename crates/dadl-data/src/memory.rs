@@ -27,6 +27,7 @@ struct State {
     tables: BTreeMap<String, BTreeMap<Uuid, Record>>,
     migrations: Vec<MigrationRecord>,
     workflow_audit: Vec<WorkflowAuditEntry>,
+    revoked_tokens: BTreeSet<String>,
 }
 
 /// In-memory conformance adapter implementing the logical storage port.
@@ -505,6 +506,29 @@ impl StoragePort for InMemoryStorage {
                 .unwrap_or(true)
         });
         Ok(before - state.workflow_audit.len())
+    }
+
+    async fn is_token_revoked(
+        &mut self,
+        token_hash: &str,
+        token_id: Option<&str>,
+    ) -> Result<bool, DataError> {
+        let state = self.read_state();
+        Ok(crate::port::revocation_keys(token_hash, token_id)
+            .iter()
+            .any(|key| state.revoked_tokens.contains(key)))
+    }
+
+    async fn revoke_token(
+        &mut self,
+        token_hash: &str,
+        token_id: Option<&str>,
+    ) -> Result<(), DataError> {
+        let state = self.mutation_state()?;
+        for key in crate::port::revocation_keys(token_hash, token_id) {
+            state.revoked_tokens.insert(key);
+        }
+        Ok(())
     }
 }
 

@@ -30,6 +30,7 @@ pub(crate) struct RuntimeInner {
     pub(crate) model: ApplicationModel,
     pub(crate) computed: BTreeMap<String, EntityComputed>,
     pub(crate) security: SecurityOptions,
+    pub(crate) oidc: crate::oidc::OidcState,
     pub(crate) revoked_tokens: StdMutex<BTreeSet<String>>,
     pub(crate) rate_limiter: Option<RateLimiter>,
     pub(crate) metrics: Metrics,
@@ -79,9 +80,7 @@ impl Runtime {
             ));
         }
         validate_cors_origins(&options.security.cors_origins)?;
-        if let Some(jwks_file) = options.security.oidc_jwks_file.as_deref() {
-            crate::oidc::validate_jwks_file(jwks_file).map_err(RuntimeError::Config)?;
-        }
+        crate::oidc::validate_oidc_config(&options.security).map_err(RuntimeError::Config)?;
         let rate_limit_per_ip = options.security.rate_limit_per_ip;
         let rate_limiter = options
             .security
@@ -148,6 +147,7 @@ impl Runtime {
                 model: effective_model,
                 computed,
                 security: options.security,
+                oidc: crate::oidc::OidcState::default(),
                 revoked_tokens: StdMutex::new(BTreeSet::new()),
                 rate_limiter,
                 metrics: Metrics::default(),
@@ -397,6 +397,7 @@ mod tests {
                 model,
                 computed: BTreeMap::new(),
                 security: SecurityOptions::default(),
+                oidc: crate::oidc::OidcState::default(),
                 revoked_tokens: StdMutex::new(BTreeSet::new()),
                 rate_limiter: None,
                 metrics: Metrics::default(),

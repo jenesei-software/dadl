@@ -162,6 +162,7 @@ async fn postgres_adapter_conformance() {
         vec![
             "applications",
             "model_versions",
+            "revoked_tokens",
             "schema_migrations",
             "schema_objects",
             "workflow_audit"
@@ -1889,6 +1890,38 @@ async fn postgres_materialized_computed_fields_recompute_and_backfill() {
         .unwrap()
         .get(0);
     assert_eq!(dropped_count, 2);
+}
+
+#[tokio::test]
+async fn postgres_revoked_tokens_persist_across_reconnect() {
+    let url = match std::env::var("DADL_TEST_DATABASE_URL") {
+        Ok(value) if !value.trim().is_empty() => value,
+        _ => {
+            eprintln!("skipping postgres revoked tokens test: DADL_TEST_DATABASE_URL is not set");
+            return;
+        }
+    };
+    let app_id = format!("pr-{}", Uuid::new_v4().simple());
+    let mut storage = PostgresStorage::connect(&url, &app_id).await.unwrap();
+    storage.begin_transaction().await.unwrap();
+    storage.revoke_token("hash-1", Some("jti-1")).await.unwrap();
+    storage.commit_transaction().await.unwrap();
+    drop(storage);
+
+    let mut reopened = PostgresStorage::connect(&url, &app_id).await.unwrap();
+    assert!(reopened.is_token_revoked("hash-1", None).await.unwrap());
+    assert!(
+        reopened
+            .is_token_revoked("other-hash", Some("jti-1"))
+            .await
+            .unwrap()
+    );
+    assert!(
+        !reopened
+            .is_token_revoked("other-hash", Some("other-jti"))
+            .await
+            .unwrap()
+    );
 }
 
 #[tokio::test]

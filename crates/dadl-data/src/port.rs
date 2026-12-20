@@ -6,6 +6,15 @@ use crate::schema::{ApplyOptions, MigrationRecord, SchemaPlan, SchemaState};
 use crate::workflow::{NewWorkflowAuditEntry, WorkflowAuditEntry};
 use async_trait::async_trait;
 
+/// Storage keys used to persist revoked bearer tokens by hash and/or `jti`.
+pub fn revocation_keys(token_hash: &str, token_id: Option<&str>) -> Vec<String> {
+    let mut keys = vec![format!("h:{token_hash}")];
+    if let Some(id) = token_id {
+        keys.push(format!("j:{id}"));
+    }
+    keys
+}
+
 /// Provider-neutral logical storage port.
 #[async_trait]
 pub trait StoragePort: Send {
@@ -71,5 +80,26 @@ pub trait StoragePort: Send {
         Err(DataError::UnsupportedCapability {
             capability: "workflow audit retention".to_string(),
         })
+    }
+
+    /// Check whether a token hash or `jti` has been durably revoked.
+    async fn is_token_revoked(
+        &mut self,
+        token_hash: &str,
+        token_id: Option<&str>,
+    ) -> Result<bool, DataError> {
+        let _ = (token_hash, token_id);
+        Ok(false)
+    }
+
+    /// Durably revoke a token hash and/or `jti`. Adapters with transactions require
+    /// an active transaction.
+    async fn revoke_token(
+        &mut self,
+        token_hash: &str,
+        token_id: Option<&str>,
+    ) -> Result<(), DataError> {
+        let _ = (token_hash, token_id);
+        Ok(())
     }
 }

@@ -51,6 +51,9 @@ Flags:
 | `--refresh-ttl-seconds <n>` | Refresh token lifetime (default `86400`; env `DADL_REFRESH_TTL_SECONDS`) |
 | `--revoked-token <value>` | Static revoked bearer token or `jti` (repeatable; env `DADL_AUTH_REVOKED_TOKENS` comma list) |
 | `--oidc-jwks-file <path>` | Local JWKS JSON file enabling OIDC RS256 bearer verification (env `DADL_OIDC_JWKS_FILE`) |
+| `--oidc-jwks-url <url>` | Remote JWKS URL fetched over HTTP(S) (env `DADL_OIDC_JWKS_URL`) |
+| `--oidc-discovery-url <url>` | OIDC discovery document URL resolving `jwks_uri` and validating `issuer` (env `DADL_OIDC_DISCOVERY_URL`) |
+| `--oidc-jwks-cache-seconds <n>` | Remote JWKS cache TTL in seconds, default `300`; `0` disables caching (env `DADL_OIDC_JWKS_CACHE_SECONDS`) |
 | `--oidc-issuer <iss>` | Expected OIDC `iss` claim (env `DADL_OIDC_ISSUER`) |
 | `--oidc-audience <aud>` | Expected OIDC `aud` claim (env `DADL_OIDC_AUDIENCE`) |
 | `--database-pool-size <n>` | PostgreSQL pool size, default `8` (`1..=64`; env `DADL_DATABASE_POOL_SIZE`) |
@@ -239,17 +242,24 @@ tokens. `dadl token --refresh ...` / `issue_refresh_token` issues a refresh toke
   configured TTLs. Refresh tokens are rejected on entity endpoints; invalid/expired/
   revoked tokens return `401 UNAUTHENTICATED`; without `--token-secret` it returns
   `501 UNSUPPORTED_CAPABILITY`.
-- `POST /api/auth/revoke` with a valid access `Authorization: Bearer <token>` adds
-  the token and its `jti` to the in-memory revocation set and returns `204`. Static
-  denylist entries via `--revoked-token`/`DADL_AUTH_REVOKED_TOKENS` reject matching
-  raw tokens or `jti`s. Revocation is process-local + configured denylist; use a
-  durable external store/message for multi-replica deployments starting later.
-- OIDC/JWKS: pass `--oidc-jwks-file` (plus optional `--oidc-issuer`/
-  `--oidc-audience`). Entity requests accept RS256 JWTs signed by a matching RSA JWK
-  `kid` (validated `exp`, optional `nbf`, configured `iss`/`aud`, UUID `sub`),
-  selected when the token is not a `dadl1` HMAC token. Startup fails on missing/
-  malformed JWKS. JWKS is read from the local file (remote discovery/fetch is left to
-  deployment tooling).
+- `POST /api/auth/revoke` with a valid access `Authorization: Bearer <token>`
+  revokes the token and its `jti` (local set + durable storage), persisting
+  `h:<sha256(token)>` / `j:<jti>` entries through `StoragePort::revoke_token`
+  (`InMemoryStorage` transactional state and PostgreSQL `_dadl.revoked_tokens`) and
+  returns `204`. Refresh rotation also durably revokes the consumed refresh token.
+  Auth checks static `--revoked-token`/`DADL_AUTH_REVOKED_TOKENS`, the local set, and
+  storage `is_token_revoked`, so revocations survive runtime restarts and are shared
+  by replicas using the same PostgreSQL app schema.
+- OIDC/JWKS: pass `--oidc-jwks-file`, `--oidc-jwks-url`, or `--oidc-discovery-url`
+  (plus optional `--oidc-issuer`/`--oidc-audience`/`--oidc-jwks-cache-seconds`).
+  Discovery fetches `/.well-known/openid-configuration`, validates discovery
+  `issuer` when configured, and resolves `jwks_uri`. Entity requests accept RS256
+  JWTs signed by a matching RSA JWK `kid` (validated `exp`, optional `nbf`,
+  configured `iss`/`aud`, UUID `sub`), selected when the token is not a `dadl1` HMAC
+  token. Remote JWKS is cached for the configured TTL (default 300s; `0` disables)
+  and a verification failure triggers one forced refresh retry for rotated keys.
+  Startup fails on malformed files or invalid/non-http(s) OIDC URLs; fetch/parse
+  failures reject auth with `503 OIDC_PROVIDER_ERROR` or `401 UNAUTHENTICATED`.
 
 ### Dev endpoints disabled by default
 
@@ -504,13 +514,14 @@ CLI parity/inspect, and PostgreSQL schema validation tests.
 
 ## Known limitations and follow-ups
 
-- Auth supports HMAC access/refresh tokens, in-memory+static revocation, and local
-  OIDC/JWKS RS256 verification; remote JWKS fetch/caching/durable revocation store
-  and full hosted-IdP login redirect remain deployment follow-ups. No runtime TLS
-  termination, distributed rate limiting, or Studio visual editor. Per-IP in-memory
-  rate limiting is available via `--rate-limit-per-ip`; permissions use
-  `Authorization: Bearer` when a token secret or OIDC JWKS is configured, otherwise
-  `X-DADL-Actor`. The React web runtime lives in `apps/web-runtime`
+- Auth supports HMAC access/refresh tokens, static/local/storage-backed durable
+  revocation, local OIDC/JWKS verification, and remote OIDC discovery/JWKS
+  fetch+caching; hosted-IdP authorization-code login redirect in the web UI remains an
+  R-04 UI follow-up. No runtime TLS termination, distributed rate limiting, or Studio
+  visual editor. Per-IP in-memory rate limiting is available via `--rate-limit-per-ip`;
+  permissions use `Authorization: Bearer` when a token secret or OIDC JWKS is
+  configured, otherwise `X-DADL-Actor`. The React web runtime lives in
+  `apps/web-runtime`
   (`docs/web-runtime.md`). Record `where` conditions are pushed into storage queries
   (Postgres SQL/in-memory); field `fields` allowlists remain runtime masking/checks.
 - Workflows support static transitions, role restrictions, literal `set` actions,

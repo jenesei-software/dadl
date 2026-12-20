@@ -1,9 +1,352 @@
+use crate::security::SecurityOptions;
 use crate::token::{TOKEN_TYPE_ACCESS, TokenClaims, base64url_decode, unix_now};
 use serde_json::Value;
 use sha2::{Digest, Sha256};
 use std::cmp::Ordering;
+use std::io::{Read, Write};
+use std::net::TcpStream;
 use std::path::Path;
+use std::sync::Mutex;
+use std::time::{Duration, Instant};
 use uuid::Uuid;
+
+const HTTP_TIMEOUT: Duration = Duration::from_secs(5);
+const MAX_HTTP_BODY_BYTES: usize = 1024 * 1024;
+
+type HttpResponseParts = (u16, Vec<(String, String)>, Vec<u8>);
+
+#[derive(Default)]
+pub(crate) struct OidcState {
+    cache: Mutex<Option<CachedJwks>>,
+}
+
+struct CachedJwks {
+    jwks_json: String,
+    fetched_at: Instant,
+}
+
+impl OidcState {
+    pub(crate) fn jwks_json(
+        &self,
+        security: &SecurityOptions,
+        force_refresh: bool,
+    ) -> Result<String, String> {
+        if let Some(path) = security.oidc_jwks_file.as_deref() {
+            return std::fs::read_to_string(path).map_err(|error| {
+                format!("cannot read OIDC JWKS file `{}`: {error}", path.display())
+            });
+        }
+        let ttl = Duration::from_secs(security.oidc_jwks_cache_seconds);
+        if !force_refresh && !ttl.is_zero() {
+            let cache = self
+                .cache
+                .lock()
+                .unwrap_or_else(|poisoned| poisoned.into_inner());
+            if let Some(entry) = cache.as_ref()
+                && entry.fetched_at.elapsed() < ttl
+            {
+                return Ok(entry.jwks_json.clone());
+            }
+        }
+        let jwks_url = resolve_jwks_url(security)?;
+        let jwks_json = http_get(&jwks_url)?;
+        parse_jwks(&jwks_json)?;
+        let mut cache = self
+            .cache
+            .lock()
+            .unwrap_or_else(|poisoned| poisoned.into_inner());
+        *cache = Some(CachedJwks {
+            jwks_json: jwks_json.clone(),
+            fetched_at: Instant::now(),
+        });
+        Ok(jwks_json)
+    }
+}
+
+pub(crate) fn validate_oidc_config(security: &SecurityOptions) -> Result<(), String> {
+    if let Some(path) = security.oidc_jwks_file.as_deref() {
+        validate_jwks_file(path)?;
+    }
+    if let Some(url) = security.oidc_jwks_url.as_deref() {
+        parse_url(url)?;
+    }
+    if let Some(url) = security.oidc_discovery_url.as_deref() {
+        parse_url(url)?;
+    }
+    let configured_source = security.oidc_jwks_file.is_some()
+        || security.oidc_jwks_url.is_some()
+        || security.oidc_discovery_url.is_some();
+    let any_oidc =
+        configured_source || security.oidc_issuer.is_some() || security.oidc_audience.is_some();
+    if any_oidc && !configured_source {
+        return Err(
+            "OIDC configuration requires `--oidc-jwks-file`, `--oidc-jwks-url`, or `--oidc-discovery-url`"
+                .to_string(),
+        );
+    }
+    Ok(())
+}
+
+fn resolve_jwks_url(security: &SecurityOptions) -> Result<String, String> {
+    if let Some(url) = security.oidc_jwks_url.as_deref() {
+        return Ok(url.to_string());
+    }
+    let discovery_url = security
+        .oidc_discovery_url
+        .as_deref()
+        .ok_or_else(|| "no OIDC JWKS source configured".to_string())?;
+    let document = http_get(discovery_url)?;
+    let discovery: Value = serde_json::from_str(&document)
+        .map_err(|error| format!("OIDC discovery document is not valid JSON: {error}"))?;
+    if let Some(expected_issuer) = security.oidc_issuer.as_deref()
+        && discovery.get("issuer").and_then(Value::as_str) != Some(expected_issuer)
+    {
+        return Err("OIDC discovery issuer does not match configured issuer".to_string());
+    }
+    let jwks_uri = discovery
+        .get("jwks_uri")
+        .and_then(Value::as_str)
+        .ok_or_else(|| "OIDC discovery document is missing `jwks_uri`".to_string())?;
+    parse_url(jwks_uri)?;
+    Ok(jwks_uri.to_string())
+}
+
+struct ParsedUrl {
+    scheme: String,
+    host: String,
+    port: u16,
+    path: String,
+}
+
+fn parse_url(url: &str) -> Result<ParsedUrl, String> {
+    let (scheme, rest) = url
+        .split_once("://")
+        .ok_or_else(|| "URL must start with http:// or https://".to_string())?;
+    let scheme = scheme.to_ascii_lowercase();
+    let default_port = match scheme.as_str() {
+        "http" => 80,
+        "https" => 443,
+        _ => return Err("URL scheme must be http or https".to_string()),
+    };
+    let (authority, path) = match rest.find('/') {
+        Some(index) => (&rest[..index], rest[index..].to_string()),
+        None => (rest, "/".to_string()),
+    };
+    if authority.is_empty() {
+        return Err("URL is missing host".to_string());
+    }
+    let (host, port) = if let Some(stripped) = authority.strip_prefix('[') {
+        let (host, remainder) = stripped
+            .split_once(']')
+            .ok_or_else(|| "URL has invalid IPv6 host".to_string())?;
+        let port = if let Some(port_text) = remainder.strip_prefix(':') {
+            port_text
+                .parse::<u16>()
+                .map_err(|_| "URL port is invalid".to_string())?
+        } else if remainder.is_empty() {
+            default_port
+        } else {
+            return Err("URL has invalid host suffix".to_string());
+        };
+        (host.to_string(), port)
+    } else if let Some((host, port_text)) = authority.rsplit_once(':') {
+        if host.contains(':') {
+            return Err("URL has invalid host".to_string());
+        }
+        let port = port_text
+            .parse::<u16>()
+            .map_err(|_| "URL port is invalid".to_string())?;
+        (host.to_string(), port)
+    } else {
+        (authority.to_string(), default_port)
+    };
+    if host.is_empty() {
+        return Err("URL is missing host".to_string());
+    }
+    Ok(ParsedUrl {
+        scheme,
+        host,
+        port,
+        path,
+    })
+}
+
+fn http_get(url: &str) -> Result<String, String> {
+    let mut current = url.to_string();
+    for _ in 0..=3 {
+        let parsed = parse_url(&current)?;
+        let stream = TcpStream::connect((parsed.host.as_str(), parsed.port))
+            .map_err(|error| format!("cannot connect to `{}`: {error}", current))?;
+        stream
+            .set_read_timeout(Some(HTTP_TIMEOUT))
+            .map_err(|error| format!("cannot set HTTP read timeout: {error}"))?;
+        stream
+            .set_write_timeout(Some(HTTP_TIMEOUT))
+            .map_err(|error| format!("cannot set HTTP write timeout: {error}"))?;
+        let (status, headers, body) = if parsed.scheme == "https" {
+            let connector = native_tls::TlsConnector::new()
+                .map_err(|error| format!("cannot initialize TLS connector: {error}"))?;
+            let mut tls = connector
+                .connect(&parsed.host, stream)
+                .map_err(|error| format!("TLS connection to `{}` failed: {error}", current))?;
+            read_http_response(&mut tls, &parsed)?
+        } else {
+            let mut stream = stream;
+            read_http_response(&mut stream, &parsed)?
+        };
+        if matches!(status, 301 | 302 | 303 | 307 | 308)
+            && let Some(location) = headers
+                .iter()
+                .find(|(name, _)| name == "location")
+                .map(|(_, value)| value.as_str())
+        {
+            current = resolve_redirect(&parsed, location);
+            continue;
+        }
+        if status != 200 {
+            return Err(format!("OIDC HTTP endpoint returned status {status}"));
+        }
+        return String::from_utf8(body)
+            .map_err(|_| "OIDC HTTP response is not valid UTF-8".to_string());
+    }
+    Err("too many HTTP redirects fetching OIDC metadata".to_string())
+}
+
+fn resolve_redirect(base: &ParsedUrl, location: &str) -> String {
+    if location.starts_with("http://") || location.starts_with("https://") {
+        return location.to_string();
+    }
+    let default_port = if base.scheme == "https" { 443 } else { 80 };
+    let port_suffix = if base.port == default_port {
+        String::new()
+    } else {
+        format!(":{}", base.port)
+    };
+    if location.starts_with('/') {
+        return format!("{}://{}{}{}", base.scheme, base.host, port_suffix, location);
+    }
+    let base_dir = base
+        .path
+        .rsplit_once('/')
+        .map(|(directory, _)| directory)
+        .unwrap_or("");
+    format!(
+        "{}://{}{}{}/{}",
+        base.scheme, base.host, port_suffix, base_dir, location
+    )
+}
+
+fn read_http_response<S: Read + Write>(
+    stream: &mut S,
+    parsed: &ParsedUrl,
+) -> Result<HttpResponseParts, String> {
+    let host_header = format_host_header(parsed);
+    let request = format!(
+        "GET {} HTTP/1.1\r\nHost: {}\r\nAccept: application/json\r\nUser-Agent: dadl-runtime\r\nConnection: close\r\n\r\n",
+        parsed.path, host_header
+    );
+    stream
+        .write_all(request.as_bytes())
+        .map_err(|error| format!("HTTP write failed: {error}"))?;
+    stream
+        .flush()
+        .map_err(|error| format!("HTTP flush failed: {error}"))?;
+    let mut raw = Vec::new();
+    let mut buffer = [0u8; 8192];
+    loop {
+        let read = stream
+            .read(&mut buffer)
+            .map_err(|error| format!("HTTP read failed: {error}"))?;
+        if read == 0 {
+            break;
+        }
+        raw.extend_from_slice(&buffer[..read]);
+        if raw.len() > MAX_HTTP_BODY_BYTES + 64 * 1024 {
+            return Err("OIDC HTTP response is too large".to_string());
+        }
+    }
+    let header_end = raw
+        .windows(4)
+        .position(|window| window == b"\r\n\r\n")
+        .ok_or_else(|| "OIDC HTTP response has no header terminator".to_string())?;
+    let header_text = String::from_utf8_lossy(&raw[..header_end]);
+    let mut lines = header_text.split("\r\n");
+    let status_line = lines
+        .next()
+        .ok_or_else(|| "OIDC HTTP response is empty".to_string())?;
+    let status = status_line
+        .split_whitespace()
+        .nth(1)
+        .and_then(|value| value.parse::<u16>().ok())
+        .ok_or_else(|| "OIDC HTTP response status line is invalid".to_string())?;
+    let mut headers = Vec::new();
+    for line in lines {
+        if let Some((name, value)) = line.split_once(':') {
+            headers.push((name.trim().to_ascii_lowercase(), value.trim().to_string()));
+        }
+    }
+    let mut body = raw[header_end + 4..].to_vec();
+    if headers.iter().any(|(name, value)| {
+        name == "transfer-encoding" && value.to_ascii_lowercase().contains("chunked")
+    }) {
+        body = decode_chunked(&body)?;
+    } else if let Some(length) = headers
+        .iter()
+        .find(|(name, _)| name == "content-length")
+        .and_then(|(_, value)| value.parse::<usize>().ok())
+    {
+        if body.len() < length {
+            return Err("OIDC HTTP response body is truncated".to_string());
+        }
+        body.truncate(length);
+    }
+    if body.len() > MAX_HTTP_BODY_BYTES {
+        return Err("OIDC HTTP response body is too large".to_string());
+    }
+    Ok((status, headers, body))
+}
+
+fn format_host_header(parsed: &ParsedUrl) -> String {
+    let default_port = if parsed.scheme == "https" { 443 } else { 80 };
+    if parsed.port == default_port {
+        parsed.host.clone()
+    } else if parsed.host.contains(':') {
+        format!("[{}]:{}", parsed.host, parsed.port)
+    } else {
+        format!("{}:{}", parsed.host, parsed.port)
+    }
+}
+
+fn decode_chunked(mut data: &[u8]) -> Result<Vec<u8>, String> {
+    let mut output = Vec::new();
+    loop {
+        let line_end = data
+            .windows(2)
+            .position(|window| window == b"\r\n")
+            .ok_or_else(|| "chunked HTTP body is malformed".to_string())?;
+        let line = std::str::from_utf8(&data[..line_end])
+            .map_err(|_| "chunk size is not UTF-8".to_string())?;
+        let size_text = line.split(';').next().unwrap_or("").trim();
+        let size = usize::from_str_radix(size_text, 16)
+            .map_err(|_| "chunk size is invalid".to_string())?;
+        data = &data[line_end + 2..];
+        if size == 0 {
+            break;
+        }
+        if data.len() < size + 2 {
+            return Err("chunked HTTP body is truncated".to_string());
+        }
+        output.extend_from_slice(&data[..size]);
+        if &data[size..size + 2] != b"\r\n" {
+            return Err("chunked HTTP body is malformed".to_string());
+        }
+        data = &data[size + 2..];
+        if output.len() > MAX_HTTP_BODY_BYTES {
+            return Err("OIDC HTTP response body is too large".to_string());
+        }
+    }
+    Ok(output)
+}
 
 /// Validate and load a local JWKS file (RSA keys only) so startup fails early on
 /// missing/malformed configuration.

@@ -35,6 +35,12 @@ pub struct SecurityOptions {
     pub revoked_tokens: Vec<String>,
     /// Optional JWKS JSON file enabling OIDC RS256 bearer token verification.
     pub oidc_jwks_file: Option<std::path::PathBuf>,
+    /// Optional JWKS URL fetched over HTTP(S) for OIDC verification.
+    pub oidc_jwks_url: Option<String>,
+    /// Optional OIDC discovery document URL (`/.well-known/openid-configuration`).
+    pub oidc_discovery_url: Option<String>,
+    /// Remote JWKS cache TTL in seconds (0 disables caching).
+    pub oidc_jwks_cache_seconds: u64,
     /// Expected OIDC issuer claim when configured.
     pub oidc_issuer: Option<String>,
     /// Expected OIDC audience claim when configured.

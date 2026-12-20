@@ -111,8 +111,27 @@ async fn refresh_token(State(runtime): State<Runtime>, body: Bytes) -> Result<Re
     if claims.token_type != crate::token::TOKEN_TYPE_REFRESH {
         return Err(ApiError::unauthenticated("token is not a refresh token"));
     }
-    if crate::access::token_is_revoked(&runtime, refresh, claims.token_id.as_deref()) {
+    let mut lease = runtime.storage_lease().await;
+    let storage = lease.as_port();
+    if crate::access::token_is_revoked(&runtime, &mut *storage, refresh, claims.token_id.as_deref())
+        .await?
+    {
         return Err(ApiError::unauthenticated("token has been revoked"));
+    }
+    let hash = crate::access::token_hash(refresh);
+    storage
+        .begin_transaction()
+        .await
+        .map_err(ApiError::from_data_error)?;
+    if let Err(error) = storage
+        .revoke_token(&hash, claims.token_id.as_deref())
+        .await
+    {
+        let _ = storage.rollback_transaction().await;
+        return Err(ApiError::from_data_error(error));
+    }
+    if let Err(error) = storage.commit_transaction().await {
+        return Err(ApiError::from_data_error(error));
     }
     crate::access::revoke_bearer_token(&runtime, refresh, claims.token_id.as_deref());
     let access_ttl = match runtime.inner.security.token_ttl_seconds {
@@ -142,7 +161,25 @@ async fn revoke_token(
     State(runtime): State<Runtime>,
     headers: HeaderMap,
 ) -> Result<Response, ApiError> {
-    let (raw_token, claims) = crate::access::authenticate_bearer(&runtime, &headers)?;
+    let mut lease = runtime.storage_lease().await;
+    let storage = lease.as_port();
+    let (raw_token, claims) =
+        crate::access::authenticate_bearer(&runtime, &mut *storage, &headers).await?;
+    let hash = crate::access::token_hash(&raw_token);
+    storage
+        .begin_transaction()
+        .await
+        .map_err(ApiError::from_data_error)?;
+    if let Err(error) = storage
+        .revoke_token(&hash, claims.token_id.as_deref())
+        .await
+    {
+        let _ = storage.rollback_transaction().await;
+        return Err(ApiError::from_data_error(error));
+    }
+    if let Err(error) = storage.commit_transaction().await {
+        return Err(ApiError::from_data_error(error));
+    }
     crate::access::revoke_bearer_token(&runtime, &raw_token, claims.token_id.as_deref());
     Ok(StatusCode::NO_CONTENT.into_response())
 }

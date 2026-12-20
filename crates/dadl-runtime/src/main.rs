@@ -65,6 +65,15 @@ struct Args {
     /// JWKS JSON file enabling OIDC RS256 bearer token verification
     #[arg(long, env = "DADL_OIDC_JWKS_FILE")]
     oidc_jwks_file: Option<PathBuf>,
+    /// JWKS URL enabling remote OIDC RS256 bearer token verification
+    #[arg(long, env = "DADL_OIDC_JWKS_URL")]
+    oidc_jwks_url: Option<String>,
+    /// OIDC discovery document URL used to resolve `jwks_uri`
+    #[arg(long, env = "DADL_OIDC_DISCOVERY_URL")]
+    oidc_discovery_url: Option<String>,
+    /// Remote JWKS cache TTL in seconds (0 disables caching)
+    #[arg(long, env = "DADL_OIDC_JWKS_CACHE_SECONDS", default_value_t = 300)]
+    oidc_jwks_cache_seconds: u64,
     /// Expected OIDC issuer claim
     #[arg(long, env = "DADL_OIDC_ISSUER")]
     oidc_issuer: Option<String>,
@@ -145,6 +154,11 @@ async fn run() -> Result<(), RuntimeError> {
                     .filter(|token| !token.is_empty())
                     .collect(),
                 oidc_jwks_file: args.oidc_jwks_file,
+                oidc_jwks_url: args.oidc_jwks_url.filter(|value| !value.trim().is_empty()),
+                oidc_discovery_url: args
+                    .oidc_discovery_url
+                    .filter(|value| !value.trim().is_empty()),
+                oidc_jwks_cache_seconds: args.oidc_jwks_cache_seconds,
                 oidc_issuer: args.oidc_issuer.filter(|value| !value.trim().is_empty()),
                 oidc_audience: args.oidc_audience.filter(|value| !value.trim().is_empty()),
             },
