@@ -357,8 +357,16 @@ node scripts/sdd-state.mjs check
 node scripts/check-change-size.mjs
 node scripts/backlog.mjs check
 node --test scripts/backlog.test.mjs
+cargo run -p dadl-cli -- plugins --model examples/issue-tracker/dadl.yaml --frozen
+cargo run -p dadl-cli -- plugins --model examples/website/dadl.yaml --frozen
 npx --yes @fission-ai/openspec@1.15.0 validate --all --strict --no-interactive
 ```
+
+Lock-файлы плагинов: `dadl.lock` рядом с моделью фиксирует разрешённые плагины, версии
+платформы/ABI/схемы манифеста, ограничения зависимостей, config, permissions и integrity
+артефактов. Генерация/обновление — `dadl plugins --model <model> --write-lock`;
+`--frozen`/`--check-lock` проверяет без записи; `dadl check`/`build`/`dev` и рантайм
+`load_model` автоматически проверяют соседний lock-файл, если он существует.
 
 Централизованный бэклог: редактируйте `docs/backlog.json` (единый канонический
 источник с текстами `en`/`ru`, статусами и зависимостями), затем запустите

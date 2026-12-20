@@ -34,10 +34,10 @@ path-scoped `DADL_INVALID_PLUGIN`/`DADL_UNKNOWN_PLUGIN` diagnostics.
 ### Requirement: Preset, dependency ordering, and lock metadata
 
 The kernel MUST expand `includes`/`requires` transitively, order dependencies before
-dependents, reject cycles, validate optional semver dependency constraints against the
-active manifest version, and compute a deterministic lock hash. Conflicting or invalid
-constraints MUST fail with path-scoped `DADL_INVALID_PLUGIN` diagnostics. The kernel
-MUST NOT register standard/implicit plugins; only explicitly registered manifests
+dependents, reject cycles, validate optional semver constraints against the active
+manifest, and compute a deterministic lock hash covering platform/ABI/schema, dependency
+constraints, id/version/config/permissions/integrity. Invalid/conflicting constraints
+MUST fail path-scoped `DADL_INVALID_PLUGIN`; only explicitly registered manifests
 resolve.
 
 #### Scenario: Preset expands deterministically
@@ -54,6 +54,11 @@ resolve.
 
 - **WHEN** registered plugins declare versioned `requires`/`includes` constraints and a model resolves them transitively
 - **THEN** matching constraints resolve deterministically, while invalid or conflicting constraints fail with `DADL_INVALID_PLUGIN` before model validation
+
+#### Scenario: Lock hash covers platform and dependency graph
+
+- **WHEN** resolved plugins are hashed with changed platform/ABI/manifest schema or dependency constraints
+- **THEN** the deterministic lock hash and lock lines change accordingly, while equivalent resolutions stay stable
 
 ### Requirement: Capability-gated model sections
 
@@ -81,11 +86,12 @@ for enabled/declared sections.
 
 ### Requirement: Plugin metadata CLI
 
-The CLI SHALL provide `dadl plugins [--model <path>] [--format human|json]` and a global
-repeatable `--plugin-dir <dir>` adding external manifests/artifacts to the registry for
-plugin-aware commands. Without a model it MUST list manifests (including
-permissions/integrity); with a model it MUST resolve/print plugins and lock hash,
-failing non-zero with diagnostics on errors.
+The CLI SHALL provide `dadl plugins [--model <path>] [--format human|json]` and global
+repeatable `--plugin-dir`; without a model list manifests, with a model resolve/print
+plugins and lock hash. With `--model` support `--lockfile`, `--write-lock`, and
+`--check-lock`/`--frozen`; write updates the deterministic lockfile, frozen validates
+without writing, and existing sibling locks are verified by check/build/dev/runtime
+loading.
 
 #### Scenario: List plugins and resolve model lock
 
@@ -96,6 +102,16 @@ failing non-zero with diagnostics on errors.
 
 - **WHEN** `dadl plugins --plugin-dir <dir>` runs against a directory of external manifests
 - **THEN** valid external plugins appear alongside standard plugins and invalid packages fail diagnostics before command work
+
+#### Scenario: Lockfile write, check, and frozen verification
+
+- **WHEN** `dadl plugins --model <path> --write-lock` writes a lockfile and later `--check-lock`/`--frozen` runs (optionally with `--lockfile`)
+- **THEN** the written lockfile contains schema/platform/ABI/plugin entries, check succeeds, and missing/invalid/stale/tampered lockfiles fail non-zero with path-scoped diagnostics without modifying files
+
+#### Scenario: Check, build, dev, and runtime enforce sibling lockfiles
+
+- **WHEN** `dadl check`/`build`/`dev` or runtime `load_model` runs on a model with an existing sibling `dadl.lock` that is valid or stale/tampered
+- **THEN** the valid lock proceeds normally while stale/tampered lockfiles are rejected with diagnostics before schema/runtime work; models without lockfiles keep prior behavior
 
 ### Requirement: Plugin section validation hooks
 
@@ -185,3 +201,22 @@ when empty/None), populated by analyzer from kernel resolution.
 
 - **WHEN** a document declares `@dadl/preset-app` or explicit standard plugins
 - **THEN** normalized `ApplicationModel` contains deterministic resolved plugin ids and lock hash while plugin-free models retain unchanged canonical JSON
+
+### Requirement: Persisted plugin lockfile schema and verification
+
+The kernel SHALL provide a versioned `Lockfile` JSON schema (`lock_version: 1`) with
+platform/ABI/schema versions, deterministic `lock_hash`, and ordered `LockedPlugin`
+entries. Parse/validation MUST reject malformed JSON, unsupported versions, duplicate
+IDs, and hash mismatches with `DADL_INVALID_LOCKFILE`; comparison with resolved
+plugins/model MUST report stale/tampered locks with `DADL_LOCKFILE_MISMATCH`.
+Runtime/model loading MUST verify sibling lockfiles.
+
+#### Scenario: Lockfile built from resolved plugins validates
+
+- **WHEN** a lockfile is built from resolved plugins and rendered/parsed
+- **THEN** rendering is deterministic, schema/platform/ABI/entries match resolution, and validation/verification succeeds
+
+#### Scenario: Invalid or tampered lockfile rejected
+
+- **WHEN** lock JSON is malformed, has unsupported versions, duplicate plugin IDs, an internal hash mismatch, or differs from resolved plugins/model plugins
+- **THEN** lockfile parse/validation/verification returns path-scoped `DADL_INVALID_LOCKFILE` or `DADL_LOCKFILE_MISMATCH` diagnostics

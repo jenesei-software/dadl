@@ -96,14 +96,19 @@ cargo run -p dadl-cli -- plugin build my-plugin
 несовпадения дайджеста, невалидные модули и невалидную semver/совместимость с платформой с
 диагностикой `DADL_INVALID_PLUGIN` по путям `external.<manifest>...`.
 
-Разрешённые строки lock-файла плагинов включают канонические разрешения и integrity:
+Разрешённые строки lock-файла плагинов включают версии контрактов, ограничения зависимостей,
+разрешения и integrity:
 
 ```text
-@acme/my-plugin@0.1.0#permissions=filesystem[read:data/config.txt];network[http:api.example.com];environment[MY_PLUGIN_TOKEN]#integrity=sha256:...
+@acme/my-plugin@0.1.0#dadl=^0.1#abi=^1.0#manifest_version=1#requires=@dadl/plugin-site@^0.1#permissions=filesystem[read:data/config.txt];network[http:api.example.com];environment[MY_PLUGIN_TOKEN]#integrity=sha256:...
 ```
 
-Изменение любого разрешения, конфигурации или дайджеста артефакта меняет детерминированный
-`lock_hash` из `dadl plugins --model ...`.
+Изменение версии платформы/ABI, ограничений зависимостей, разрешения, конфигурации или
+дайджеста артефакта меняет детерминированный хеш lock-файла и `dadl.lock`. Записывайте/обновляйте
+соседний lock-файл командой `dadl plugins --model <model> --write-lock`, проверяйте его в CI
+через `--frozen`/`--check-lock` (опционально `--lockfile <path>`) и полагайтесь на
+автоматическую проверку в `dadl check`/`build`/`dev` и рантайме `load_model`, когда рядом
+существует `dadl.lock`.
 
 ## ABI WASM-хоста
 

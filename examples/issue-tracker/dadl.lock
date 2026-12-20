@@ -1,0 +1,151 @@
+{
+  "lock_version": 1,
+  "platform_version": "0.1.0",
+  "host_abi_version": "1.0.0",
+  "manifest_schema_version": 1,
+  "lock_hash": "sha256:fe7eb3bd603c4e987a1af9c661cf54cdd00d63fcd592d90e37e0b6e2a51d591c",
+  "plugins": [
+    {
+      "id": "@dadl/plugin-data-core",
+      "version": "0.1.0",
+      "source": "standard",
+      "dadl": "^0.1",
+      "abi": "^1.0",
+      "manifest_version": 1
+    },
+    {
+      "id": "@dadl/plugin-permissions",
+      "version": "0.1.0",
+      "source": "standard",
+      "dadl": "^0.1",
+      "abi": "^1.0",
+      "manifest_version": 1,
+      "requires": [
+        {
+          "id": "@dadl/plugin-data-core",
+          "version": "^0.1"
+        }
+      ]
+    },
+    {
+      "id": "@dadl/plugin-workflows",
+      "version": "0.1.0",
+      "source": "standard",
+      "dadl": "^0.1",
+      "abi": "^1.0",
+      "manifest_version": 1,
+      "requires": [
+        {
+          "id": "@dadl/plugin-data-core",
+          "version": "^0.1"
+        }
+      ]
+    },
+    {
+      "id": "@dadl/plugin-views",
+      "version": "0.1.0",
+      "source": "standard",
+      "dadl": "^0.1",
+      "abi": "^1.0",
+      "manifest_version": 1,
+      "requires": [
+        {
+          "id": "@dadl/plugin-data-core",
+          "version": "^0.1"
+        }
+      ]
+    },
+    {
+      "id": "@dadl/plugin-storage-memory",
+      "version": "0.1.0",
+      "source": "standard",
+      "dadl": "^0.1",
+      "abi": "^1.0",
+      "manifest_version": 1
+    },
+    {
+      "id": "@dadl/plugin-storage-postgres",
+      "version": "0.1.0",
+      "source": "standard",
+      "dadl": "^0.1",
+      "abi": "^1.0",
+      "manifest_version": 1,
+      "requires": [
+        {
+          "id": "@dadl/plugin-data-core",
+          "version": "^0.1"
+        }
+      ]
+    },
+    {
+      "id": "@dadl/plugin-runtime-http",
+      "version": "0.1.0",
+      "source": "standard",
+      "dadl": "^0.1",
+      "abi": "^1.0",
+      "manifest_version": 1,
+      "requires": [
+        {
+          "id": "@dadl/plugin-data-core",
+          "version": "^0.1"
+        }
+      ]
+    },
+    {
+      "id": "@dadl/plugin-web-runtime",
+      "version": "0.1.0",
+      "source": "standard",
+      "dadl": "^0.1",
+      "abi": "^1.0",
+      "manifest_version": 1,
+      "requires": [
+        {
+          "id": "@dadl/plugin-views",
+          "version": "^0.1"
+        }
+      ]
+    },
+    {
+      "id": "@dadl/preset-app",
+      "version": "0.1.0",
+      "source": "standard",
+      "dadl": "^0.1",
+      "abi": "^1.0",
+      "manifest_version": 1,
+      "includes": [
+        {
+          "id": "@dadl/plugin-data-core",
+          "version": "^0.1"
+        },
+        {
+          "id": "@dadl/plugin-permissions",
+          "version": "^0.1"
+        },
+        {
+          "id": "@dadl/plugin-workflows",
+          "version": "^0.1"
+        },
+        {
+          "id": "@dadl/plugin-views",
+          "version": "^0.1"
+        },
+        {
+          "id": "@dadl/plugin-storage-memory",
+          "version": "^0.1"
+        },
+        {
+          "id": "@dadl/plugin-storage-postgres",
+          "version": "^0.1"
+        },
+        {
+          "id": "@dadl/plugin-runtime-http",
+          "version": "^0.1"
+        },
+        {
+          "id": "@dadl/plugin-web-runtime",
+          "version": "^0.1"
+        }
+      ]
+    }
+  ]
+}

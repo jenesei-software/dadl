@@ -10,7 +10,8 @@ use dadl_devtools::{
     inspect_model, template_by_name, write_plugin_scaffold,
 };
 use dadl_kernel::{
-    PluginDependency, PluginManifest, PluginPermissions, PluginRegistry, load_external_plugin_dir,
+    Lockfile, PluginDependency, PluginManifest, PluginPermissions, PluginRegistry,
+    default_lockfile_path, load_external_plugin_dir,
 };
 use dadl_model::{ApplicationModel, Diagnostic, FieldModel, FieldType};
 use dadl_parser::{DocumentFormat, parse_document};
@@ -110,6 +111,15 @@ enum Commands {
         /// Optional model path; resolves and locks the model's declared plugins
         #[arg(long)]
         model: Option<PathBuf>,
+        /// Optional lockfile path (default: dadl.lock next to the model)
+        #[arg(long)]
+        lockfile: Option<PathBuf>,
+        /// Write/update the model plugin lockfile
+        #[arg(long)]
+        write_lock: bool,
+        /// Verify the model plugin lockfile is current (alias: --frozen)
+        #[arg(long = "check-lock", alias = "frozen")]
+        check_lock: bool,
         /// Output format
         #[arg(long, value_enum, default_value_t = OutputFormat::Human)]
         format: OutputFormat,
@@ -310,6 +320,18 @@ fn registry_or_report(
     })
 }
 
+fn lockfile_diagnostics_for_model(model_path: &Path, model: &ApplicationModel) -> Vec<Diagnostic> {
+    let lock_path = default_lockfile_path(model_path);
+    if !lock_path.is_file() {
+        return Vec::new();
+    }
+    let label = lock_path.display().to_string();
+    match Lockfile::load(&lock_path, &label) {
+        Ok(lockfile) => lockfile.verify_model(model, &label),
+        Err(diagnostics) => diagnostics,
+    }
+}
+
 fn check_path(path: &PathBuf, registry: &PluginRegistry) -> CheckResult {
     let Some(document_format) = DocumentFormat::from_path(path) else {
         return CheckResult {
@@ -343,7 +365,18 @@ fn check_path(path: &PathBuf, registry: &PluginRegistry) -> CheckResult {
             };
         }
     };
-    check_document_with_registry(&source, document_format, registry)
+    let mut result = check_document_with_registry(&source, document_format, registry);
+    if result.valid
+        && let Some(model) = result.model.as_ref()
+    {
+        let lock_diagnostics = lockfile_diagnostics_for_model(path, model);
+        if !lock_diagnostics.is_empty() {
+            result.valid = false;
+            result.model = None;
+            result.diagnostics.extend(lock_diagnostics);
+        }
+    }
+    result
 }
 
 fn emit_valid(model: &ApplicationModel, format: OutputFormat, print_model: bool) {
@@ -1527,6 +1560,13 @@ fn run_build(
         emit_invalid(&result.diagnostics, format);
         return ExitCode::from(1);
     }
+    if let Some(model) = result.model.as_ref() {
+        let lock_diagnostics = lockfile_diagnostics_for_model(path, model);
+        if !lock_diagnostics.is_empty() {
+            emit_invalid(&lock_diagnostics, format);
+            return ExitCode::from(1);
+        }
+    }
     let model_dir = path.parent();
     let site_report = match dadl_plugin_site::build_site_with_registry_and_base_path(
         &source,
@@ -1584,11 +1624,29 @@ fn run_build(
     ExitCode::SUCCESS
 }
 
-fn run_plugins(model: Option<PathBuf>, format: OutputFormat, plugin_dirs: &[PathBuf]) -> ExitCode {
+fn run_plugins(
+    model: Option<PathBuf>,
+    format: OutputFormat,
+    lockfile_path: Option<&Path>,
+    write_lock: bool,
+    check_lock: bool,
+    plugin_dirs: &[PathBuf],
+) -> ExitCode {
     let registry = match registry_or_report(plugin_dirs, format) {
         Ok(registry) => registry,
         Err(code) => return code,
     };
+    if model.is_none() && (write_lock || check_lock || lockfile_path.is_some()) {
+        emit_invalid(
+            &[Diagnostic::error(
+                "DADL_INVALID_PLUGIN",
+                "plugins",
+                "`--lockfile`, `--write-lock`, and `--check-lock`/`--frozen` require `--model <path>`",
+            )],
+            format,
+        );
+        return ExitCode::from(1);
+    }
     let Some(path) = model else {
         let manifests: Vec<&PluginManifest> = registry.manifests();
         match format {
@@ -1647,6 +1705,71 @@ fn run_plugins(model: Option<PathBuf>, format: OutputFormat, plugin_dirs: &[Path
         return ExitCode::from(1);
     }
     let resolved = resolution.resolved;
+    let lock_path = lockfile_path
+        .map(Path::to_path_buf)
+        .unwrap_or_else(|| default_lockfile_path(&path));
+    let lock_label = lock_path.display().to_string();
+    let mut lock_written = false;
+    if write_lock {
+        let lockfile = Lockfile::from_resolved(&resolved);
+        let rendered = lockfile.render_json();
+        if let Some(parent) = lock_path.parent()
+            && let Err(error) = std::fs::create_dir_all(parent)
+        {
+            emit_invalid(
+                &[Diagnostic::error(
+                    "DADL_IO_ERROR",
+                    &lock_label,
+                    format!(
+                        "cannot create lockfile directory `{}`: {error}",
+                        parent.display()
+                    ),
+                )],
+                format,
+            );
+            return ExitCode::from(1);
+        }
+        if let Err(error) = std::fs::write(&lock_path, rendered) {
+            emit_invalid(
+                &[Diagnostic::error(
+                    "DADL_IO_ERROR",
+                    &lock_label,
+                    format!("cannot write lockfile `{}`: {error}", lock_path.display()),
+                )],
+                format,
+            );
+            return ExitCode::from(1);
+        }
+        lock_written = true;
+    }
+    if check_lock || (!write_lock && lock_path.is_file()) {
+        if !lock_path.is_file() {
+            emit_invalid(
+                &[Diagnostic::error(
+                    "DADL_LOCKFILE_MISMATCH",
+                    &lock_label,
+                    format!(
+                        "lockfile `{}` does not exist; run `dadl plugins --model ... --write-lock`",
+                        lock_path.display()
+                    ),
+                )],
+                format,
+            );
+            return ExitCode::from(1);
+        }
+        let lockfile = match Lockfile::load(&lock_path, &lock_label) {
+            Ok(lockfile) => lockfile,
+            Err(diagnostics) => {
+                emit_invalid(&diagnostics, format);
+                return ExitCode::from(1);
+            }
+        };
+        let diagnostics = lockfile.verify_resolved(&resolved, &lock_label);
+        if !diagnostics.is_empty() {
+            emit_invalid(&diagnostics, format);
+            return ExitCode::from(1);
+        }
+    }
     match format {
         OutputFormat::Human => {
             println!("Resolved plugins:");
@@ -1666,16 +1789,24 @@ fn run_plugins(model: Option<PathBuf>, format: OutputFormat, plugin_dirs: &[Path
                 );
             }
             println!("Lock hash: {}", resolved.lock_hash);
+            if lock_written {
+                println!("Lockfile written: {}", lock_path.display());
+            }
         }
-        OutputFormat::Json => println!(
-            "{}",
-            serde_json::to_string(&json!({
+        OutputFormat::Json => {
+            let mut report = json!({
                 "valid": true,
                 "plugins": resolved.plugins,
                 "lock_hash": resolved.lock_hash,
-            }))
-            .expect("resolved plugins are serializable")
-        ),
+            });
+            if lock_written {
+                report["lockfile"] = json!(lock_path.display().to_string());
+            }
+            println!(
+                "{}",
+                serde_json::to_string(&report).expect("resolved plugins are serializable")
+            );
+        }
     }
     ExitCode::SUCCESS
 }
@@ -1761,7 +1892,20 @@ fn main() -> ExitCode {
             directory,
             template,
         } => run_init(&directory, template),
-        Commands::Plugins { model, format } => run_plugins(model, format, &plugin_dirs),
+        Commands::Plugins {
+            model,
+            lockfile,
+            write_lock,
+            check_lock,
+            format,
+        } => run_plugins(
+            model,
+            format,
+            lockfile.as_deref(),
+            write_lock,
+            check_lock,
+            &plugin_dirs,
+        ),
         Commands::Plugin { command } => run_plugin_command(command),
         Commands::Migrate {
             path,

@@ -1,0 +1,93 @@
+{
+  "lock_version": 1,
+  "platform_version": "0.1.0",
+  "host_abi_version": "1.0.0",
+  "manifest_schema_version": 1,
+  "lock_hash": "sha256:d44dae36b093a60b9217f975bc5a3882bddbc488cd6c6be93e7782e4a249efa3",
+  "plugins": [
+    {
+      "id": "@dadl/plugin-html",
+      "version": "0.1.0",
+      "source": "standard",
+      "dadl": "^0.1",
+      "abi": "^1.0",
+      "manifest_version": 1
+    },
+    {
+      "id": "@dadl/plugin-site",
+      "version": "0.1.0",
+      "source": "standard",
+      "dadl": "^0.1",
+      "abi": "^1.0",
+      "manifest_version": 1,
+      "requires": [
+        {
+          "id": "@dadl/plugin-html",
+          "version": "^0.1"
+        }
+      ]
+    },
+    {
+      "id": "@dadl/plugin-docs",
+      "version": "0.1.0",
+      "source": "standard",
+      "dadl": "^0.1",
+      "abi": "^1.0",
+      "manifest_version": 1,
+      "requires": [
+        {
+          "id": "@dadl/plugin-html",
+          "version": "^0.1"
+        },
+        {
+          "id": "@dadl/plugin-site",
+          "version": "^0.1"
+        }
+      ]
+    },
+    {
+      "id": "@dadl/plugin-particle-wordmark",
+      "version": "0.1.0",
+      "source": "standard",
+      "dadl": "^0.1",
+      "abi": "^1.0",
+      "manifest_version": 1,
+      "requires": [
+        {
+          "id": "@dadl/plugin-html",
+          "version": "^0.1"
+        },
+        {
+          "id": "@dadl/plugin-site",
+          "version": "^0.1"
+        }
+      ]
+    },
+    {
+      "id": "@dadl/preset-site",
+      "version": "0.1.0",
+      "source": "standard",
+      "dadl": "^0.1",
+      "abi": "^1.0",
+      "manifest_version": 1,
+      "includes": [
+        {
+          "id": "@dadl/plugin-html",
+          "version": "^0.1"
+        },
+        {
+          "id": "@dadl/plugin-site",
+          "version": "^0.1"
+        },
+        {
+          "id": "@dadl/plugin-docs",
+          "version": "^0.1"
+        },
+        {
+          "id": "@dadl/plugin-particle-wordmark",
+          "version": "^0.1"
+        }
+      ]
+    }
+  ]
+}

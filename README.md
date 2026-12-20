@@ -342,8 +342,16 @@ node scripts/sdd-state.mjs check
 node scripts/check-change-size.mjs
 node scripts/backlog.mjs check
 node --test scripts/backlog.test.mjs
+cargo run -p dadl-cli -- plugins --model examples/issue-tracker/dadl.yaml --frozen
+cargo run -p dadl-cli -- plugins --model examples/website/dadl.yaml --frozen
 npx --yes @fission-ai/openspec@1.15.0 validate --all --strict --no-interactive
 ```
+
+Plugin lockfiles: `dadl.lock` beside a model pins resolved plugins, platform/ABI/manifest
+schema versions, dependency constraints, config, permissions, and artifact integrity.
+Generate/update with `dadl plugins --model <model> --write-lock`; `--frozen`/`--check-lock`
+verifies without writing; `dadl check`/`build`/`dev` and runtime `load_model` verify a
+sibling lockfile automatically when present.
 
 Centralized backlog: edit `docs/backlog.json` (single canonical source with `en`/`ru`
 text and statuses/dependencies), then run `node scripts/backlog.mjs render` (or

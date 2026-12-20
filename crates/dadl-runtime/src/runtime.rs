@@ -4,6 +4,7 @@ use crate::metrics::Metrics;
 use crate::security::{RateLimiter, SecurityOptions, validate_cors_origins};
 use dadl_analyzer::check_document;
 use dadl_data::{ApplyOptions, DataValue, SchemaPlanner, SchemaState, StoragePort};
+use dadl_kernel::{Lockfile, default_lockfile_path};
 use dadl_model::ApplicationModel;
 use dadl_parser::DocumentFormat;
 use std::collections::{BTreeMap, BTreeSet};
@@ -233,6 +234,9 @@ impl Runtime {
                     let Ok(model) = load_model_str(&source, format) else {
                         continue;
                     };
+                    if verify_model_lockfile(&path, &model).is_err() {
+                        continue;
+                    }
                     let runtime = Runtime { inner };
                     let _ = runtime.reload_model(model).await;
                 }
@@ -531,7 +535,24 @@ pub fn load_model(path: &Path) -> Result<ApplicationModel, RuntimeError> {
     })?;
     let source = std::fs::read_to_string(path)
         .map_err(|error| RuntimeError::Io(format!("cannot read `{}`: {error}", path.display())))?;
-    load_model_str(&source, format)
+    let model = load_model_str(&source, format)?;
+    verify_model_lockfile(path, &model)?;
+    Ok(model)
+}
+
+fn verify_model_lockfile(path: &Path, model: &ApplicationModel) -> Result<(), RuntimeError> {
+    let lock_path = default_lockfile_path(path);
+    if !lock_path.is_file() {
+        return Ok(());
+    }
+    let label = lock_path.display().to_string();
+    let lockfile = Lockfile::load(&lock_path, &label).map_err(RuntimeError::InvalidModel)?;
+    let diagnostics = lockfile.verify_model(model, &label);
+    if diagnostics.is_empty() {
+        Ok(())
+    } else {
+        Err(RuntimeError::InvalidModel(diagnostics))
+    }
 }
 
 /// Load and analyze a DADL model from source text.

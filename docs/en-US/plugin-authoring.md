@@ -96,14 +96,19 @@ entries, unsafe/missing entries, malformed integrity, digest mismatches, invalid
 modules, and invalid semver/platform compatibility with `DADL_INVALID_PLUGIN`
 diagnostics under `external.<manifest>...` paths.
 
-Resolved plugin lock lines include canonical permissions and integrity:
+Resolved plugin lock lines include contract versions, dependency constraints,
+permissions, and integrity:
 
 ```text
-@acme/my-plugin@0.1.0#permissions=filesystem[read:data/config.txt];network[http:api.example.com];environment[MY_PLUGIN_TOKEN]#integrity=sha256:...
+@acme/my-plugin@0.1.0#dadl=^0.1#abi=^1.0#manifest_version=1#requires=@dadl/plugin-site@^0.1#permissions=filesystem[read:data/config.txt];network[http:api.example.com];environment[MY_PLUGIN_TOKEN]#integrity=sha256:...
 ```
 
-Changing any permission, config, or artifact digest changes the deterministic
-`lock_hash` from `dadl plugins --model ...`.
+Changing the platform/ABI version, dependency constraints, permission, config, or
+artifact digest changes the deterministic lock hash and `dadl.lock`. Write/update the
+sibling lockfile with `dadl plugins --model <model> --write-lock`, verify it in CI with
+`--frozen`/`--check-lock` (optionally `--lockfile <path>`), and rely on automatic
+verification in `dadl check`/`build`/`dev` and runtime `load_model` when a sibling
+`dadl.lock` exists.
 
 ## WASM host ABI
 

@@ -16,6 +16,7 @@ dadl-data-postgres.workspace = true
 dadl-dependencies.workspace = true
 dadl-devtools.workspace = true
 dadl-expressions.workspace = true
+dadl-kernel.workspace = true
 dadl-model.workspace = true
 dadl-parser.workspace = true
 native-tls.workspace = true

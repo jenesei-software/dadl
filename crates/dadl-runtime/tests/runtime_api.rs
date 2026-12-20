@@ -24,6 +24,34 @@ fn issue_tracker_model() -> dadl_model::ApplicationModel {
     load_model(&example_path()).expect("load issue tracker example")
 }
 
+#[test]
+fn runtime_load_model_verifies_sibling_lockfile() {
+    let workspace = Path::new(env!("CARGO_MANIFEST_DIR")).join("../..");
+    let source_model = workspace.join("examples/issue-tracker/dadl.yaml");
+    let source_lock = workspace.join("examples/issue-tracker/dadl.lock");
+    let nanos = std::time::SystemTime::now()
+        .duration_since(std::time::UNIX_EPOCH)
+        .expect("clock")
+        .as_nanos();
+    let dir =
+        std::env::temp_dir().join(format!("dadl-runtime-lock-{}-{nanos}", std::process::id()));
+    std::fs::create_dir_all(&dir).unwrap();
+    let model_path = dir.join("dadl.yaml");
+    let lock_path = dir.join("dadl.lock");
+    std::fs::copy(&source_model, &model_path).unwrap();
+    std::fs::copy(&source_lock, &lock_path).unwrap();
+    assert!(load_model(&model_path).is_ok());
+    let lock = std::fs::read_to_string(&lock_path).unwrap();
+    std::fs::write(
+        &lock_path,
+        lock.replace("\"lock_hash\"", "\"lock_hash_bad\""),
+    )
+    .unwrap();
+    let error = load_model(&model_path).expect_err("bad lockfile rejected");
+    assert!(matches!(error, RuntimeError::InvalidModel(_)));
+    let _ = std::fs::remove_dir_all(dir);
+}
+
 async fn setup_issue_tracker() -> Runtime {
     Runtime::new(
         Box::new(InMemoryStorage::new()),

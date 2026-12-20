@@ -319,6 +319,147 @@ fn plugins_loads_external_manifest_directory_and_reports_integrity() {
 }
 
 #[test]
+fn plugins_writes_checks_and_verifies_lockfile() {
+    let nanos = SystemTime::now()
+        .duration_since(UNIX_EPOCH)
+        .expect("clock")
+        .as_nanos();
+    let dir = std::env::temp_dir().join(format!("dadl-lock-cli-{}-{nanos}", std::process::id()));
+    std::fs::create_dir_all(&dir).unwrap();
+    let model = dir.join("dadl.yaml");
+    let out = dir.join("dist");
+    std::fs::write(
+        &model,
+        r#"version: 1
+application:
+  id: lock-demo
+  name: Lock Demo
+plugins:
+  - "@dadl/preset-site"
+site:
+  pages:
+    home:
+      body:
+        - element: p
+          text: Home
+  routes:
+    - path: /
+      page: home
+"#,
+    )
+    .unwrap();
+    let model_arg = model.to_string_lossy().into_owned();
+    let lock_path = dir.join("dadl.lock");
+    let custom_lock = dir.join("custom.lock");
+
+    let written = run(&[
+        "plugins",
+        "--model",
+        &model_arg,
+        "--write-lock",
+        "--format",
+        "json",
+    ]);
+    assert_eq!(written.status.code(), Some(0), "{}", stderr(&written));
+    let report: Value = serde_json::from_str(&stdout(&written)).unwrap();
+    assert_eq!(report["valid"], true);
+    assert_eq!(report["lockfile"], lock_path.to_string_lossy().as_ref());
+    assert!(lock_path.is_file());
+    let lock: Value = serde_json::from_str(&std::fs::read_to_string(&lock_path).unwrap()).unwrap();
+    assert_eq!(lock["lock_version"], 1);
+    assert_eq!(lock["platform_version"], dadl_kernel::PLATFORM_VERSION);
+    assert_eq!(lock["host_abi_version"], dadl_kernel::HOST_ABI_VERSION);
+    assert_eq!(
+        lock["manifest_schema_version"],
+        dadl_kernel::MANIFEST_SCHEMA_VERSION
+    );
+    assert!(lock["lock_hash"].as_str().unwrap().starts_with("sha256:"));
+    assert_eq!(lock["plugins"][0]["id"], "@dadl/plugin-html");
+
+    for flag in ["--check-lock", "--frozen"] {
+        let checked = run(&["plugins", "--model", &model_arg, flag, "--format", "json"]);
+        assert_eq!(checked.status.code(), Some(0), "{}", stderr(&checked));
+        let report: Value = serde_json::from_str(&stdout(&checked)).unwrap();
+        assert_eq!(report["valid"], true);
+    }
+
+    let check = run(&["check", &model_arg, "--format", "json"]);
+    assert_eq!(check.status.code(), Some(0), "{}", stderr(&check));
+    let built = run(&[
+        "build",
+        &model_arg,
+        "--out",
+        &out.to_string_lossy(),
+        "--format",
+        "json",
+    ]);
+    assert_eq!(built.status.code(), Some(0), "{}", stderr(&built));
+
+    // Tampered lockfile fails frozen/check/build before output writes.
+    let original_lock = std::fs::read_to_string(&lock_path).unwrap();
+    let tampered = original_lock.replace("\"version\": \"0.1.0\"", "\"version\": \"9.9.9\"");
+    std::fs::write(&lock_path, tampered).unwrap();
+    let frozen = run(&[
+        "plugins", "--model", &model_arg, "--frozen", "--format", "json",
+    ]);
+    assert_eq!(frozen.status.code(), Some(1));
+    let report: Value = serde_json::from_str(&stdout(&frozen)).unwrap();
+    assert!(report["diagnostics"].as_array().unwrap().iter().any(|d| {
+        d["code"] == "DADL_INVALID_LOCKFILE" && d["path"].as_str().unwrap().ends_with(".lock_hash")
+    }));
+    let check_stale = run(&["check", &model_arg, "--format", "json"]);
+    assert_eq!(check_stale.status.code(), Some(1));
+    let out_invalid = dir.join("dist-invalid");
+    let build_stale = run(&[
+        "build",
+        &model_arg,
+        "--out",
+        &out_invalid.to_string_lossy(),
+        "--format",
+        "json",
+    ]);
+    assert_eq!(build_stale.status.code(), Some(1));
+    assert!(!out_invalid.exists());
+
+    // Missing lockfile fails frozen but is allowed for normal check without a lock.
+    std::fs::remove_file(&lock_path).unwrap();
+    let frozen_missing = run(&["plugins", "--model", &model_arg, "--frozen"]);
+    assert_eq!(frozen_missing.status.code(), Some(1));
+    assert!(stderr(&frozen_missing).contains("DADL_LOCKFILE_MISMATCH"));
+    let check_no_lock = run(&["check", &model_arg, "--format", "json"]);
+    assert_eq!(check_no_lock.status.code(), Some(0));
+
+    // Custom lock path works and does not create the default sibling file.
+    let custom = run(&[
+        "plugins",
+        "--model",
+        &model_arg,
+        "--lockfile",
+        &custom_lock.to_string_lossy(),
+        "--write-lock",
+    ]);
+    assert_eq!(custom.status.code(), Some(0), "{}", stderr(&custom));
+    assert!(custom_lock.is_file());
+    assert!(!lock_path.exists());
+    let custom_check = run(&[
+        "plugins",
+        "--model",
+        &model_arg,
+        "--lockfile",
+        &custom_lock.to_string_lossy(),
+        "--check-lock",
+    ]);
+    assert_eq!(
+        custom_check.status.code(),
+        Some(0),
+        "{}",
+        stderr(&custom_check)
+    );
+
+    let _ = std::fs::remove_dir_all(dir);
+}
+
+#[test]
 fn plugins_reports_unknown_plugin_and_fails_nonzero() {
     let path = temp_model(
         "unknown",

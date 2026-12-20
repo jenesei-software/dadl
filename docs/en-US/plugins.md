@@ -111,7 +111,15 @@ Implemented kernel slice (`crates/dadl-kernel`, `crates/dadl-standard-plugins`,
 - resolution expands includes/requires with dependencies before dependents, checks
   versioned dependency constraints transitively against the active manifest (reporting
   conflicts as `DADL_INVALID_PLUGIN`), and emits a deterministic `sha256:` lock hash over
-  ordered id/version/config/permissions/integrity lines;
+  platform/ABI/manifest-schema versions plus ordered plugin id/version/dadl/abi/
+  dependency constraints/config/permissions/integrity lines;
+- `dadl.lock` (default beside the model) is a versioned JSON lockfile (`lock_version: 1`)
+  storing platform/ABI/schema versions, `lock_hash`, and ordered plugin entries
+  (`id`, `version`, `source`, `dadl`, `abi`, `manifest_version`, `includes`, `requires`,
+  `config`, `permissions`, `entry`, `integrity`). `dadl plugins --model <path>
+  --write-lock` writes/updates it (`--lockfile <path>` overrides location),
+  `--check-lock`/`--frozen` verifies it without writing, and `dadl check`/`build`/`dev`
+  plus runtime `load_model` automatically verify a sibling lockfile when present;
 - model validation is capability-gated: a bare `version`+`application` envelope is
   valid, feature sections without enabled providers fail with
   `DADL_MISSING_CAPABILITY` naming provider/preset plugins, and existing section

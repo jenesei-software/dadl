@@ -35,6 +35,8 @@ jobs:
       - run: cargo fmt --all -- --check
       - run: cargo clippy --workspace --all-targets -- -D warnings
       - run: cargo test --workspace
+      - run: cargo run -p dadl-cli -- plugins --model examples/issue-tracker/dadl.yaml --frozen
+      - run: cargo run -p dadl-cli -- plugins --model examples/website/dadl.yaml --frozen
       - name: Run TLS PostgreSQL verify-full test
         shell: bash
         run: |

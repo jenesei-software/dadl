@@ -24,6 +24,8 @@ cargo run -p dadl-cli -- plugins
 cargo run -p dadl-cli -- plugins --format json
 cargo run -p dadl-cli -- plugins --model examples/issue-tracker/dadl.yaml
 cargo run -p dadl-cli -- plugins --model examples/issue-tracker/dadl.yaml --format json
+cargo run -p dadl-cli -- plugins --model examples/issue-tracker/dadl.yaml --write-lock
+cargo run -p dadl-cli -- plugins --model examples/issue-tracker/dadl.yaml --frozen
 ```
 
 Все команды, поддерживающие плагины (`check`, `build`, `plugins`, `inspect`,
@@ -40,10 +42,14 @@ cargo run -p dadl-cli -- plugins --model examples/issue-tracker/dadl.yaml --form
 для внешних плагинов); JSON выводит `{ "plugins": [manifest...] }`. С `--model`
 разбирается документ модели, а его объявления `plugins` разрешаются относительно
 стандартного реестра (развёртывание пресетов/зависимостей), и вывод включает
-разрешённые плагины и `lock_hash` (`sha256:...` по упорядоченным данным
-id/version/config). Ошибки разрешения печатают диагностики (в человекочитаемом
-режиме путь/сообщение/код либо JSON `{valid:false,diagnostics}`) и завершаются с
-кодом `1`.
+разрешённые плагины и `lock_hash` (`sha256:...` по версиям платформы/ABI/схемы,
+ограничениям зависимостей и упорядоченным данным id/version/config/permissions/
+integrity). С `--model` флаг `--write-lock` записывает/обновляет `dadl.lock` рядом с
+моделью (или по `--lockfile <path>`), `--check-lock` (алиас `--frozen`) требует
+актуальный валидный lock-файл без записи, а существующий соседний `dadl.lock`
+автоматически проверяется в `dadl plugins --model`, `check`, `build`, `dev` и рантайме
+`load_model`. Ошибки разрешения/lock печатают диагностики (в человекочитаемом режиме
+путь/сообщение/код либо JSON `{valid:false,diagnostics}`) и завершаются с кодом `1`.
 
 ## `dadl build` — вывод статического сайта
 

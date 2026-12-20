@@ -9,14 +9,15 @@ breakpoint debugger (X-01), web runtime themes/custom components/nested
 layouts/permission hints (X-03), website docs experience (search, Mermaid, route
 metadata), bilingual English/Russian structured docs portal with grouped
 navigation/language switch in the docs plugin and website, static site/docs
-`base_path`/`--base-path` subpath hosting for GitHub project Pages, and centralized
-canonical backlog in `docs/backlog.json` generating the localized roadmap pages.
+`base_path`/`--base-path` subpath hosting for GitHub project Pages, centralized
+canonical backlog in `docs/backlog.json`, plugin version contracts/ABI/dependency
+constraints (P-09), and persisted plugin lockfiles with frozen verification (P-10).
 Remaining backlog is the larger platform item P-04 (external JS/TS UI plugin host /
-process plugins / physical plugin crate split), plugin versioning/lockfile contracts
-P-09/P-10, X-01 follow-ups X-06 (cross-file imports), X-07 (stdio JSON-RPC LSP
-server), X-08 (expression/workflow stepping debugger), optional pixel screenshot diff
-(Q-02), plus optional follow-ups noted in rows. Behavior changes still start as
-OpenSpec `sdd-loop` changes before implementation.
+process plugins / physical plugin crate split), X-01 follow-ups X-06 (cross-file
+imports), X-07 (stdio JSON-RPC LSP server), X-08 (expression/workflow stepping
+debugger), optional pixel screenshot diff (Q-02), plus optional follow-ups noted in
+rows. Behavior changes still start as OpenSpec `sdd-loop` changes before
+implementation.
 
 ## Backlog
 
@@ -33,7 +34,7 @@ OpenSpec `sdd-loop` changes before implementation.
 | P-07 | Done | External plugin loading/sandbox (WASM runtime plugins, capability permissions, integrity) | Complete: `--plugin-dir`, JSON manifests, SHA-256 integrity, fuel/memory-limited WASM validate/render hooks, permission-gated env/fs read imports, and network host import `dadl.http_get` (`network` `http:<host\|*>`, timeouts/16KiB bound, denied hosts fail before connect) via `add-external-plugin-manifests`, `add-wasm-plugin-runtime`, and `expose-wasm-network-host-import` |
 | P-08 | Done | Standard plugin docs, templates, scaffolding for plugin authors | Done in `add-plugin-scaffolding` (`docs/plugin-authoring.md`, `dadl plugin init <dir> [--id]`, `dadl plugin build <dir>`, scaffold manifest/WAT/WASM/model/README + tests) |
 | P-09 | Done | Plugin version contracts and ABI compatibility | Done in `add-plugin-version-contracts`: centralized `PLATFORM_VERSION`/`KERNEL_VERSION`/`HOST_ABI_VERSION`/`MANIFEST_SCHEMA_VERSION` constants and requirement helpers, required manifest `manifest_version`/`abi` validation, versioned `requires`/`includes` constraints with transitive conflict diagnostics, standard/scaffold version sourcing, and tests/docs. |
-| P-10 | Planned | Plugin lockfile and frozen verification | Planned: versioned `dadl.lock` with platform/ABI/dependency graph/permissions/integrity, deterministic hash, write/check/frozen CLI commands, and runtime lock verification against loaded plugins. |
+| P-10 | Done | Plugin lockfile and frozen verification | Done in `add-plugin-lockfile`: versioned `dadl.lock` JSON (platform/ABI/manifest schema, lock_hash, ordered plugin entries with dadl/abi/deps/config/permissions/entry/integrity), expanded lock hash, `dadl plugins --lockfile/--write-lock/--check-lock/--frozen`, automatic sibling lock verification in check/build/dev and runtime `load_model`, checked-in example locks, CI frozen checks, tests/docs. |
 
 ### Data Engine / PostgreSQL (P1–P2)
 
@@ -78,16 +79,17 @@ OpenSpec `sdd-loop` changes before implementation.
 
 ## Recommended next step
 
-All P-01–P-03/P-05–P-08, D-01–D-06, R-01–R-05, and X-01–X-05 items are implemented,
-including name-derived schema adoption, query projection pushdown, targeted Postgres
-materialized evaluation, Studio schema migrations, Studio multi-file
-workspace/save/autocomplete/breakpoint debugger, web runtime themes/custom
+All P-01?P-03/P-05?P-10, D-01?D-06, R-01?R-05, and X-01?X-05 items are implemented,
+including plugin version contracts/ABI dependency constraints, persisted dadl.lock
+generation/frozen/auto verification, name-derived schema adoption, query projection
+pushdown, targeted Postgres materialized evaluation, Studio schema migrations, Studio
+multi-file workspace/save/autocomplete/breakpoint debugger, web runtime themes/custom
 components/nested layouts/permission hints, hosted OIDC redirect/exchange, website
 metadata/search/Mermaid, bilingual docs portal, base-path subpath hosting, centralized
 backlog generation, and policy metrics. Remaining larger item is P-04 (external JS/TS
 UI plugin host/process plugins/physical runtime plugin crate split), followed by the
-planned plugin version contracts P-09 and lockfile P-10, then the bounded X-01
-follow-ups X-06 cross-file imports, X-07 stdio JSON-RPC LSP server, and X-08
-expression/workflow stepping debugger, plus optional Q-02 pixel screenshot diff. The
-landing model remains the acceptance test for plugin boundaries: if it cannot describe
-the current site without kernel special cases, the plugin boundaries are wrong.
+bounded X-01 follow-ups X-06 cross-file imports, X-07 stdio JSON-RPC LSP server, and
+X-08 expression/workflow stepping debugger, plus optional Q-02 pixel screenshot diff.
+The landing model remains the acceptance test for plugin boundaries: if it cannot
+describe the current site without kernel special cases, the plugin boundaries are
+wrong.

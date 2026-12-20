@@ -1,6 +1,7 @@
 //! Plugin-first DADL kernel: manifests, capability resolution, and lock metadata.
 
 mod external;
+mod lockfile;
 
 use dadl_model::{
     ApplicationModel, Diagnostic, EntityModel, PermissionsModel, ViewsModel, WorkflowModel,
@@ -19,6 +20,7 @@ pub use external::{
     ExternalPluginPackage, load_external_plugin_dir, load_external_plugin_manifest,
     sha256_integrity,
 };
+pub use lockfile::{LOCKFILE_SCHEMA_VERSION, LockedPlugin, Lockfile, default_lockfile_path};
 
 /// DADL platform/kernel release version (single source of truth from the crate version).
 pub const PLATFORM_VERSION: &str = env!("CARGO_PKG_VERSION");
@@ -312,6 +314,9 @@ pub struct PluginDeclaration {
 pub struct ResolvedPlugin {
     pub id: String,
     pub version: String,
+    pub dadl: String,
+    pub abi: String,
+    pub manifest_version: u32,
     pub description: String,
     #[serde(flatten)]
     pub capabilities: PluginCapabilities,
@@ -321,6 +326,8 @@ pub struct ResolvedPlugin {
     pub requires: Vec<PluginDependency>,
     #[serde(default, skip_serializing_if = "PluginPermissions::is_empty")]
     pub permissions: PluginPermissions,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub entry: Option<String>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub integrity: Option<String>,
     #[serde(skip_serializing_if = "Option::is_none")]
@@ -791,11 +798,15 @@ impl PluginRegistry {
         state.plugins.push(ResolvedPlugin {
             id: manifest.id.clone(),
             version: manifest.version.clone(),
+            dadl: manifest.dadl.clone(),
+            abi: manifest.abi.clone(),
+            manifest_version: manifest.manifest_version,
             description: manifest.description.clone(),
             capabilities: manifest.capabilities.clone(),
             includes: manifest.includes.clone(),
             requires: manifest.requires.clone(),
             permissions: manifest.permissions.clone(),
+            entry: manifest.entry.clone(),
             integrity: manifest.integrity.clone(),
             config,
         });
@@ -818,12 +829,60 @@ struct ResolveState {
     visiting: Vec<String>,
 }
 
+pub(crate) fn lock_lines_from_plugins(plugins: &[LockedPlugin]) -> Vec<String> {
+    plugins.iter().map(LockedPlugin::lock_line).collect()
+}
+
+pub(crate) fn lock_hash_from_lines(lock_lines: &[String]) -> String {
+    let mut hasher = Sha256::new();
+    hasher.update(
+        format!(
+            "platform={PLATFORM_VERSION}\nabi={HOST_ABI_VERSION}\nmanifest_schema={MANIFEST_SCHEMA_VERSION}\n"
+        )
+        .as_bytes(),
+    );
+    hasher.update(lock_lines.join("\n").as_bytes());
+    let digest = hasher.finalize();
+    format!(
+        "sha256:{}",
+        digest
+            .iter()
+            .map(|byte| format!("{byte:02x}"))
+            .collect::<String>()
+    )
+}
+
 fn finalize_resolution(state: ResolveState) -> ResolvedPlugins {
     let lock_lines: Vec<String> = state
         .plugins
         .iter()
         .map(|plugin| {
-            let mut line = format!("{}@{}", plugin.id, plugin.version);
+            let mut line = format!(
+                "{}@{}#dadl={}#abi={}#manifest_version={}",
+                plugin.id, plugin.version, plugin.dadl, plugin.abi, plugin.manifest_version
+            );
+            if !plugin.includes.is_empty() {
+                line.push_str(&format!(
+                    "#includes={}",
+                    plugin
+                        .includes
+                        .iter()
+                        .map(PluginDependency::label)
+                        .collect::<Vec<_>>()
+                        .join(",")
+                ));
+            }
+            if !plugin.requires.is_empty() {
+                line.push_str(&format!(
+                    "#requires={}",
+                    plugin
+                        .requires
+                        .iter()
+                        .map(PluginDependency::label)
+                        .collect::<Vec<_>>()
+                        .join(",")
+                ));
+            }
             if let Some(config) = &plugin.config {
                 line.push_str(&format!("#config={}", canonical_json(config)));
             }
@@ -836,16 +895,7 @@ fn finalize_resolution(state: ResolveState) -> ResolvedPlugins {
             line
         })
         .collect();
-    let mut hasher = Sha256::new();
-    hasher.update(lock_lines.join("\n").as_bytes());
-    let digest = hasher.finalize();
-    let lock_hash = format!(
-        "sha256:{}",
-        digest
-            .iter()
-            .map(|byte| format!("{byte:02x}"))
-            .collect::<String>()
-    );
+    let lock_hash = lock_hash_from_lines(&lock_lines);
     ResolvedPlugins {
         plugins: state.plugins,
         lock_hash,

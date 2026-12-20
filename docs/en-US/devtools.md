@@ -23,6 +23,8 @@ cargo run -p dadl-cli -- plugins
 cargo run -p dadl-cli -- plugins --format json
 cargo run -p dadl-cli -- plugins --model examples/issue-tracker/dadl.yaml
 cargo run -p dadl-cli -- plugins --model examples/issue-tracker/dadl.yaml --format json
+cargo run -p dadl-cli -- plugins --model examples/issue-tracker/dadl.yaml --write-lock
+cargo run -p dadl-cli -- plugins --model examples/issue-tracker/dadl.yaml --frozen
 ```
 
 All plugin-aware commands (`check`, `build`, `plugins`, `inspect`, `graph`, `eval`,
@@ -37,9 +39,13 @@ sections/includes/requires (plus `permissions`/`integrity` for external plugins)
 emits `{ "plugins": [manifest...] }`. With `--model`,
 the model document is parsed and its `plugins` declarations are resolved against the
 standard registry (preset/dependency expansion) and output includes resolved plugins
-and `lock_hash` (`sha256:...` over ordered id/version/config material). Resolution
-errors print diagnostics (human path/message/code or JSON `{valid:false,diagnostics}`)
-and exit `1`.
+and `lock_hash` (`sha256:...` over platform/ABI/schema versions, dependency constraints,
+and ordered plugin id/version/config/permissions/integrity material). With `--model`,
+`--write-lock` writes/updates `dadl.lock` beside the model (or at `--lockfile <path>`),
+`--check-lock` (alias `--frozen`) requires a current valid lockfile without writing, and
+an existing sibling `dadl.lock` is verified automatically by `dadl plugins --model`,
+`check`, `build`, `dev`, and runtime `load_model`. Resolution/lock errors print
+diagnostics (human path/message/code or JSON `{valid:false,diagnostics}`) and exit `1`.
 
 ## `dadl build` — static site output
 

@@ -110,8 +110,16 @@ CLI `dadl plugins`):
   сообщают диагностику с привязкой к пути (`DADL_UNKNOWN_PLUGIN`/`DADL_INVALID_PLUGIN`);
 - разрешение разворачивает includes/requires с зависимостями перед зависимыми, транзитивно
   проверяет версионные ограничения зависимостей против активного манифеста (конфликты сообщаются
-  как `DADL_INVALID_PLUGIN`) и выдаёт детерминированный хеш lock-файла `sha256:` по упорядоченным
-  строкам id/version/config/permissions/integrity;
+  как `DADL_INVALID_PLUGIN`) и выдаёт детерминированный хеш lock-файла `sha256:` по версиям
+  платформы/ABI/схемы манифеста плюс упорядоченным строкам плагинов
+  id/version/dadl/abi/ограничения зависимостей/config/permissions/integrity;
+- `dadl.lock` (по умолчанию рядом с моделью) — версионированный JSON lock-файл
+  (`lock_version: 1`) с версиями платформы/ABI/схемы, `lock_hash` и упорядоченными записями
+  плагинов (`id`, `version`, `source`, `dadl`, `abi`, `manifest_version`, `includes`,
+  `requires`, `config`, `permissions`, `entry`, `integrity`). `dadl plugins --model <path>
+  --write-lock` записывает/обновляет его (`--lockfile <path>` меняет путь),
+  `--check-lock`/`--frozen` проверяет без записи, а `dadl check`/`build`/`dev` и рантайм
+  `load_model` автоматически проверяют соседний lock-файл, если он существует;
 - валидация модели управляется возможностями: голая оболочка `version`+`application`
   валидна, секции функций без включённых провайдеров завершаются с
   `DADL_MISSING_CAPABILITY`, называя плагины-провайдеры/пресеты, а существующие валидаторы секций запускаются только для включённых/объявленных секций;
