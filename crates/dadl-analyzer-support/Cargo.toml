@@ -1,0 +1,9 @@
+[package]
+name = "dadl-analyzer-support"
+version.workspace = true
+edition.workspace = true
+
+[dependencies]
+dadl-expressions.workspace = true
+dadl-model.workspace = true
+dadl-parser.workspace = true

@@ -3,11 +3,19 @@
 //! The bare `dadl-kernel` crate ships no standard plugins; applications and tools opt
 //! into this package explicitly to enable the standard application capabilities.
 
-use dadl_kernel::{PluginManifest, PluginRegistry};
+use dadl_kernel::{Plugin, PluginManifest, PluginRegistry, SectionContribution};
+use std::sync::Arc;
+
+mod sections;
+use sections::SectionAnalysis;
 
 /// Standard entity, field, computed expression, and dependency model plugin.
 pub mod data_core {
-    use dadl_kernel::PluginManifest;
+    use super::*;
+    use dadl_analyzer_support::AnalysisContext;
+    use dadl_model::{ApplicationModel, Diagnostic};
+    use dadl_parser::RawValue;
+    use std::collections::BTreeSet;
 
     pub const ID: &str = "@dadl/plugin-data-core";
 
@@ -20,11 +28,52 @@ pub mod data_core {
             &["entities"],
         )
     }
+
+    pub struct DataCorePlugin;
+
+    impl Plugin for DataCorePlugin {
+        fn manifest(&self) -> PluginManifest {
+            manifest()
+        }
+
+        fn compile_section(
+            &self,
+            section: &str,
+            root: &RawValue,
+            _model: &ApplicationModel,
+            diagnostics: &mut Vec<Diagnostic>,
+        ) -> Option<SectionContribution> {
+            if section != "entities" {
+                return None;
+            }
+            let mut declared_entities = BTreeSet::new();
+            if let Some(entities) = root.get("entities")
+                && let Some(entries) = entities.as_mapping()
+            {
+                for (name, _) in entries {
+                    declared_entities.insert(name.clone());
+                }
+            }
+            let mut context = AnalysisContext::new();
+            let entities = context.validate_entities(root.get("entities"), &declared_entities);
+            diagnostics.extend(context.into_diagnostics());
+            Some(SectionContribution::Entities(entities))
+        }
+
+        fn validate_model(&self, model: &ApplicationModel, diagnostics: &mut Vec<Diagnostic>) {
+            let mut context = AnalysisContext::new();
+            context.validate_computed_fields(model);
+            diagnostics.extend(context.into_diagnostics());
+        }
+    }
 }
 
 /// Standard role/record/field permission policy plugin.
 pub mod permissions {
-    use dadl_kernel::PluginManifest;
+    use super::*;
+    use dadl_analyzer_support::AnalysisContext;
+    use dadl_model::{ApplicationModel, Diagnostic};
+    use dadl_parser::RawValue;
 
     pub const ID: &str = "@dadl/plugin-permissions";
 
@@ -38,11 +87,39 @@ pub mod permissions {
         )
         .with_requires(&["@dadl/plugin-data-core"])
     }
+
+    pub struct PermissionsPlugin;
+
+    impl Plugin for PermissionsPlugin {
+        fn manifest(&self) -> PluginManifest {
+            manifest()
+        }
+
+        fn compile_section(
+            &self,
+            section: &str,
+            root: &RawValue,
+            model: &ApplicationModel,
+            diagnostics: &mut Vec<Diagnostic>,
+        ) -> Option<SectionContribution> {
+            if section != "permissions" {
+                return None;
+            }
+            let mut context = AnalysisContext::new();
+            let permissions =
+                context.validate_permissions(root.get("permissions"), &model.entities);
+            diagnostics.extend(context.into_diagnostics());
+            Some(SectionContribution::Permissions(permissions))
+        }
+    }
 }
 
 /// Standard state-machine workflow, guard, and audit plugin.
 pub mod workflows {
-    use dadl_kernel::PluginManifest;
+    use super::*;
+    use dadl_analyzer_support::AnalysisContext;
+    use dadl_model::{ApplicationModel, Diagnostic};
+    use dadl_parser::RawValue;
 
     pub const ID: &str = "@dadl/plugin-workflows";
 
@@ -56,11 +133,42 @@ pub mod workflows {
         )
         .with_requires(&["@dadl/plugin-data-core"])
     }
+
+    pub struct WorkflowsPlugin;
+
+    impl Plugin for WorkflowsPlugin {
+        fn manifest(&self) -> PluginManifest {
+            manifest()
+        }
+
+        fn compile_section(
+            &self,
+            section: &str,
+            root: &RawValue,
+            model: &ApplicationModel,
+            diagnostics: &mut Vec<Diagnostic>,
+        ) -> Option<SectionContribution> {
+            if section != "workflows" {
+                return None;
+            }
+            let mut context = AnalysisContext::new();
+            let workflows = context.validate_workflows(
+                root.get("workflows"),
+                &model.entities,
+                model.permissions.is_some(),
+            );
+            diagnostics.extend(context.into_diagnostics());
+            Some(SectionContribution::Workflows(workflows))
+        }
+    }
 }
 
 /// Standard declarative views plugin.
 pub mod views {
-    use dadl_kernel::PluginManifest;
+    use super::*;
+    use dadl_analyzer_support::AnalysisContext;
+    use dadl_model::{ApplicationModel, Diagnostic};
+    use dadl_parser::RawValue;
 
     pub const ID: &str = "@dadl/plugin-views";
 
@@ -73,6 +181,30 @@ pub mod views {
             &["views"],
         )
         .with_requires(&["@dadl/plugin-data-core"])
+    }
+
+    pub struct ViewsPlugin;
+
+    impl Plugin for ViewsPlugin {
+        fn manifest(&self) -> PluginManifest {
+            manifest()
+        }
+
+        fn compile_section(
+            &self,
+            section: &str,
+            root: &RawValue,
+            model: &ApplicationModel,
+            diagnostics: &mut Vec<Diagnostic>,
+        ) -> Option<SectionContribution> {
+            if section != "views" {
+                return None;
+            }
+            let mut context = AnalysisContext::new();
+            let views = context.validate_views(root.get("views"), &model.entities);
+            diagnostics.extend(context.into_diagnostics());
+            Some(SectionContribution::Views(views))
+        }
     }
 }
 
@@ -121,11 +253,21 @@ pub fn standard_manifests() -> Vec<PluginManifest> {
 /// Build a kernel registry populated with the standard plugin manifests and hooks.
 pub fn standard_registry() -> PluginRegistry {
     let mut registry = PluginRegistry::new();
-    for manifest in app_manifests() {
-        registry
-            .register(manifest)
-            .expect("standard plugin manifests are valid");
-    }
+    registry
+        .register_plugin(Arc::new(data_core::DataCorePlugin))
+        .expect("standard plugin manifests are valid");
+    registry
+        .register_plugin(Arc::new(permissions::PermissionsPlugin))
+        .expect("standard plugin manifests are valid");
+    registry
+        .register_plugin(Arc::new(workflows::WorkflowsPlugin))
+        .expect("standard plugin manifests are valid");
+    registry
+        .register_plugin(Arc::new(views::ViewsPlugin))
+        .expect("standard plugin manifests are valid");
+    registry
+        .register(presets::preset_app())
+        .expect("standard plugin manifests are valid");
     dadl_plugin_site::register(&mut registry).expect("site plugin manifests are valid");
     dadl_plugin_docs::register(&mut registry).expect("docs plugin manifests are valid");
     dadl_plugin_wordmark::register(&mut registry).expect("wordmark plugin manifests are valid");

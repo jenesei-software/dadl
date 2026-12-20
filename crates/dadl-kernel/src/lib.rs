@@ -2,7 +2,9 @@
 
 mod external;
 
-use dadl_model::Diagnostic;
+use dadl_model::{
+    ApplicationModel, Diagnostic, EntityModel, PermissionsModel, ViewsModel, WorkflowModel,
+};
 use dadl_parser::RawValue;
 use semver::{Version, VersionReq};
 use serde::{Deserialize, Serialize};
@@ -214,6 +216,15 @@ pub struct ComponentRender {
     pub assets: Vec<ComponentAsset>,
 }
 
+/// Normalized application-model section contributed by an enabled plugin.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum SectionContribution {
+    Entities(BTreeMap<String, EntityModel>),
+    Permissions(Option<PermissionsModel>),
+    Workflows(BTreeMap<String, WorkflowModel>),
+    Views(Option<ViewsModel>),
+}
+
 /// Plugin implementation contract. Section validation and component rendering default
 /// to no-ops so manifest-only plugins can be registered with
 /// [`PluginRegistry::register`].
@@ -235,6 +246,21 @@ pub trait Plugin: Send + Sync {
     ) -> Result<Option<ComponentRender>, Diagnostic> {
         Ok(None)
     }
+
+    /// Compile/validate a declared root section into normalized application model
+    /// data. Plugins that only need diagnostics may leave this as `None`.
+    fn compile_section(
+        &self,
+        _section: &str,
+        _root: &RawValue,
+        _model: &ApplicationModel,
+        _diagnostics: &mut Vec<Diagnostic>,
+    ) -> Option<SectionContribution> {
+        None
+    }
+
+    /// Validate the fully compiled application model after all sections are applied.
+    fn validate_model(&self, _model: &ApplicationModel, _diagnostics: &mut Vec<Diagnostic>) {}
 }
 
 #[derive(Clone)]

@@ -4,6 +4,7 @@ version.workspace = true
 edition.workspace = true
 
 [dependencies]
+dadl-analyzer-support.workspace = true
 dadl-dependencies.workspace = true
 dadl-expressions.workspace = true
 dadl-kernel.workspace = true

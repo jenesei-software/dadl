@@ -116,10 +116,17 @@ Implemented kernel slice (`crates/dadl-kernel`, `crates/dadl-standard-plugins`,
   [`plugin-authoring.md`](plugin-authoring.md) for the full manifest/WASM ABI,
   permissions, limits, and troubleshooting guide.
 
-Still proposed: moving the existing analyzer/runtime implementation files into
-capability plugin modules incrementally, external JS/TS UI plugin loading, process
-plugins, network host imports, and additional UI components beyond the particle
-wordmark.
+Standard application model analysis is plugin-owned: `@dadl/plugin-data-core`
+normalizes entities/fields and validates computed expressions/cycles,
+`@dadl/plugin-permissions` normalizes permissions, `@dadl/plugin-workflows`
+normalizes workflows, and `@dadl/plugin-views` normalizes views through kernel
+`compile_section`/`validate_model` hooks (shared helpers live in
+`dadl-analyzer-support`). Disabled capability validators do not run.
+
+Still proposed: runtime/storage/HTTP feature implementation extraction into plugin
+modules (the standard plugin catalog and runtime capability gating), external JS/TS
+UI plugin loading, process plugins, network host imports, and additional UI components
+beyond the particle wordmark.
 
 ## Plugin manifest and capabilities
 

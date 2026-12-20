@@ -4,7 +4,12 @@ version.workspace = true
 edition.workspace = true
 
 [dependencies]
+dadl-analyzer-support.workspace = true
+dadl-dependencies.workspace = true
+dadl-expressions.workspace = true
 dadl-kernel.workspace = true
+dadl-model.workspace = true
+dadl-parser.workspace = true
 dadl-plugin-docs.workspace = true
 dadl-plugin-site.workspace = true
 dadl-plugin-wordmark.workspace = true

@@ -1,4 +1,6 @@
 version: 1
+plugins:
+  - "@dadl/preset-app"
 application:
   id: demo
   name: Demo

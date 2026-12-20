@@ -4,6 +4,7 @@ members = [
   "crates/dadl-model",
   "crates/dadl-parser",
   "crates/dadl-analyzer",
+  "crates/dadl-analyzer-support",
   "crates/dadl-data",
   "crates/dadl-data-postgres",
   "crates/dadl-expressions",
@@ -29,6 +30,7 @@ axum = "0.8"
 chrono = { version = "0.4", default-features = false, features = ["clock", "std"] }
 clap = { version = "4", features = ["derive", "env"] }
 dadl-analyzer = { path = "crates/dadl-analyzer" }
+dadl-analyzer-support = { path = "crates/dadl-analyzer-support" }
 dadl-data = { path = "crates/dadl-data" }
 dadl-data-postgres = { path = "crates/dadl-data-postgres" }
 dadl-dependencies = { path = "crates/dadl-dependencies" }

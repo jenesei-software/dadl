@@ -366,6 +366,7 @@ dependencies = [
 name = "dadl-analyzer"
 version = "0.1.0"
 dependencies = [
+ "dadl-analyzer-support",
  "dadl-dependencies",
  "dadl-expressions",
  "dadl-kernel",
@@ -374,6 +375,15 @@ dependencies = [
  "dadl-standard-plugins",
  "serde",
  "serde_json",
+]
+
+[[package]]
+name = "dadl-analyzer-support"
+version = "0.1.0"
+dependencies = [
+ "dadl-expressions",
+ "dadl-model",
+ "dadl-parser",
 ]
 
 [[package]]
@@ -563,7 +573,12 @@ dependencies = [
 name = "dadl-standard-plugins"
 version = "0.1.0"
 dependencies = [
+ "dadl-analyzer-support",
+ "dadl-dependencies",
+ "dadl-expressions",
  "dadl-kernel",
+ "dadl-model",
+ "dadl-parser",
  "dadl-plugin-docs",
  "dadl-plugin-site",
  "dadl-plugin-wordmark",
