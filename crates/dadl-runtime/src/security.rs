@@ -25,6 +25,12 @@ pub struct SecurityOptions {
     pub rate_limit_rps: Option<u32>,
     /// Use independent rate-limit buckets per client IP instead of one global bucket.
     pub rate_limit_per_ip: bool,
+    /// Use PostgreSQL-backed shared token buckets instead of process-local buckets.
+    pub rate_limit_shared: bool,
+    /// Optional PEM certificate chain enabling HTTPS termination on the runtime listener.
+    pub tls_cert_pem: Option<std::path::PathBuf>,
+    /// Optional PEM PKCS#8 private key corresponding to `tls_cert_pem`.
+    pub tls_key_pem: Option<std::path::PathBuf>,
     /// Delete workflow audit entries older than this many days on runtime startup.
     pub audit_retention_days: Option<u32>,
     /// Periodic audit pruning interval in seconds when retention days are configured
@@ -250,13 +256,40 @@ pub(crate) async fn rate_limit_middleware(
     if request.uri().path() == "/metrics" {
         return next.run(request).await;
     }
-    if let Some(limiter) = &runtime.inner.rate_limiter {
+    if let Some(rps) = runtime.inner.security.rate_limit_rps.filter(|rps| *rps > 0) {
         let key = if runtime.inner.security.rate_limit_per_ip {
             client_rate_key(&request)
         } else {
             None
         };
-        if !limiter.allow(key.as_deref()) {
+        if runtime.inner.security.rate_limit_shared {
+            let bucket = key.clone().unwrap_or_else(|| "global".to_string());
+            let result = {
+                let mut lease = runtime.storage_lease().await;
+                lease
+                    .as_port()
+                    .take_rate_limit(&bucket, f64::from(rps), f64::from(rps))
+                    .await
+            };
+            match result {
+                Ok(Some(true)) => {}
+                Ok(Some(false)) => {
+                    runtime.inner.metrics.record_rate_limited();
+                    return ApiError::rate_limited("rate limit exceeded").into_response();
+                }
+                Ok(None) => {
+                    if let Some(limiter) = &runtime.inner.rate_limiter
+                        && !limiter.allow(key.as_deref())
+                    {
+                        runtime.inner.metrics.record_rate_limited();
+                        return ApiError::rate_limited("rate limit exceeded").into_response();
+                    }
+                }
+                Err(error) => return ApiError::from_data_error(error).into_response(),
+            }
+        } else if let Some(limiter) = &runtime.inner.rate_limiter
+            && !limiter.allow(key.as_deref())
+        {
             runtime.inner.metrics.record_rate_limited();
             return ApiError::rate_limited("rate limit exceeded").into_response();
         }

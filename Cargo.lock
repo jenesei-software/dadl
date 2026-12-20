@@ -565,6 +565,7 @@ dependencies = [
  "serde_json",
  "sha2",
  "tokio",
+ "tokio-native-tls",
  "tower",
  "tower-http",
  "uuid",

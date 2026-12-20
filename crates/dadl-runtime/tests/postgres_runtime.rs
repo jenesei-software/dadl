@@ -6,7 +6,9 @@ use dadl_data::{
 };
 use dadl_data_postgres::PostgresStorage;
 use dadl_parser::DocumentFormat;
-use dadl_runtime::{Runtime, RuntimeError, RuntimeOptions, load_model, load_model_str};
+use dadl_runtime::{
+    Runtime, RuntimeError, RuntimeOptions, SecurityOptions, load_model, load_model_str,
+};
 use serde_json::{Value, json};
 use std::collections::BTreeMap;
 use std::path::Path;
@@ -346,4 +348,70 @@ async fn postgres_issue_tracker_vertical_slice_and_restarts() {
         state4.migrations.last().unwrap().status,
         dadl_data::MigrationStatus::Failed
     );
+}
+
+#[tokio::test]
+async fn postgres_shared_rate_limit_is_shared_between_runtime_instances() {
+    let url = match std::env::var("DADL_TEST_DATABASE_URL") {
+        Ok(value) if !value.trim().is_empty() => value,
+        _ => {
+            eprintln!(
+                "skipping postgres shared rate limit test: DADL_TEST_DATABASE_URL is not set"
+            );
+            return;
+        }
+    };
+    let app_id = format!("rl-{}", Uuid::new_v4().simple());
+    let source = format!(
+        r#"version: 1
+plugins:
+  - "@dadl/preset-app"
+application:
+  id: {app_id}
+  name: Rate Limit Test
+entities:
+  note:
+    fields:
+      title:
+        type: string
+"#
+    );
+    let model = load_model_str(&source, DocumentFormat::Yaml).unwrap();
+    let security = SecurityOptions {
+        rate_limit_rps: Some(1),
+        rate_limit_shared: true,
+        ..Default::default()
+    };
+    let storage1 = PostgresStorage::connect(&url, &app_id).await.unwrap();
+    let runtime1 = Runtime::new(
+        Box::new(storage1),
+        model.clone(),
+        RuntimeOptions {
+            security: security.clone(),
+            ..Default::default()
+        },
+    )
+    .await
+    .expect("start first shared-limit runtime");
+    let storage2 = PostgresStorage::connect(&url, &app_id).await.unwrap();
+    let runtime2 = Runtime::new(
+        Box::new(storage2),
+        model,
+        RuntimeOptions {
+            security,
+            ..Default::default()
+        },
+    )
+    .await
+    .expect("start second shared-limit runtime");
+    let app1 = runtime1.router();
+    let app2 = runtime2.router();
+    let (status, _) = call_as(&app1, None, Method::GET, "/health", None).await;
+    assert_eq!(status, StatusCode::OK);
+    let (status, body) = call_as(&app2, None, Method::GET, "/health", None).await;
+    assert_eq!(status, StatusCode::TOO_MANY_REQUESTS, "{body}");
+    assert_eq!(body["error"]["code"], "RATE_LIMITED");
+    tokio::time::sleep(std::time::Duration::from_millis(1100)).await;
+    let (status, _) = call_as(&app2, None, Method::GET, "/health", None).await;
+    assert_eq!(status, StatusCode::OK);
 }

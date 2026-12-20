@@ -84,6 +84,13 @@ CREATE TABLE IF NOT EXISTS _dadl.revoked_tokens (
     revoked_at timestamptz NOT NULL DEFAULT now(),
     PRIMARY KEY (app_id, token_value)
 );
+CREATE TABLE IF NOT EXISTS _dadl.rate_limits (
+    app_id text NOT NULL REFERENCES _dadl.applications(app_id) ON DELETE CASCADE,
+    bucket_key text NOT NULL,
+    tokens double precision NOT NULL,
+    updated_at timestamptz NOT NULL DEFAULT now(),
+    PRIMARY KEY (app_id, bucket_key)
+);
 "#;
 
 /// PostgreSQL implementation of the logical DADL storage port.
@@ -1001,6 +1008,50 @@ impl PostgresStorage {
             .await
     }
 
+    async fn take_rate_limit_with_client(
+        &self,
+        client: &tokio_postgres::Client,
+        bucket: &str,
+        capacity: f64,
+        refill_per_second: f64,
+    ) -> Result<Option<bool>, DataError> {
+        let inserted = client
+            .query_opt(
+                "INSERT INTO _dadl.rate_limits (app_id, bucket_key, tokens, updated_at) \
+                 VALUES ($1, $2, $3::double precision - 1.0, clock_timestamp()) \
+                 ON CONFLICT (app_id, bucket_key) DO NOTHING \
+                 RETURNING TRUE",
+                &[&self.app_id, &bucket, &capacity],
+            )
+            .await
+            .map_err(map_pg_error)?;
+        if inserted.is_some() {
+            return Ok(Some(true));
+        }
+        let row = client
+            .query_one(
+                "WITH prev AS ( \
+                   SELECT tokens + EXTRACT(EPOCH FROM (clock_timestamp() - updated_at)) \
+                     * $4::double precision AS available \
+                   FROM _dadl.rate_limits WHERE app_id = $1 AND bucket_key = $2 \
+                 ), updated AS ( \
+                   UPDATE _dadl.rate_limits r \
+                   SET tokens = LEAST($3::double precision, prev.available) \
+                       - CASE WHEN LEAST($3::double precision, prev.available) >= 1.0 THEN 1.0 ELSE 0.0 END, \
+                       updated_at = clock_timestamp() \
+                   FROM prev \
+                   WHERE r.app_id = $1 AND r.bucket_key = $2 \
+                   RETURNING CASE WHEN LEAST($3::double precision, prev.available) >= 1.0 THEN TRUE ELSE FALSE END AS allowed \
+                 ) \
+                 SELECT allowed FROM updated",
+                &[&self.app_id, &bucket, &capacity, &refill_per_second],
+            )
+            .await
+            .map_err(map_pg_error)?;
+        let allowed: bool = row.try_get(0).map_err(map_pg_error)?;
+        Ok(Some(allowed))
+    }
+
     async fn is_token_revoked_with_client(
         &self,
         client: &tokio_postgres::Client,
@@ -1631,6 +1682,34 @@ impl StoragePort for PostgresStorage {
                 .map_err(map_pg_error)?;
         }
         Ok(())
+    }
+
+    async fn take_rate_limit(
+        &mut self,
+        bucket: &str,
+        capacity: f64,
+        refill_per_second: f64,
+    ) -> Result<Option<bool>, DataError> {
+        if !capacity.is_finite()
+            || !refill_per_second.is_finite()
+            || capacity <= 0.0
+            || refill_per_second <= 0.0
+        {
+            return Err(DataError::AdapterFailure {
+                message: "rate limit capacity and refill must be positive finite numbers"
+                    .to_string(),
+            });
+        }
+        if let Some(client) = self.transaction.as_ref() {
+            let client: &tokio_postgres::Client = client;
+            return self
+                .take_rate_limit_with_client(client, bucket, capacity, refill_per_second)
+                .await;
+        }
+        let client = self.checkout().await?;
+        let client: &tokio_postgres::Client = &client;
+        self.take_rate_limit_with_client(client, bucket, capacity, refill_per_second)
+            .await
     }
 }
 

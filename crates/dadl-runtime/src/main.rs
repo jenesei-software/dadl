@@ -5,7 +5,6 @@ use dadl_runtime::{
 };
 use std::collections::BTreeMap;
 use std::path::PathBuf;
-use tokio::net::TcpListener;
 
 #[derive(Parser)]
 #[command(name = "dadl-runtime", version, about = "DADL HTTP Runtime API server")]
@@ -52,6 +51,15 @@ struct Args {
     /// Apply rate-limit buckets per client IP instead of globally
     #[arg(long)]
     rate_limit_per_ip: bool,
+    /// Use PostgreSQL-backed shared rate-limit buckets (requires --rate-limit-rps)
+    #[arg(long, env = "DADL_RATE_LIMIT_SHARED")]
+    rate_limit_shared: bool,
+    /// PEM certificate chain enabling HTTPS termination
+    #[arg(long, env = "DADL_TLS_CERT")]
+    tls_cert: Option<PathBuf>,
+    /// PEM PKCS#8 private key for --tls-cert
+    #[arg(long, env = "DADL_TLS_KEY")]
+    tls_key: Option<PathBuf>,
     /// Delete workflow audit entries older than this many days on startup and periodically
     #[arg(long, env = "DADL_AUDIT_RETENTION_DAYS")]
     audit_retention_days: Option<u32>,
@@ -139,6 +147,7 @@ async fn run() -> Result<(), RuntimeError> {
         .resolve()
         .map_err(RuntimeError::Config)?;
     let model = load_model(&args.model)?;
+    let tls_enabled = args.tls_cert.is_some() || args.tls_key.is_some();
     let app_id = args.app_id.unwrap_or_else(|| model.application.id.clone());
     let storage =
         PostgresStorage::connect_with_options(&args.database_url, &app_id, database_options)
@@ -159,6 +168,9 @@ async fn run() -> Result<(), RuntimeError> {
                 cors_origins: resolve_cors_origins(args.cors_origins),
                 rate_limit_rps: args.rate_limit_rps,
                 rate_limit_per_ip: args.rate_limit_per_ip,
+                rate_limit_shared: args.rate_limit_shared,
+                tls_cert_pem: args.tls_cert,
+                tls_key_pem: args.tls_key,
                 audit_retention_days: args.audit_retention_days,
                 audit_retention_interval_seconds: args.audit_retention_interval_seconds,
                 token_ttl_seconds: args.token_ttl_seconds,
@@ -181,21 +193,10 @@ async fn run() -> Result<(), RuntimeError> {
         },
     )
     .await?;
-    let app = match &args.web_dir {
-        Some(web_dir) => runtime.router_with_web_dir(web_dir)?,
-        None => runtime.router(),
-    };
-    let listener = TcpListener::bind(&args.bind)
-        .await
-        .map_err(|error| RuntimeError::Bind(format!("cannot bind `{}`: {error}", args.bind)))?;
+    let scheme = if tls_enabled { "https" } else { "http" };
     eprintln!(
-        "dadl-runtime listening on http://{} (app: {})",
+        "dadl-runtime listening on {scheme}://{} (app: {})",
         args.bind, app_id
     );
-    axum::serve(
-        listener,
-        app.into_make_service_with_connect_info::<std::net::SocketAddr>(),
-    )
-    .await
-    .map_err(|error| RuntimeError::Bind(error.to_string()))
+    dadl_runtime::serve(runtime, &args.bind, args.web_dir.as_deref()).await
 }

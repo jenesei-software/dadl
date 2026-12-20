@@ -87,6 +87,28 @@ impl Runtime {
         }
         validate_cors_origins(&options.security.cors_origins)?;
         crate::oidc::validate_oidc_config(&options.security).map_err(RuntimeError::Config)?;
+        if let Some((cert, key)) = load_tls_material(&options.security)? {
+            native_tls::Identity::from_pkcs8(&cert, &key).map_err(|error| {
+                RuntimeError::Config(format!("invalid TLS certificate/key PEM: {error}"))
+            })?;
+        }
+        if options.security.rate_limit_shared {
+            if options
+                .security
+                .rate_limit_rps
+                .filter(|rps| *rps > 0)
+                .is_none()
+            {
+                return Err(RuntimeError::Config(
+                    "shared rate limiting requires a positive `--rate-limit-rps`".to_string(),
+                ));
+            }
+            if !storage.provider_ids().contains(&"storage:postgres") {
+                return Err(RuntimeError::Config(
+                    "shared rate limiting requires the PostgreSQL storage adapter".to_string(),
+                ));
+            }
+        }
         let required_plugins =
             required_model_plugins(&model, storage.provider_ids()).map_err(RuntimeError::Config)?;
         for plugin_id in required_plugins {
@@ -333,11 +355,68 @@ impl Runtime {
 }
 
 /// Serve a runtime router on `bind`, optionally hosting built web assets from `web_dir`.
+type TlsMaterial = (Vec<u8>, Vec<u8>);
+
+pub(crate) fn load_tls_material(
+    security: &SecurityOptions,
+) -> Result<Option<TlsMaterial>, RuntimeError> {
+    match (&security.tls_cert_pem, &security.tls_key_pem) {
+        (None, None) => Ok(None),
+        (Some(cert_path), Some(key_path)) => {
+            let cert = std::fs::read(cert_path).map_err(|error| {
+                RuntimeError::Config(format!(
+                    "cannot read TLS certificate `{}`: {error}",
+                    cert_path.display()
+                ))
+            })?;
+            let key = std::fs::read(key_path).map_err(|error| {
+                RuntimeError::Config(format!(
+                    "cannot read TLS private key `{}`: {error}",
+                    key_path.display()
+                ))
+            })?;
+            Ok(Some((cert, key)))
+        }
+        _ => Err(RuntimeError::Config(
+            "TLS requires both `--tls-cert` and `--tls-key`".to_string(),
+        )),
+    }
+}
+
+struct TlsListener {
+    listener: tokio::net::TcpListener,
+    acceptor: tokio_native_tls::TlsAcceptor,
+}
+
+impl axum::serve::Listener for TlsListener {
+    type Io = tokio_native_tls::TlsStream<tokio::net::TcpStream>;
+    type Addr = std::net::SocketAddr;
+
+    async fn accept(&mut self) -> (Self::Io, Self::Addr) {
+        loop {
+            match self.listener.accept().await {
+                Ok((stream, address)) => match self.acceptor.accept(stream).await {
+                    Ok(tls_stream) => return (tls_stream, address),
+                    Err(_) => continue,
+                },
+                Err(_) => {
+                    tokio::time::sleep(std::time::Duration::from_millis(50)).await;
+                }
+            }
+        }
+    }
+
+    fn local_addr(&self) -> std::io::Result<Self::Addr> {
+        self.listener.local_addr()
+    }
+}
+
 pub async fn serve(
     runtime: Runtime,
     bind: &str,
     web_dir: Option<&Path>,
 ) -> Result<(), RuntimeError> {
+    let tls_material = load_tls_material(&runtime.inner.security)?;
     let app = match web_dir {
         Some(web_dir) => runtime.router_with_web_dir(web_dir)?,
         None => runtime.router(),
@@ -345,12 +424,32 @@ pub async fn serve(
     let listener = tokio::net::TcpListener::bind(bind)
         .await
         .map_err(|error| RuntimeError::Bind(format!("cannot bind `{bind}`: {error}")))?;
-    axum::serve(
-        listener,
-        app.into_make_service_with_connect_info::<std::net::SocketAddr>(),
-    )
-    .await
-    .map_err(|error| RuntimeError::Bind(error.to_string()))
+    if let Some((cert, key)) = tls_material {
+        let identity = native_tls::Identity::from_pkcs8(&cert, &key).map_err(|error| {
+            RuntimeError::Config(format!("invalid TLS certificate/key PEM: {error}"))
+        })?;
+        let acceptor = native_tls::TlsAcceptor::new(identity)
+            .map_err(|error| RuntimeError::Config(format!("cannot initialize TLS: {error}")))?;
+        let listener = TlsListener {
+            listener,
+            acceptor: tokio_native_tls::TlsAcceptor::from(acceptor),
+        };
+        use axum::serve::ListenerExt;
+        let listener = listener.tap_io(|_| {});
+        axum::serve(
+            listener,
+            app.into_make_service_with_connect_info::<std::net::SocketAddr>(),
+        )
+        .await
+        .map_err(|error| RuntimeError::Bind(error.to_string()))
+    } else {
+        axum::serve(
+            listener,
+            app.into_make_service_with_connect_info::<std::net::SocketAddr>(),
+        )
+        .await
+        .map_err(|error| RuntimeError::Bind(error.to_string()))
+    }
 }
 
 fn required_model_plugins(

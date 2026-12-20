@@ -165,6 +165,7 @@ async fn postgres_adapter_conformance() {
         vec![
             "applications",
             "model_versions",
+            "rate_limits",
             "revoked_tokens",
             "schema_migrations",
             "schema_objects",

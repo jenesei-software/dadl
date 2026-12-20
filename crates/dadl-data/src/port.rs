@@ -31,6 +31,18 @@ pub trait StoragePort: Send {
         None
     }
 
+    /// Optional shared token-bucket limiter. `Some(true)` allows and consumes one token,
+    /// `Some(false)` denies without penalty, `None` means unsupported by this adapter.
+    async fn take_rate_limit(
+        &mut self,
+        bucket: &str,
+        capacity: f64,
+        refill_per_second: f64,
+    ) -> Result<Option<bool>, DataError> {
+        let _ = (bucket, capacity, refill_per_second);
+        Ok(None)
+    }
+
     /// Optional independent session sharing the adapter's pool/metadata. Returning
     /// `None` keeps exclusive runtime locking around this storage instance.
     fn open_session(&self) -> Option<Box<dyn StoragePort>> {

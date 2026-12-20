@@ -46,6 +46,9 @@ Flags:
 | `--cors-origin <origin>` | Allowed CORS origin (repeatable; env `DADL_CORS_ORIGINS` comma list) |
 | `--rate-limit-rps <n>` | Rate limit in requests/second (`0`/unset disables) |
 | `--rate-limit-per-ip` | Use independent token buckets per client IP instead of one global bucket |
+| `--rate-limit-shared` | Use PostgreSQL-backed shared token buckets across runtime instances (env `DADL_RATE_LIMIT_SHARED`; requires `--rate-limit-rps` and PostgreSQL) |
+| `--tls-cert <pem>` | Optional PEM certificate chain enabling HTTPS termination (env `DADL_TLS_CERT`; requires `--tls-key`) |
+| `--tls-key <pem>` | Optional PEM PKCS#8 private key for `--tls-cert` (env `DADL_TLS_KEY`) |
 | `--audit-retention-days <n>` | Delete workflow audit rows older than `n` days on startup and periodically (env `DADL_AUDIT_RETENTION_DAYS`; unset disables) |
 | `--audit-retention-interval-seconds <n>` | Periodic audit pruning interval in seconds, default `3600`; `0` disables periodic runs (env `DADL_AUDIT_RETENTION_INTERVAL_SECONDS`) |
 | `--token-ttl-seconds <n>` | Access token lifetime returned by refresh (default `3600`; env `DADL_TOKEN_TTL_SECONDS`) |
@@ -331,8 +334,23 @@ disables limiting. By default there is one global bucket; add
 `X-Forwarded-For` hop, then `X-Real-IP`, then the TCP peer address
 (`ConnectInfo<SocketAddr>`), falling back to `global` when none are available. Stale
 per-IP buckets are pruned and the map is bounded. Per-IP keying trusts proxy headers,
-so only enable `--rate-limit-per-ip` behind a trusted reverse proxy; the limiter remains
-per runtime process (distributed/shared limiter storage is a future extension).
+so only enable `--rate-limit-per-ip` behind a trusted reverse proxy.
+
+With PostgreSQL storage, add `--rate-limit-shared` (`DADL_RATE_LIMIT_SHARED`) to use
+`_dadl.rate_limits` shared token buckets atomically via `StoragePort::take_rate_limit`
+instead of process-local memory: capacity/refill follow `rate_limit_rps`, denied
+requests do not drain tokens, and multiple runtime instances using the same app schema
+share limits. Startup rejects shared mode without a positive `--rate-limit-rps` or a
+non-PostgreSQL adapter; custom adapters returning `None` fall back to the local bucket.
+
+### HTTP TLS termination
+
+Pass `--tls-cert <pem>` and `--tls-key <pem>` (PEM cert chain + PKCS#8 private key; env
+`DADL_TLS_CERT`/`DADL_TLS_KEY`) to serve HTTPS directly from the runtime listener using
+native-tls/`tokio-native-tls`; both must be present and parse at startup or startup fails
+with a configuration error. Handshake failures are isolated per connection. With either
+flag unset the runtime serves plain HTTP as before; cert/key changes require restart (the
+model watcher does not reload TLS material).
 
 ## Developer endpoints (local Studio)
 
@@ -551,11 +569,11 @@ CLI parity/inspect, and PostgreSQL schema validation tests.
 - Auth supports HMAC access/refresh tokens, static/local/storage-backed durable
   revocation, local OIDC/JWKS verification, and remote OIDC discovery/JWKS
   fetch+caching; hosted-IdP authorization-code login redirect in the web UI remains an
-  R-04 UI follow-up. No runtime TLS termination, distributed rate limiting, or Studio
-  visual editor. Per-IP in-memory rate limiting is available via `--rate-limit-per-ip`;
-  permissions use `Authorization: Bearer` when a token secret or OIDC JWKS is
-  configured, otherwise `X-DADL-Actor`. The React web runtime lives in
-  `apps/web-runtime`
+  R-04 UI follow-up. Runtime supports optional HTTPS termination and PostgreSQL-backed
+  shared rate limiting; no Studio visual editor. Per-IP in-memory rate limiting is
+  available via `--rate-limit-per-ip`; permissions use `Authorization: Bearer` when a
+  token secret or OIDC JWKS is configured, otherwise `X-DADL-Actor`. The React web
+  runtime lives in `apps/web-runtime`
   (`docs/web-runtime.md`). Record `where` conditions are pushed into storage queries
   (Postgres SQL/in-memory); field `fields` allowlists remain runtime masking/checks.
 - Workflows support static transitions, role restrictions, literal `set` actions,
