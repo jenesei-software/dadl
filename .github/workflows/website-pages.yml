@@ -18,7 +18,7 @@ jobs:
   build:
     runs-on: ubuntu-latest
     steps:
-      - uses: actions/checkout@v4
+      - uses: actions/checkout@v7
       - uses: dtolnay/rust-toolchain@stable
       - run: cargo run -p dadl-cli -- build examples/website/dadl.yaml --out dist-site --format json
       - uses: actions/configure-pages@v5

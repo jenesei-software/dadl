@@ -28,7 +28,7 @@ jobs:
     env:
       DADL_TEST_DATABASE_URL: postgres://postgres:postgres@localhost:5432/dadl_test
     steps:
-      - uses: actions/checkout@v4
+      - uses: actions/checkout@v7
       - uses: dtolnay/rust-toolchain@stable
         with:
           components: rustfmt, clippy
@@ -50,7 +50,7 @@ jobs:
   web:
     runs-on: ubuntu-latest
     steps:
-      - uses: actions/checkout@v4
+      - uses: actions/checkout@v7
       - uses: dtolnay/rust-toolchain@stable
       - uses: pnpm/action-setup@v4
         with:
@@ -76,7 +76,7 @@ jobs:
     needs: [rust, web]
     runs-on: ubuntu-latest
     steps:
-      - uses: actions/checkout@v4
+      - uses: actions/checkout@v7
       - uses: dtolnay/rust-toolchain@stable
       - run: cargo run -p dadl-cli -- build examples/website/dadl.yaml --out dist-site --format json
       - uses: actions/upload-artifact@v4
