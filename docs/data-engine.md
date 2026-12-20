@@ -374,6 +374,97 @@ stored/materialized computed field requires:
 Until then, any request or model implication to materialize a computed field returns
 `UnsupportedCapability`.
 
+### 8.4 Materialized computed-field design (D-02)
+
+This section specifies the accepted design for explicit materialization. It is a
+design contract for the follow-up implementation; non-materialized computed fields
+remain virtual by default and the current engine rejects `materialized: true` (not yet
+implemented).
+
+#### 8.4.1 Explicit declaration
+
+A computed field MAY opt in to materialization only via an explicit boolean property
+on the field itself:
+
+```yaml
+fields:
+  display:
+    type: string
+    computed: 'concat(title, " [", coalesce(status, "open"), "]")'
+    materialized: true
+```
+
+Rules:
+
+- `materialized` is a boolean defaulting to `false`; setting it on a non-computed field
+  is `DADL_INVALID_FIELD`/`DADL_INVALID_CONSTRAINT` at the field path;
+- a materialized computed field is still non-writable by clients and excluded from
+  `required`/`unique`/`default`/`values` literal declarations (its value is derived);
+- the expression uses the same compiled dependency graph/type checking as virtual
+  computed fields; dependency cycles remain rejected;
+- canonical JSON adds `"materialized": true` only when true so virtual-only models keep
+  identical canonical output.
+
+#### 8.4.2 Physical column and migrations
+
+- A materialized computed field maps to a physical column of its declared type (same
+  PostgreSQL type mapping as stored fields), nullable at the physical level even when
+  the expression is logically non-null.
+- `_dadl.schema_objects` records materialized fields like stored fields using their
+  stable `field:<id>` logical id and physical type; `SchemaPlanner` includes adding,
+  dropping, and type-changing materialized computed columns in plans (expression-only
+  changes bump the model version with no structural diff).
+- Enabling materialization on an existing computed field is an Additive/Backfill change:
+  add column, evaluate expressions for existing rows in adapter migration/backfill
+  (or fill via runtime recomputation), then activate the target version. Disabling is
+  Destructive (drop column) requiring opt-in. Unsafe type conversions follow existing
+  type-change classification.
+- PostgreSQL writes computed values in the same transaction as row insert/update;
+  bulk migration recomputation is transactional and rolls back with the migration.
+
+#### 8.4.3 Write-time computation and invalidation
+
+- On `insert`/`update` of a record, adapters compute all materialized computed fields of
+  that entity in dependency order after stored fields/patch are applied and before
+  record validation/unique/reference checks that depend on values.
+- Invalidation is driven by the compiled dependency graph plus reference graph:
+  modifying/deleting a record MUST mark/recompute materialized fields that depend on
+  changed stored fields of the record and on referenced target records. A record's
+  materialized values are recomputed inside the same transaction when its dependency
+  closure includes a changed field/reference; failed recomputation rolls back the
+  write and records no partial values (consistent with computed/guard failures).
+- Cross-record invalidation uses the existing reference reverse edges discovered from
+  the active model; PostgreSQL updates affected rows by indexed reference columns
+  (reference indexes from D-03) or issues set-based SQL expressions where possible.
+- Deletes/reference target changes recompute or null affected dependent records before
+  commit; no stale materialized field is observable after commit.
+- Query filter/sort pushdown on materialized computed fields MAY read the physical
+  column instead of recomputing SQL expressions; adapters MUST still enforce the same
+  null/type semantics and deterministic ordering. Virtual (non-materialized) computed
+  fields keep current evaluator/pushdown behavior.
+
+#### 8.4.4 Read semantics and error handling
+
+- `get`/`query` returns materialized computed values in the normal computed map; the
+  stored column is an implementation detail (not client-writable `fields`), while
+  runtime computed evaluation must agree with stored values (stored value may be used
+  directly when fresh, but expression remains source of truth).
+- If a materialized value cannot be computed (expression error, missing/invalid
+  reference) writes fail with the existing computed/validation error mapping instead
+  of storing null silently; reads of legacy rows with null materialized values may
+  recompute on demand or return the computed error according to the adapter contract.
+- Capability descriptor gains an explicit `materialized_computed_fields` capability
+  flag; adapters without it reject plans declaring materialized fields with
+  `UnsupportedCapability` rather than silently using virtual columns.
+
+#### 8.4.5 Test contract for the follow-up implementation
+
+Implementation tests MUST cover: declaration validation/conflicts, canonical JSON
+compatibility for virtual fields, planner add/enable/drop/type-change plans, memory and
+PostgreSQL stored columns/read results, same-record invalidation, cross-record
+reference invalidation, transaction rollback on recomputation failure, query
+filter/sort behavior, and unsupported-capability rejection.
+
 ## 9. Follow-up changes and implementation status
 
 The logical port and adapters implemented so far:
