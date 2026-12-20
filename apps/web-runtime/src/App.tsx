@@ -4,8 +4,19 @@ import { CardPage } from "./CardPage";
 import { FormPage } from "./FormPage";
 import { TablePage } from "./TablePage";
 import { formatError } from "./format";
+import {
+  buildAuthorizationUrl,
+  clearOidcSession,
+  createPkcePair,
+  loadOidcSession,
+  randomBase64Url,
+  readOidcCallback,
+  removeOidcCallbackParams,
+  saveOidcSession,
+} from "./oidc";
 import type {
   ApplicationModel,
+  OidcConfigJson,
   ViewsModel,
   ViewRoute,
 } from "./model";
@@ -79,7 +90,13 @@ function findCardView(
   )?.[0];
 }
 
-export function App({ apiBaseUrl = "" }: { apiBaseUrl?: string }) {
+export function App({
+  apiBaseUrl = "",
+  redirectTo,
+}: {
+  apiBaseUrl?: string;
+  redirectTo?: (url: string) => void;
+}) {
   const [model, setModel] = useState<ApplicationModel | null>(null);
   const [loadingModel, setLoadingModel] = useState(true);
   const [modelError, setModelError] = useState<string | null>(null);
@@ -92,6 +109,7 @@ export function App({ apiBaseUrl = "" }: { apiBaseUrl?: string }) {
   const [refreshTokenDraft, setRefreshTokenDraft] =
     useState<string>(refreshToken);
   const [credentialError, setCredentialError] = useState<string | null>(null);
+  const [oidcConfig, setOidcConfig] = useState<OidcConfigJson | null>(null);
   const [route, setRoute] = useState<ViewRoute | null>(null);
   const actorRef = useRef(actor);
   actorRef.current = actor;
@@ -134,6 +152,94 @@ export function App({ apiBaseUrl = "" }: { apiBaseUrl?: string }) {
       cancelled = true;
     };
   }, [api]);
+
+  useEffect(() => {
+    let cancelled = false;
+    api
+      .oidcConfig()
+      .then((config) => {
+        if (!cancelled) {
+          setOidcConfig(config.enabled ? config : null);
+        }
+      })
+      .catch(() => {
+        if (!cancelled) {
+          setOidcConfig(null);
+        }
+      });
+
+    const callback = readOidcCallback();
+    if (callback) {
+      removeOidcCallbackParams();
+      if (callback.error) {
+        clearOidcSession();
+        setCredentialError(
+          `OIDC login failed: ${callback.errorDescription ?? callback.error}`,
+        );
+      } else {
+        const session = loadOidcSession();
+        clearOidcSession();
+        if (!session || !callback.code || callback.state !== session.state) {
+          setCredentialError(
+            "OIDC login failed: invalid or missing login state",
+          );
+        } else {
+          api
+            .exchangeOidcCode(
+              callback.code,
+              session.verifier,
+              session.redirectUri,
+            )
+            .then((tokens) => {
+              const refresh = tokens.refresh_token ?? "";
+              setToken(tokens.access_token);
+              setTokenDraft(tokens.access_token);
+              setRefreshToken(refresh);
+              setRefreshTokenDraft(refresh);
+              setCredentialError(null);
+              try {
+                window.localStorage.setItem("dadl.token", tokens.access_token);
+                if (refresh) {
+                  window.localStorage.setItem("dadl.refresh_token", refresh);
+                } else {
+                  window.localStorage.removeItem("dadl.refresh_token");
+                }
+              } catch {
+                // localStorage may be unavailable in restricted contexts.
+              }
+            })
+            .catch((error: unknown) => {
+              setCredentialError(formatError(error));
+            });
+        }
+      }
+    }
+    return () => {
+      cancelled = true;
+    };
+  }, [api]);
+
+  const signInWithOidc = async () => {
+    if (!oidcConfig?.enabled) return;
+    setCredentialError(null);
+    try {
+      const { verifier, challenge } = await createPkcePair();
+      const state = randomBase64Url(16);
+      saveOidcSession({
+        state,
+        verifier,
+        redirectUri: oidcConfig.redirect_uri ?? "",
+      });
+      const url = buildAuthorizationUrl(oidcConfig, state, challenge);
+      if (redirectTo) {
+        redirectTo(url);
+      } else {
+        window.location.assign(url);
+      }
+    } catch (error) {
+      setCredentialError(formatError(error));
+    }
+  };
 
   const applyCredentials = () => {
     const actorValue = actorDraft.trim();
@@ -191,6 +297,7 @@ export function App({ apiBaseUrl = "" }: { apiBaseUrl?: string }) {
   };
   const signOut = async () => {
     setCredentialError(null);
+    clearOidcSession();
     if (token.trim()) {
       try {
         await api.revokeToken();
@@ -330,6 +437,11 @@ export function App({ apiBaseUrl = "" }: { apiBaseUrl?: string }) {
             placeholder="Refresh token"
             onChange={(event) => setRefreshTokenDraft(event.target.value)}
           />
+          {oidcConfig?.enabled && (
+            <button type="button" onClick={() => void signInWithOidc()}>
+              Sign in with OIDC
+            </button>
+          )}
           <button type="button" onClick={applyCredentials}>
             Apply
           </button>

@@ -167,6 +167,26 @@ export interface RefreshResponseJson {
   actor_id: string;
 }
 
+export interface OidcConfigJson {
+  enabled: boolean;
+  issuer?: string | null;
+  authorization_endpoint?: string;
+  client_id?: string;
+  redirect_uri?: string;
+  scopes?: string;
+  response_type?: string;
+  code_challenge_method?: string;
+}
+
+export interface OidcTokenResponseJson {
+  access_token: string;
+  refresh_token?: string;
+  id_token?: string;
+  token_type?: string;
+  expires_in?: number;
+  scope?: string;
+}
+
 export interface QueryFilterJson {
   field: string;
   op: ViewFilterOperator;

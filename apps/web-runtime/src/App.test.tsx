@@ -245,6 +245,8 @@ class FakeApi {
   records: Record<string, RecordJson[]>;
   calls: Call[] = [];
   nextId = 1;
+  oidcEnabled = false;
+  exchangeCalls = 0;
 
   constructor(includeViews = true, seedCount?: number) {
     this.model = model(includeViews);
@@ -303,6 +305,39 @@ class FakeApi {
     if (method === "GET" && url.pathname === "/api/model") {
       return jsonResponse(200, this.model);
     }
+    if (method === "GET" && url.pathname === "/api/auth/oidc/config") {
+      return jsonResponse(
+        200,
+        this.oidcEnabled
+          ? {
+              enabled: true,
+              issuer: "https://idp.example",
+              authorization_endpoint: "https://idp.example/authorize",
+              client_id: "web-client",
+              redirect_uri: "http://localhost/oidc-callback",
+              scopes: "openid profile email",
+              response_type: "code",
+              code_challenge_method: "S256",
+            }
+          : { enabled: false },
+      );
+    }
+    if (method === "POST" && url.pathname === "/api/auth/oidc/exchange") {
+      this.exchangeCalls += 1;
+      if (body?.code !== "good-code" || body?.code_verifier !== "verifier-1") {
+        return errorResponse(
+          502,
+          "OIDC_EXCHANGE_FAILED",
+          "token exchange rejected",
+        );
+      }
+      return jsonResponse(200, {
+        access_token: "oidc-access",
+        refresh_token: "oidc-refresh",
+        token_type: "Bearer",
+        expires_in: 3600,
+      });
+    }
     if (method === "GET" && url.pathname === "/health") {
       return jsonResponse(200, { status: "ok" });
     }
@@ -333,7 +368,8 @@ class FakeApi {
     const authenticated =
       actor === "admin-uuid" ||
       authorization === "Bearer admin-token" ||
-      authorization === "Bearer admin-token-2";
+      authorization === "Bearer admin-token-2" ||
+      authorization === "Bearer oidc-access";
     if (!authenticated) {
       return actor === null && authorization === null
         ? errorResponse(401, "UNAUTHENTICATED", "missing actor")
@@ -495,6 +531,7 @@ function rowFor(text: string): HTMLElement {
 
 beforeEach(() => {
   window.localStorage.clear();
+  window.sessionStorage.clear();
   window.history.replaceState({}, "", "/");
 });
 
@@ -502,9 +539,121 @@ afterEach(() => {
   cleanup();
   vi.unstubAllGlobals();
   window.localStorage.clear();
+  window.sessionStorage.clear();
 });
 
 describe("DADL web runtime", () => {
+  it("shows OIDC sign in and redirects with PKCE and state", async () => {
+    const fake = new FakeApi();
+    fake.oidcEnabled = true;
+    install(fake);
+    const user = userEvent.setup();
+    const redirect = vi.fn();
+    render(<App redirectTo={redirect} />);
+
+    const button = await screen.findByRole("button", {
+      name: "Sign in with OIDC",
+    });
+    await user.click(button);
+
+    await waitFor(() => expect(redirect).toHaveBeenCalledTimes(1));
+    const target = new URL(redirect.mock.calls[0][0] as string);
+    expect(target.origin + target.pathname).toBe(
+      "https://idp.example/authorize",
+    );
+    expect(target.searchParams.get("response_type")).toBe("code");
+    expect(target.searchParams.get("client_id")).toBe("web-client");
+    expect(target.searchParams.get("redirect_uri")).toBe(
+      "http://localhost/oidc-callback",
+    );
+    expect(target.searchParams.get("scope")).toBe("openid profile email");
+    expect(target.searchParams.get("code_challenge_method")).toBe("S256");
+    const state = target.searchParams.get("state");
+    const challenge = target.searchParams.get("code_challenge");
+    expect(state).toBeTruthy();
+    expect(challenge).toBeTruthy();
+    expect(challenge).not.toBe(state);
+
+    const session = JSON.parse(
+      window.sessionStorage.getItem("dadl.oidc.session") ?? "{}",
+    ) as { state?: string; verifier?: string; redirectUri?: string };
+    expect(session.state).toBe(state);
+    expect(session.verifier).toBeTruthy();
+    expect(session.redirectUri).toBe("http://localhost/oidc-callback");
+  });
+
+  it("completes OIDC callback exchange, stores tokens, and cleans URL", async () => {
+    const fake = new FakeApi();
+    fake.oidcEnabled = true;
+    install(fake);
+    window.sessionStorage.setItem(
+      "dadl.oidc.session",
+      JSON.stringify({
+        state: "state-1",
+        verifier: "verifier-1",
+        redirectUri: "http://localhost/oidc-callback",
+      }),
+    );
+    window.history.replaceState(
+      {},
+      "",
+      "/?code=good-code&state=state-1&keep=1",
+    );
+    render(<App />);
+
+    await waitFor(() => {
+      expect(window.localStorage.getItem("dadl.token")).toBe("oidc-access");
+    });
+    expect(window.localStorage.getItem("dadl.refresh_token")).toBe(
+      "oidc-refresh",
+    );
+    expect(window.location.search).toBe("?keep=1");
+    expect(window.sessionStorage.getItem("dadl.oidc.session")).toBeNull();
+    expect(await screen.findByText("Open bug")).toBeInTheDocument();
+    const exchange = fake.calls.find(
+      (call) => call.path === "/api/auth/oidc/exchange",
+    );
+    expect(exchange?.body).toEqual({
+      code: "good-code",
+      code_verifier: "verifier-1",
+      redirect_uri: "http://localhost/oidc-callback",
+    });
+  });
+
+  it("surfaces OIDC callback errors and state mismatch without storing tokens", async () => {
+    const fake = new FakeApi();
+    fake.oidcEnabled = true;
+    install(fake);
+    window.sessionStorage.setItem(
+      "dadl.oidc.session",
+      JSON.stringify({
+        state: "expected-state",
+        verifier: "verifier-1",
+        redirectUri: "http://localhost/oidc-callback",
+      }),
+    );
+    window.history.replaceState({}, "", "/?code=good-code&state=wrong-state");
+    const first = render(<App />);
+    expect(
+      await screen.findByRole("alert"),
+    ).toHaveTextContent("OIDC login failed: invalid or missing login state");
+    expect(window.localStorage.getItem("dadl.token")).toBeNull();
+    expect(window.sessionStorage.getItem("dadl.oidc.session")).toBeNull();
+    expect(fake.exchangeCalls).toBe(0);
+    first.unmount();
+
+    window.history.replaceState(
+      {},
+      "",
+      "/?error=access_denied&error_description=Denied+by+user",
+    );
+    render(<App />);
+    expect(await screen.findByRole("alert")).toHaveTextContent(
+      "OIDC login failed: Denied by user",
+    );
+    expect(window.location.search).toBe("");
+  });
+
   it("loads model, shows navigation, and prompts for actor on 401", async () => {
     const fake = new FakeApi();
     install(fake);

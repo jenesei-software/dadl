@@ -101,6 +101,24 @@ struct Args {
     /// Expected OIDC audience claim
     #[arg(long, env = "DADL_OIDC_AUDIENCE")]
     oidc_audience: Option<String>,
+    /// Public OIDC client id enabling hosted authorization-code login
+    #[arg(long, env = "DADL_OIDC_CLIENT_ID")]
+    oidc_client_id: Option<String>,
+    /// Optional confidential OIDC client secret used only server-side for code exchange
+    #[arg(long, env = "DADL_OIDC_CLIENT_SECRET")]
+    oidc_client_secret: Option<String>,
+    /// OIDC redirect URI returning to the web runtime callback
+    #[arg(long, env = "DADL_OIDC_REDIRECT_URI")]
+    oidc_redirect_uri: Option<String>,
+    /// Space-separated OIDC scopes for authorization redirect
+    #[arg(long, env = "DADL_OIDC_SCOPES")]
+    oidc_scopes: Option<String>,
+    /// Explicit OIDC authorization endpoint (otherwise resolved via discovery)
+    #[arg(long, env = "DADL_OIDC_AUTHORIZATION_ENDPOINT")]
+    oidc_authorization_endpoint: Option<String>,
+    /// Explicit OIDC token endpoint (otherwise resolved via discovery)
+    #[arg(long, env = "DADL_OIDC_TOKEN_ENDPOINT")]
+    oidc_token_endpoint: Option<String>,
     #[command(flatten)]
     database_options: DatabaseOptionsArgs,
 }
@@ -189,6 +207,20 @@ async fn run() -> Result<(), RuntimeError> {
                 oidc_jwks_cache_seconds: args.oidc_jwks_cache_seconds,
                 oidc_issuer: args.oidc_issuer.filter(|value| !value.trim().is_empty()),
                 oidc_audience: args.oidc_audience.filter(|value| !value.trim().is_empty()),
+                oidc_client_id: args.oidc_client_id.filter(|value| !value.trim().is_empty()),
+                oidc_client_secret: args
+                    .oidc_client_secret
+                    .filter(|value| !value.trim().is_empty()),
+                oidc_redirect_uri: args
+                    .oidc_redirect_uri
+                    .filter(|value| !value.trim().is_empty()),
+                oidc_scopes: args.oidc_scopes.filter(|value| !value.trim().is_empty()),
+                oidc_authorization_endpoint: args
+                    .oidc_authorization_endpoint
+                    .filter(|value| !value.trim().is_empty()),
+                oidc_token_endpoint: args
+                    .oidc_token_endpoint
+                    .filter(|value| !value.trim().is_empty()),
             },
         },
     )

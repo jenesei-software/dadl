@@ -1,0 +1,12 @@
+# Tasks
+
+## 1. Implementation
+
+- [x] 1.1 Add OIDC login config/validation/discovery/exchange HTTP client + runtime endpoints + tests.
+- [x] 1.2 Add web runtime OIDC PKCE redirect/callback flow/UI + tests.
+- [x] 1.3 Update docs/runtime.md, docs/web-runtime.md, docs/roadmap.md; verification: docs match flags/flow.
+
+## 2. Verification
+
+- [x] 2.1 Run Rust fmt/clippy/workspace tests with PostgreSQL env, web/studio/website tests/build/parity; verification: all pass.
+- [x] 2.2 Run change-size/OpenSpec strict validation/sdd-state after verify.md/fingerprints; verification: all pass.

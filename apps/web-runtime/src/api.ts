@@ -1,6 +1,8 @@
 import type {
   ApplicationModel,
   HistoryPageJson,
+  OidcConfigJson,
+  OidcTokenResponseJson,
   PageJson,
   QueryBodyJson,
   RecordJson,
@@ -197,5 +199,25 @@ export class DadlApi {
 
   revokeToken(): Promise<void> {
     return this.request<void>("POST", "/api/auth/revoke");
+  }
+
+  oidcConfig(): Promise<OidcConfigJson> {
+    return this.request<OidcConfigJson>("GET", "/api/auth/oidc/config");
+  }
+
+  exchangeOidcCode(
+    code: string,
+    codeVerifier: string,
+    redirectUri: string,
+  ): Promise<OidcTokenResponseJson> {
+    return this.request<OidcTokenResponseJson>(
+      "POST",
+      "/api/auth/oidc/exchange",
+      {
+        code,
+        code_verifier: codeVerifier,
+        redirect_uri: redirectUri,
+      },
+    );
   }
 }

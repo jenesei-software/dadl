@@ -54,6 +54,18 @@ pub struct SecurityOptions {
     pub oidc_issuer: Option<String>,
     /// Expected OIDC audience claim when configured.
     pub oidc_audience: Option<String>,
+    /// Public OIDC client id enabling hosted authorization-code login.
+    pub oidc_client_id: Option<String>,
+    /// Optional confidential OIDC client secret kept server-side for code exchange.
+    pub oidc_client_secret: Option<String>,
+    /// Registered OIDC redirect URI returning to the web runtime callback.
+    pub oidc_redirect_uri: Option<String>,
+    /// Space-separated OIDC scopes (defaults to `openid profile email`).
+    pub oidc_scopes: Option<String>,
+    /// Explicit OIDC authorization endpoint (otherwise resolved via discovery).
+    pub oidc_authorization_endpoint: Option<String>,
+    /// Explicit OIDC token endpoint (otherwise resolved via discovery).
+    pub oidc_token_endpoint: Option<String>,
 }
 
 pub(crate) struct RateLimiter {

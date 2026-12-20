@@ -60,6 +60,12 @@ Flags:
 | `--oidc-jwks-cache-seconds <n>` | Remote JWKS cache TTL in seconds, default `300`; `0` disables caching (env `DADL_OIDC_JWKS_CACHE_SECONDS`) |
 | `--oidc-issuer <iss>` | Expected OIDC `iss` claim (env `DADL_OIDC_ISSUER`) |
 | `--oidc-audience <aud>` | Expected OIDC `aud` claim (env `DADL_OIDC_AUDIENCE`) |
+| `--oidc-client-id <id>` | Public OIDC client id enabling hosted authorization-code login (env `DADL_OIDC_CLIENT_ID`) |
+| `--oidc-client-secret <secret>` | Optional confidential client secret used only server-side for code exchange (env `DADL_OIDC_CLIENT_SECRET`) |
+| `--oidc-redirect-uri <uri>` | Registered OIDC redirect URI returning to the web runtime callback (env `DADL_OIDC_REDIRECT_URI`) |
+| `--oidc-scopes <scopes>` | Space-separated OIDC scopes (default `openid profile email`; env `DADL_OIDC_SCOPES`) |
+| `--oidc-authorization-endpoint <url>` | Explicit OIDC authorization endpoint (otherwise from discovery; env `DADL_OIDC_AUTHORIZATION_ENDPOINT`) |
+| `--oidc-token-endpoint <url>` | Explicit OIDC token endpoint (otherwise from discovery; env `DADL_OIDC_TOKEN_ENDPOINT`) |
 | `--database-pool-size <n>` | PostgreSQL pool size, default `8` (`1..=64`; env `DADL_DATABASE_POOL_SIZE`) |
 | `--database-connect-timeout-seconds <n>` | Connect/create/checkout timeout in seconds, default `10` (`1..=300`; env `DADL_DATABASE_CONNECT_TIMEOUT_SECONDS`) |
 | `--database-connect-retries <n>` | Startup connect retries, default `3` (`0..=20`; env `DADL_DATABASE_CONNECT_RETRIES`) |
@@ -289,6 +295,18 @@ tokens. `dadl token --refresh ...` / `issue_refresh_token` issues a refresh toke
   and a verification failure triggers one forced refresh retry for rotated keys.
   Startup fails on malformed files or invalid/non-http(s) OIDC URLs; fetch/parse
   failures reject auth with `503 OIDC_PROVIDER_ERROR` or `401 UNAUTHENTICATED`.
+- OIDC authorization-code login: configure `--oidc-client-id` and
+  `--oidc-redirect-uri` plus either explicit `--oidc-authorization-endpoint` and
+  `--oidc-token-endpoint` or `--oidc-discovery-url` (a JWKS source is still required
+  to verify returned access tokens). Optional `--oidc-client-secret` stays server-side.
+  `GET /api/auth/oidc/config` returns public `{enabled, issuer,
+  authorization_endpoint, client_id, redirect_uri, scopes, response_type,
+  code_challenge_method}` or `{enabled:false}`. `POST /api/auth/oidc/exchange` accepts
+  `{code, code_verifier, redirect_uri}` (redirect must match configured) and performs
+  the form POST token exchange server-side, returning `access_token` plus optional
+  `refresh_token`/`id_token`/`token_type`/`expires_in`/`scope`; invalid requests return
+  `400 INVALID_BODY`, configuration/discovery failures `502 OIDC_CONFIG_ERROR`, and
+  token endpoint failures `502 OIDC_EXCHANGE_FAILED`.
 
 ### Dev endpoints disabled by default
 
@@ -382,6 +400,8 @@ publicly without an access boundary.
 | Method | Path | Purpose | Success |
 |---|---|---|---|
 | `GET` | `/health` | Liveness | `200 {"status":"ok"}` |
+| `GET` | `/api/auth/oidc/config` | Public OIDC login config or `{"enabled":false}` | `200` JSON |
+| `POST` | `/api/auth/oidc/exchange` | Server-side authorization-code + PKCE token exchange | `200` tokens / `400`/`502` |
 | `GET` | `/api/model` | Effective active `ApplicationModel` (including `views`) | `200` model JSON |
 | `GET` | `/api/entities/{entity}` | List with `?limit=&offset=` (defaults 50/0) | `200` page |
 | `POST` | `/api/entities/{entity}` | Insert record | `201` record |
@@ -573,10 +593,10 @@ CLI parity/inspect, and PostgreSQL schema validation tests.
 ## Known limitations and follow-ups
 
 - Auth supports HMAC access/refresh tokens, static/local/storage-backed durable
-  revocation, local OIDC/JWKS verification, and remote OIDC discovery/JWKS
-  fetch+caching; hosted-IdP authorization-code login redirect in the web UI remains an
-  R-04 UI follow-up. Runtime supports optional HTTPS termination and PostgreSQL-backed
-  shared rate limiting; no Studio visual editor. Per-IP in-memory rate limiting is
+  revocation, local OIDC/JWKS verification, remote OIDC discovery/JWKS fetch+caching,
+  and hosted-IdP OIDC authorization-code login redirect with server-side exchange.
+  Runtime supports optional HTTPS termination and PostgreSQL-backed shared rate
+  limiting; no Studio visual editor. Per-IP in-memory rate limiting is
   available via `--rate-limit-per-ip`; permissions use `Authorization: Bearer` when a
   token secret or OIDC JWKS is configured, otherwise `X-DADL-Actor`. The React web
   runtime lives in `apps/web-runtime`

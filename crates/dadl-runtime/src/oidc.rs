@@ -18,11 +18,23 @@ type HttpResponseParts = (u16, Vec<(String, String)>, Vec<u8>);
 #[derive(Default)]
 pub(crate) struct OidcState {
     cache: Mutex<Option<CachedJwks>>,
+    discovery_cache: Mutex<Option<CachedDiscovery>>,
 }
 
 struct CachedJwks {
     jwks_json: String,
     fetched_at: Instant,
+}
+
+struct CachedDiscovery {
+    document: String,
+    fetched_at: Instant,
+}
+
+pub(crate) struct OidcLoginEndpoints {
+    pub issuer: Option<String>,
+    pub authorization_endpoint: String,
+    pub token_endpoint: String,
 }
 
 impl OidcState {
@@ -48,7 +60,7 @@ impl OidcState {
                 return Ok(entry.jwks_json.clone());
             }
         }
-        let jwks_url = resolve_jwks_url(security)?;
+        let jwks_url = self.resolve_jwks_url(security, force_refresh)?;
         let jwks_json = http_get(&jwks_url)?;
         parse_jwks(&jwks_json)?;
         let mut cache = self
@@ -60,6 +72,213 @@ impl OidcState {
             fetched_at: Instant::now(),
         });
         Ok(jwks_json)
+    }
+
+    fn discovery_document(
+        &self,
+        security: &SecurityOptions,
+        force_refresh: bool,
+    ) -> Result<String, String> {
+        let discovery_url = security
+            .oidc_discovery_url
+            .as_deref()
+            .ok_or_else(|| "no OIDC discovery URL configured".to_string())?;
+        let ttl = Duration::from_secs(security.oidc_jwks_cache_seconds);
+        if !force_refresh && !ttl.is_zero() {
+            let cache = self
+                .discovery_cache
+                .lock()
+                .unwrap_or_else(|poisoned| poisoned.into_inner());
+            if let Some(entry) = cache.as_ref()
+                && entry.fetched_at.elapsed() < ttl
+            {
+                return Ok(entry.document.clone());
+            }
+        }
+        let document = http_get(discovery_url)?;
+        let discovery: Value = serde_json::from_str(&document)
+            .map_err(|error| format!("OIDC discovery document is not valid JSON: {error}"))?;
+        if let Some(expected_issuer) = security.oidc_issuer.as_deref()
+            && discovery.get("issuer").and_then(Value::as_str) != Some(expected_issuer)
+        {
+            return Err("OIDC discovery issuer does not match configured issuer".to_string());
+        }
+        let mut cache = self
+            .discovery_cache
+            .lock()
+            .unwrap_or_else(|poisoned| poisoned.into_inner());
+        *cache = Some(CachedDiscovery {
+            document: document.clone(),
+            fetched_at: Instant::now(),
+        });
+        Ok(document)
+    }
+
+    fn resolve_jwks_url(
+        &self,
+        security: &SecurityOptions,
+        force_refresh: bool,
+    ) -> Result<String, String> {
+        if let Some(url) = security.oidc_jwks_url.as_deref() {
+            return Ok(url.to_string());
+        }
+        let document = self.discovery_document(security, force_refresh)?;
+        let discovery: Value = serde_json::from_str(&document)
+            .map_err(|error| format!("OIDC discovery document is not valid JSON: {error}"))?;
+        let jwks_uri = discovery
+            .get("jwks_uri")
+            .and_then(Value::as_str)
+            .ok_or_else(|| "OIDC discovery document is missing `jwks_uri`".to_string())?;
+        parse_url(jwks_uri)?;
+        Ok(jwks_uri.to_string())
+    }
+
+    pub(crate) fn login_endpoints(
+        &self,
+        security: &SecurityOptions,
+        force_refresh: bool,
+    ) -> Result<OidcLoginEndpoints, String> {
+        let mut issuer = security.oidc_issuer.clone();
+        let mut authorization_endpoint = security.oidc_authorization_endpoint.clone();
+        let mut token_endpoint = security.oidc_token_endpoint.clone();
+        if authorization_endpoint.is_none() || token_endpoint.is_none() {
+            let document = self.discovery_document(security, force_refresh)?;
+            let discovery: Value = serde_json::from_str(&document)
+                .map_err(|error| format!("OIDC discovery document is not valid JSON: {error}"))?;
+            if issuer.is_none() {
+                issuer = discovery
+                    .get("issuer")
+                    .and_then(Value::as_str)
+                    .map(str::to_string);
+            }
+            if authorization_endpoint.is_none() {
+                authorization_endpoint = discovery
+                    .get("authorization_endpoint")
+                    .and_then(Value::as_str)
+                    .map(str::to_string);
+            }
+            if token_endpoint.is_none() {
+                token_endpoint = discovery
+                    .get("token_endpoint")
+                    .and_then(Value::as_str)
+                    .map(str::to_string);
+            }
+        }
+        let authorization_endpoint = authorization_endpoint.ok_or_else(|| {
+            "OIDC login requires `authorization_endpoint` or a discovery document with it"
+                .to_string()
+        })?;
+        let token_endpoint = token_endpoint.ok_or_else(|| {
+            "OIDC login requires `token_endpoint` or a discovery document with it".to_string()
+        })?;
+        parse_url(&authorization_endpoint)?;
+        parse_url(&token_endpoint)?;
+        Ok(OidcLoginEndpoints {
+            issuer,
+            authorization_endpoint,
+            token_endpoint,
+        })
+    }
+
+    pub(crate) fn login_config(&self, security: &SecurityOptions) -> Result<Value, String> {
+        let Some(client_id) = security.oidc_client_id.as_deref() else {
+            return Ok(serde_json::json!({"enabled": false}));
+        };
+        let endpoints = self.login_endpoints(security, false)?;
+        let redirect_uri = security
+            .oidc_redirect_uri
+            .as_deref()
+            .ok_or_else(|| "OIDC login requires a redirect URI".to_string())?;
+        let scopes = security
+            .oidc_scopes
+            .as_deref()
+            .unwrap_or("openid profile email");
+        Ok(serde_json::json!({
+            "enabled": true,
+            "issuer": endpoints.issuer,
+            "authorization_endpoint": endpoints.authorization_endpoint,
+            "client_id": client_id,
+            "redirect_uri": redirect_uri,
+            "scopes": scopes,
+            "response_type": "code",
+            "code_challenge_method": "S256",
+        }))
+    }
+
+    pub(crate) fn exchange_code(
+        &self,
+        security: &SecurityOptions,
+        code: &str,
+        code_verifier: &str,
+        redirect_uri: &str,
+    ) -> Result<Value, String> {
+        let client_id = security
+            .oidc_client_id
+            .as_deref()
+            .ok_or_else(|| "OIDC login is not configured".to_string())?;
+        let configured_redirect = security
+            .oidc_redirect_uri
+            .as_deref()
+            .ok_or_else(|| "OIDC login requires a redirect URI".to_string())?;
+        if redirect_uri != configured_redirect {
+            return Err("OIDC redirect URI does not match configured redirect URI".to_string());
+        }
+        let endpoints = self.login_endpoints(security, false)?;
+        let mut params = vec![
+            ("grant_type", "authorization_code".to_string()),
+            ("code", code.to_string()),
+            ("redirect_uri", configured_redirect.to_string()),
+            ("client_id", client_id.to_string()),
+            ("code_verifier", code_verifier.to_string()),
+        ];
+        if let Some(secret) = security.oidc_client_secret.as_deref() {
+            params.push(("client_secret", secret.to_string()));
+        }
+        let form = params
+            .iter()
+            .map(|(key, value)| format!("{}={}", percent_encode(key), percent_encode(value)))
+            .collect::<Vec<_>>()
+            .join("&");
+        let (status, _headers, body) = http_post_form(&endpoints.token_endpoint, &form)?;
+        let response: Value = serde_json::from_slice(&body)
+            .map_err(|error| format!("OIDC token response is not valid JSON: {error}"))?;
+        if status != 200 {
+            let error = response
+                .get("error")
+                .and_then(Value::as_str)
+                .unwrap_or("token_exchange_failed");
+            let description = response
+                .get("error_description")
+                .and_then(Value::as_str)
+                .unwrap_or("OIDC token endpoint rejected the authorization code");
+            return Err(format!(
+                "OIDC token endpoint returned status {status}: {error}: {description}"
+            ));
+        }
+        let access_token = response
+            .get("access_token")
+            .and_then(Value::as_str)
+            .filter(|value| !value.is_empty())
+            .ok_or_else(|| "OIDC token response is missing `access_token`".to_string())?;
+        let mut output = serde_json::Map::new();
+        output.insert(
+            "access_token".to_string(),
+            Value::String(access_token.to_string()),
+        );
+        for key in [
+            "refresh_token",
+            "id_token",
+            "token_type",
+            "expires_in",
+            "scope",
+        ] {
+            if let Some(value) = response.get(key)
+                && !value.is_null()
+            {
+                output.insert(key.to_string(), value.clone());
+            }
+        }
+        Ok(Value::Object(output))
     }
 }
 
@@ -76,8 +295,48 @@ pub(crate) fn validate_oidc_config(security: &SecurityOptions) -> Result<(), Str
     let configured_source = security.oidc_jwks_file.is_some()
         || security.oidc_jwks_url.is_some()
         || security.oidc_discovery_url.is_some();
-    let any_oidc =
-        configured_source || security.oidc_issuer.is_some() || security.oidc_audience.is_some();
+    let login_configured = security.oidc_client_id.is_some()
+        || security.oidc_client_secret.is_some()
+        || security.oidc_redirect_uri.is_some()
+        || security.oidc_scopes.is_some()
+        || security.oidc_authorization_endpoint.is_some()
+        || security.oidc_token_endpoint.is_some();
+    if login_configured {
+        if security
+            .oidc_client_id
+            .as_deref()
+            .is_none_or(|value| value.trim().is_empty())
+        {
+            return Err("OIDC login requires `--oidc-client-id`".to_string());
+        }
+        let redirect_uri = security
+            .oidc_redirect_uri
+            .as_deref()
+            .filter(|value| !value.trim().is_empty())
+            .ok_or_else(|| "OIDC login requires `--oidc-redirect-uri`".to_string())?;
+        parse_url(redirect_uri)?;
+        match (
+            security.oidc_authorization_endpoint.as_deref(),
+            security.oidc_token_endpoint.as_deref(),
+            security.oidc_discovery_url.as_deref(),
+        ) {
+            (Some(auth), Some(token), _) => {
+                parse_url(auth)?;
+                parse_url(token)?;
+            }
+            (None, None, Some(_)) => {}
+            _ => {
+                return Err(
+                    "OIDC login requires both `--oidc-authorization-endpoint` and `--oidc-token-endpoint`, or `--oidc-discovery-url`"
+                        .to_string(),
+                );
+            }
+        }
+    }
+    let any_oidc = configured_source
+        || login_configured
+        || security.oidc_issuer.is_some()
+        || security.oidc_audience.is_some();
     if any_oidc && !configured_source {
         return Err(
             "OIDC configuration requires `--oidc-jwks-file`, `--oidc-jwks-url`, or `--oidc-discovery-url`"
@@ -85,30 +344,6 @@ pub(crate) fn validate_oidc_config(security: &SecurityOptions) -> Result<(), Str
         );
     }
     Ok(())
-}
-
-fn resolve_jwks_url(security: &SecurityOptions) -> Result<String, String> {
-    if let Some(url) = security.oidc_jwks_url.as_deref() {
-        return Ok(url.to_string());
-    }
-    let discovery_url = security
-        .oidc_discovery_url
-        .as_deref()
-        .ok_or_else(|| "no OIDC JWKS source configured".to_string())?;
-    let document = http_get(discovery_url)?;
-    let discovery: Value = serde_json::from_str(&document)
-        .map_err(|error| format!("OIDC discovery document is not valid JSON: {error}"))?;
-    if let Some(expected_issuer) = security.oidc_issuer.as_deref()
-        && discovery.get("issuer").and_then(Value::as_str) != Some(expected_issuer)
-    {
-        return Err("OIDC discovery issuer does not match configured issuer".to_string());
-    }
-    let jwks_uri = discovery
-        .get("jwks_uri")
-        .and_then(Value::as_str)
-        .ok_or_else(|| "OIDC discovery document is missing `jwks_uri`".to_string())?;
-    parse_url(jwks_uri)?;
-    Ok(jwks_uri.to_string())
 }
 
 struct ParsedUrl {
@@ -189,10 +424,10 @@ fn http_get(url: &str) -> Result<String, String> {
             let mut tls = connector
                 .connect(&parsed.host, stream)
                 .map_err(|error| format!("TLS connection to `{}` failed: {error}", current))?;
-            read_http_response(&mut tls, &parsed)?
+            read_http_response(&mut tls, &parsed, "GET", None, None)?
         } else {
             let mut stream = stream;
-            read_http_response(&mut stream, &parsed)?
+            read_http_response(&mut stream, &parsed, "GET", None, None)?
         };
         if matches!(status, 301 | 302 | 303 | 307 | 308)
             && let Some(location) = headers
@@ -210,6 +445,53 @@ fn http_get(url: &str) -> Result<String, String> {
             .map_err(|_| "OIDC HTTP response is not valid UTF-8".to_string());
     }
     Err("too many HTTP redirects fetching OIDC metadata".to_string())
+}
+
+fn percent_encode(value: &str) -> String {
+    let mut output = String::new();
+    for byte in value.bytes() {
+        if byte.is_ascii_alphanumeric() || matches!(byte, b'-' | b'.' | b'_' | b'~') {
+            output.push(char::from(byte));
+        } else {
+            output.push_str(&format!("%{byte:02X}"));
+        }
+    }
+    output
+}
+
+fn http_post_form(url: &str, form: &str) -> Result<HttpResponseParts, String> {
+    let parsed = parse_url(url)?;
+    let stream = TcpStream::connect((parsed.host.as_str(), parsed.port))
+        .map_err(|error| format!("cannot connect to `{url}`: {error}"))?;
+    stream
+        .set_read_timeout(Some(HTTP_TIMEOUT))
+        .map_err(|error| format!("cannot set HTTP read timeout: {error}"))?;
+    stream
+        .set_write_timeout(Some(HTTP_TIMEOUT))
+        .map_err(|error| format!("cannot set HTTP write timeout: {error}"))?;
+    if parsed.scheme == "https" {
+        let connector = native_tls::TlsConnector::new()
+            .map_err(|error| format!("cannot initialize TLS connector: {error}"))?;
+        let mut tls = connector
+            .connect(&parsed.host, stream)
+            .map_err(|error| format!("TLS connection to `{url}` failed: {error}"))?;
+        read_http_response(
+            &mut tls,
+            &parsed,
+            "POST",
+            Some("application/x-www-form-urlencoded"),
+            Some(form),
+        )
+    } else {
+        let mut stream = stream;
+        read_http_response(
+            &mut stream,
+            &parsed,
+            "POST",
+            Some("application/x-www-form-urlencoded"),
+            Some(form),
+        )
+    }
 }
 
 fn resolve_redirect(base: &ParsedUrl, location: &str) -> String {
@@ -239,12 +521,26 @@ fn resolve_redirect(base: &ParsedUrl, location: &str) -> String {
 fn read_http_response<S: Read + Write>(
     stream: &mut S,
     parsed: &ParsedUrl,
+    method: &str,
+    content_type: Option<&str>,
+    request_body: Option<&str>,
 ) -> Result<HttpResponseParts, String> {
     let host_header = format_host_header(parsed);
-    let request = format!(
-        "GET {} HTTP/1.1\r\nHost: {}\r\nAccept: application/json\r\nUser-Agent: dadl-runtime\r\nConnection: close\r\n\r\n",
+    let mut request = format!(
+        "{method} {} HTTP/1.1\r\nHost: {}\r\nAccept: application/json\r\nUser-Agent: dadl-runtime\r\nConnection: close\r\n",
         parsed.path, host_header
     );
+    if let Some(body) = request_body {
+        request.push_str(&format!(
+            "Content-Type: {}\r\nContent-Length: {}\r\n",
+            content_type.unwrap_or("application/json"),
+            body.len()
+        ));
+    }
+    request.push_str("\r\n");
+    if let Some(body) = request_body {
+        request.push_str(body);
+    }
     stream
         .write_all(request.as_bytes())
         .map_err(|error| format!("HTTP write failed: {error}"))?;

@@ -1246,3 +1246,231 @@ async fn durable_revocation_survives_runtime_restart() {
             .contains("revoked")
     );
 }
+
+#[tokio::test]
+async fn oidc_login_config_and_code_exchange() {
+    use std::io::{Read, Write};
+    use std::sync::atomic::{AtomicBool, Ordering};
+    let listener = std::net::TcpListener::bind("127.0.0.1:0").unwrap();
+    listener.set_nonblocking(true).unwrap();
+    let port = listener.local_addr().unwrap().port();
+    let stop = std::sync::Arc::new(AtomicBool::new(false));
+    let stop_thread = stop.clone();
+    let token_requests = std::sync::Arc::new(std::sync::Mutex::new(Vec::<String>::new()));
+    let token_requests_thread = token_requests.clone();
+    std::thread::spawn(move || {
+        while !stop_thread.load(Ordering::Relaxed) {
+            match listener.accept() {
+                Ok((mut stream, _)) => {
+                    let _ = stream.set_nonblocking(false);
+                    let mut buffer = [0u8; 8192];
+                    let read = stream.read(&mut buffer).unwrap_or(0);
+                    let request = String::from_utf8_lossy(&buffer[..read]).to_string();
+                    let path = request
+                        .lines()
+                        .next()
+                        .and_then(|line| line.split_whitespace().nth(1))
+                        .unwrap_or("/");
+                    let (status, body) = if path == "/discovery" {
+                        (
+                            "200 OK",
+                            format!(
+                                r#"{{"issuer":"https://issuer.test","jwks_uri":"http://127.0.0.1:{port}/jwks","authorization_endpoint":"http://127.0.0.1:{port}/authorize","token_endpoint":"http://127.0.0.1:{port}/token"}}"#
+                            ),
+                        )
+                    } else if path == "/jwks" {
+                        ("200 OK", OIDC_JWKS.to_string())
+                    } else if path == "/token" {
+                        token_requests_thread.lock().unwrap().push(request.clone());
+                        let body = request.split("\r\n\r\n").nth(1).unwrap_or("");
+                        let expected_redirect =
+                            format!("redirect_uri=http%3A%2F%2F127.0.0.1%3A{port}%2Fcallback");
+                        if body.contains("code=good-code")
+                            && body.contains("code_verifier=verifier-1")
+                            && body.contains("client_secret=secret-1")
+                            && body.contains(&expected_redirect)
+                        {
+                            (
+                                "200 OK",
+                                r#"{"access_token":"access-1","refresh_token":"refresh-1","token_type":"Bearer","expires_in":3600}"#.to_string(),
+                            )
+                        } else {
+                            (
+                                "400 Bad Request",
+                                r#"{"error":"invalid_grant","error_description":"bad code"}"#
+                                    .to_string(),
+                            )
+                        }
+                    } else {
+                        ("404 Not Found", String::new())
+                    };
+                    let response = format!(
+                        "HTTP/1.1 {status}\r\nContent-Type: application/json\r\nContent-Length: {}\r\nConnection: close\r\n\r\n{body}",
+                        body.len()
+                    );
+                    let _ = stream.write_all(response.as_bytes());
+                }
+                Err(error) if error.kind() == std::io::ErrorKind::WouldBlock => {
+                    std::thread::sleep(std::time::Duration::from_millis(5));
+                }
+                Err(_) => break,
+            }
+        }
+    });
+
+    let security = SecurityOptions {
+        oidc_discovery_url: Some(format!("http://127.0.0.1:{port}/discovery")),
+        oidc_issuer: Some("https://issuer.test".to_string()),
+        oidc_audience: Some("dadl-runtime".to_string()),
+        oidc_client_id: Some("client-1".to_string()),
+        oidc_client_secret: Some("secret-1".to_string()),
+        oidc_redirect_uri: Some(format!("http://127.0.0.1:{port}/callback")),
+        oidc_jwks_cache_seconds: 60,
+        ..Default::default()
+    };
+    let runtime = minimal_runtime(security.clone()).await;
+    let app = runtime.router();
+    let (status, _, config) = send(&app, Method::GET, "/api/auth/oidc/config", &[], None).await;
+    assert_eq!(status, StatusCode::OK, "{config}");
+    assert_eq!(config["enabled"], true);
+    assert_eq!(config["client_id"], "client-1");
+    assert_eq!(
+        config["authorization_endpoint"],
+        format!("http://127.0.0.1:{port}/authorize")
+    );
+    assert_eq!(config["scopes"], "openid profile email");
+    assert!(config.get("client_secret").is_none());
+    assert!(config.get("token_endpoint").is_none());
+
+    let redirect_uri = format!("http://127.0.0.1:{port}/callback");
+    let (status, _, tokens) = send(
+        &app,
+        Method::POST,
+        "/api/auth/oidc/exchange",
+        &[],
+        Some(json!({
+            "code": "good-code",
+            "code_verifier": "verifier-1",
+            "redirect_uri": redirect_uri,
+        })),
+    )
+    .await;
+    assert_eq!(status, StatusCode::OK, "{tokens}");
+    assert_eq!(tokens["access_token"], "access-1");
+    assert_eq!(tokens["refresh_token"], "refresh-1");
+    assert_eq!(tokens["token_type"], "Bearer");
+    {
+        let captured = token_requests.lock().unwrap();
+        assert_eq!(captured.len(), 1);
+        let request = &captured[0];
+        assert!(request.starts_with("POST /token HTTP/1.1"));
+        assert!(
+            request
+                .to_ascii_lowercase()
+                .contains("content-type: application/x-www-form-urlencoded")
+        );
+        assert!(request.contains("grant_type=authorization_code"));
+        assert!(request.contains("client_id=client-1"));
+        assert!(request.contains("client_secret=secret-1"));
+    }
+
+    let (status, _, failed) = send(
+        &app,
+        Method::POST,
+        "/api/auth/oidc/exchange",
+        &[],
+        Some(json!({
+            "code": "bad-code",
+            "code_verifier": "verifier-1",
+            "redirect_uri": redirect_uri,
+        })),
+    )
+    .await;
+    assert_eq!(status, StatusCode::BAD_GATEWAY);
+    assert_eq!(failed["error"]["code"], "OIDC_EXCHANGE_FAILED");
+    assert!(
+        failed["error"]["message"]
+            .as_str()
+            .unwrap()
+            .contains("invalid_grant")
+    );
+
+    let (status, _, mismatch) = send(
+        &app,
+        Method::POST,
+        "/api/auth/oidc/exchange",
+        &[],
+        Some(json!({
+            "code": "good-code",
+            "code_verifier": "verifier-1",
+            "redirect_uri": "http://127.0.0.1:9999/other",
+        })),
+    )
+    .await;
+    assert_eq!(status, StatusCode::BAD_GATEWAY);
+    assert_eq!(mismatch["error"]["code"], "OIDC_EXCHANGE_FAILED");
+
+    let (status, _, missing) = send(
+        &app,
+        Method::POST,
+        "/api/auth/oidc/exchange",
+        &[],
+        Some(json!({"code": "good-code"})),
+    )
+    .await;
+    assert_eq!(status, StatusCode::BAD_REQUEST);
+    assert_eq!(missing["error"]["code"], "INVALID_BODY");
+
+    stop.store(true, Ordering::Relaxed);
+
+    let disabled = minimal_runtime(SecurityOptions::default()).await;
+    let (status, _, config) = send(
+        &disabled.router(),
+        Method::GET,
+        "/api/auth/oidc/config",
+        &[],
+        None,
+    )
+    .await;
+    assert_eq!(status, StatusCode::OK);
+    assert_eq!(config["enabled"], false);
+
+    let model = load_model_str(
+        "version: 1\nplugins:\n  - \"@dadl/preset-app\"\napplication:\n  id: oidc-login-bad\n  name: Oidc Login Bad\nentities:\n  note:\n    fields:\n      title:\n        type: string\n",
+        DocumentFormat::Yaml,
+    )
+    .unwrap();
+    let missing_redirect = Runtime::new(
+        Box::new(InMemoryStorage::new()),
+        model.clone(),
+        RuntimeOptions {
+            security: SecurityOptions {
+                oidc_discovery_url: Some(format!("http://127.0.0.1:{port}/discovery")),
+                oidc_client_id: Some("client-1".to_string()),
+                ..Default::default()
+            },
+            ..Default::default()
+        },
+    )
+    .await;
+    assert!(matches!(missing_redirect, Err(RuntimeError::Config(_))));
+    let missing_token_endpoint = Runtime::new(
+        Box::new(InMemoryStorage::new()),
+        model,
+        RuntimeOptions {
+            security: SecurityOptions {
+                oidc_jwks_url: Some(format!("http://127.0.0.1:{port}/jwks")),
+                oidc_client_id: Some("client-1".to_string()),
+                oidc_redirect_uri: Some("http://127.0.0.1:3000/callback".to_string()),
+                oidc_authorization_endpoint: Some(format!("http://127.0.0.1:{port}/authorize")),
+                ..Default::default()
+            },
+            ..Default::default()
+        },
+    )
+    .await;
+    assert!(matches!(
+        missing_token_endpoint,
+        Err(RuntimeError::Config(_))
+    ));
+}

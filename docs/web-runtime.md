@@ -98,8 +98,19 @@ unchanged.
 Bearer/refresh tokens are issued with `dadl token --actor <uuid> --secret <secret>`
 (add `--refresh` for a refresh token; see `docs/runtime.md`). Token storage uses
 localStorage like the actor field; use short TTLs/trusted clients in production.
-External OIDC authorization redirect is not part of the UI; paste an OIDC JWT or
-obtained access token into the Bearer token field (runtime verifies it via JWKS).
+
+When the runtime has hosted OIDC login configured (`--oidc-client-id` +
+`--oidc-redirect-uri` + endpoints/discovery; see `docs/runtime.md`), the UI fetches
+`GET /api/auth/oidc/config` and shows **Sign in with OIDC**. Clicking it generates a
+state and PKCE S256 verifier/challenge (stored in
+`sessionStorage["dadl.oidc.session"]`) and redirects to the IdP authorization
+endpoint with `response_type=code`, `client_id`, `redirect_uri`, `scope`, `state`,
+`code_challenge`, and `code_challenge_method=S256`. On callback (`?code=&state=`), it
+validates state, calls `POST /api/auth/oidc/exchange` with the stored verifier/redirect
+URI, stores returned access/refresh tokens in localStorage, removes callback params
+from the URL, and surfaces OIDC errors/state mismatches without storing tokens.
+Alternatively paste an OIDC JWT or obtained access token into the Bearer token field
+(runtime verifies it via JWKS).
 
 Seed initial actor/role records after the runtime has created the schema (the schema
 for `application.id: issue-tracker` is `dadl_issue_tracker`):
@@ -182,8 +193,8 @@ Then enter `33333333-3333-3333-3333-333333333333` in the Actor box (or open
 - Component tests (`src/App.test.tsx`) use a stateful fake API to verify model
   loading, actor 401 flow and header propagation, table computed values/conditions,
   typed filters, pagination, create/edit forms with conditional fields and workflow
-  error display, card actions/delete/back, record history panel/CSV export, and the
-  no-views state.
+  error display, card actions/delete/back, record history panel/CSV export, the
+  no-views state, and OIDC PKCE redirect/callback exchange/error handling.
 - Rust tests (`crates/dadl-runtime/tests/web_hosting.rs`) verify static asset serving,
   SPA fallback, API precedence, and missing-directory startup failure.
 - Browser E2E (`e2e/web-runtime.spec.ts`) runs with Playwright:
@@ -194,5 +205,5 @@ Then enter `33333333-3333-3333-3333-333333333333` in the Actor box (or open
   the system Chrome channel by default; override with `PLAYWRIGHT_CHANNEL` (for
   example `chromium` after installing browsers).
 - Out of scope in this slice: DADL Studio visual editor, themes/custom components,
-  nested/repeatable layouts, hosted IdP login redirect, record/field-level UI
-  permission hints, and E2E against a live PostgreSQL runtime.
+  nested/repeatable layouts, record/field-level UI permission hints, and E2E against a
+  live PostgreSQL runtime/live IdP.

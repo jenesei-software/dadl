@@ -39,7 +39,9 @@ pub fn router(runtime: Runtime) -> Router {
         )
         .route("/api/entities/{entity}/{id}/history", get(history_entity))
         .route("/api/auth/refresh", post(refresh_token))
-        .route("/api/auth/revoke", post(revoke_token));
+        .route("/api/auth/revoke", post(revoke_token))
+        .route("/api/auth/oidc/config", get(oidc_config))
+        .route("/api/auth/oidc/exchange", post(oidc_exchange));
     if runtime.inner.security.dev_endpoints {
         let dev_router = Router::new()
             .route("/api/dev/templates", get(crate::dev::templates))
@@ -189,6 +191,51 @@ async fn revoke_token(
     }
     crate::access::revoke_bearer_token(&runtime, &raw_token, claims.token_id.as_deref());
     Ok(StatusCode::NO_CONTENT.into_response())
+}
+
+async fn oidc_config(State(runtime): State<Runtime>) -> Result<Json<Value>, ApiError> {
+    runtime
+        .inner
+        .oidc
+        .login_config(&runtime.inner.security)
+        .map(Json)
+        .map_err(|message| ApiError::new(StatusCode::BAD_GATEWAY, "OIDC_CONFIG_ERROR", message))
+}
+
+async fn oidc_exchange(
+    State(runtime): State<Runtime>,
+    body: Bytes,
+) -> Result<Json<Value>, ApiError> {
+    let body = parse_json_body(&body, false)?;
+    let Some(object) = body.as_object() else {
+        return Err(ApiError::bad_request(
+            "INVALID_BODY",
+            "request body must be a JSON object",
+        ));
+    };
+    let required = |field: &str| -> Result<String, ApiError> {
+        object
+            .get(field)
+            .and_then(Value::as_str)
+            .map(str::trim)
+            .filter(|value| !value.is_empty())
+            .map(str::to_string)
+            .ok_or_else(|| ApiError::bad_request("INVALID_BODY", format!("`{field}` is required")))
+    };
+    let code = required("code")?;
+    let code_verifier = required("code_verifier")?;
+    let redirect_uri = required("redirect_uri")?;
+    runtime
+        .inner
+        .oidc
+        .exchange_code(
+            &runtime.inner.security,
+            &code,
+            &code_verifier,
+            &redirect_uri,
+        )
+        .map(Json)
+        .map_err(|message| ApiError::new(StatusCode::BAD_GATEWAY, "OIDC_EXCHANGE_FAILED", message))
 }
 
 fn entity_model(runtime: &Runtime, entity: &str) -> Result<EntityModel, ApiError> {
