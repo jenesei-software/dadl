@@ -29,11 +29,13 @@ body { background: var(--bg); color: var(--ink); font-family: "Segoe UI", Tahoma
 .docs-topnav a { color: var(--muted); text-decoration: none; font-size: 0.82rem; }
 .docs-topnav a:hover { color: var(--ink); }
 .docs-locales { display: flex; align-items: center; gap: 0.3rem; }
-.docs-locale { border: 1px solid var(--panel-border); color: var(--muted); text-decoration: none; border-radius: 6px; padding: 0.25rem 0.45rem; font-size: 0.72rem; letter-spacing: 0.04em; }
+.docs-locale { border: 1px solid var(--panel-border); color: var(--muted); text-decoration: none; border-radius: 6px; padding: 0.25rem 0.45rem; font-size: 0.72rem; letter-spacing: 0.04em; white-space: nowrap; }
 .docs-locale:hover { border-color: var(--accent); color: var(--ink); }
 .docs-locale.active { color: var(--ink); border-color: var(--accent); }
-.docs-topbar-link { border: 1px solid var(--panel-border); background: transparent; color: var(--ink); border-radius: 6px; padding: 0.35rem 0.7rem; text-decoration: none; font-size: 0.85rem; }
+.docs-topbar-link { border: 1px solid var(--panel-border); background: transparent; color: var(--ink); border-radius: 6px; padding: 0.35rem 0.7rem; text-decoration: none; font-size: 0.85rem; white-space: nowrap; }
 .docs-topbar-link:hover { border-color: var(--accent); }
+.docs-topbar button.docs-menu-toggle { display: none; border: 1px solid var(--panel-border); background: transparent; color: var(--ink); border-radius: 6px; padding: 0.3rem 0.55rem; font-size: 0.8rem; cursor: pointer; }
+.docs-topbar button.docs-menu-toggle:hover { border-color: var(--accent); }
 .docs-layout { display: grid; grid-template-columns: 240px minmax(0, 1fr) 220px; gap: 1.5rem; padding: 1.25rem 1.5rem 3rem; max-width: 1440px; width: 100%; margin: 0 auto; align-items: start; }
 .docs-sidebar { position: sticky; top: 4.2rem; max-height: calc(100vh - 5rem); overflow-y: auto; border-right: 1px solid var(--panel-border); padding-right: 0.75rem; }
 .docs-sidebar nav { display: flex; flex-direction: column; gap: 0.15rem; }
@@ -92,9 +94,19 @@ body { background: var(--bg); color: var(--ink); font-family: "Segoe UI", Tahoma
   .docs-topnav { display: none; }
 }
 @media (max-width: 760px) {
-  .docs-layout { grid-template-columns: 1fr; padding: 1rem; }
-  .docs-sidebar { position: static; max-height: none; border-right: 0; border-bottom: 1px solid var(--panel-border); padding: 0 0 0.75rem; }
-  .docs-sidebar nav { flex-direction: row; flex-wrap: wrap; }
+  .docs-topbar { gap: 0.4rem; padding: 0.55rem 0.65rem; flex-wrap: nowrap; }
+  .docs-topbar-title { display: none; }
+  .docs-topbar button.docs-menu-toggle { display: inline-flex; align-items: center; }
+  .docs-locales { margin-left: auto; }
+  .docs-topbar-link { padding: 0.3rem 0.5rem; font-size: 0.78rem; }
+  .docs-locale { padding: 0.22rem 0.38rem; font-size: 0.68rem; }
+  .docs-layout { grid-template-columns: 1fr; padding: 1rem; gap: 1rem; }
+  .docs-sidebar { position: fixed; top: 3.5rem; right: 0; bottom: 0; left: 0; z-index: 20; display: none; max-height: none; overflow-y: auto; border-right: 0; background: var(--bg); padding: 1rem; }
+  .docs-sidebar.open { display: block; }
+  .docs-sidebar nav { flex-direction: column; flex-wrap: nowrap; }
+  .docs-sidebar a { display: block; padding: 0.5rem 0.6rem; }
+  .docs-nav-group { margin-bottom: 1rem; }
+  body.docs-menu-open { overflow: hidden; }
 }
 "#;
 
@@ -181,6 +193,21 @@ const DOCS_JS_RUNTIME: &str = r##"
         .join("") +
       "</ul>";
   };
+  const sidebar = document.getElementById("docs-sidebar");
+  const menuToggle = document.querySelector(".docs-menu-toggle");
+  if (sidebar && menuToggle) {
+    const setMenuOpen = (open) => {
+      sidebar.classList.toggle("open", open);
+      menuToggle.setAttribute("aria-expanded", String(open));
+      document.body.classList.toggle("docs-menu-open", open);
+    };
+    menuToggle.addEventListener("click", () => {
+      setMenuOpen(!sidebar.classList.contains("open"));
+    });
+    document.addEventListener("keydown", (event) => {
+      if (event.key === "Escape") setMenuOpen(false);
+    });
+  }
   if (input) {
     input.addEventListener("input", renderResults);
     if (clear) {
@@ -308,6 +335,7 @@ struct SearchEntry {
 
 struct UiStrings {
     docs_aria: &'static str,
+    menu: &'static str,
     search_label: &'static str,
     search_placeholder: &'static str,
     clear_search: &'static str,
@@ -323,6 +351,7 @@ fn ui_strings(lang: &str) -> UiStrings {
     if lang.to_ascii_lowercase().starts_with("ru") {
         UiStrings {
             docs_aria: "Документация",
+            menu: "Меню",
             search_label: "Поиск по документации",
             search_placeholder: "Поиск по документации…",
             clear_search: "Очистить поиск",
@@ -336,6 +365,7 @@ fn ui_strings(lang: &str) -> UiStrings {
     } else {
         UiStrings {
             docs_aria: "Documentation",
+            menu: "Menu",
             search_label: "Search documentation",
             search_placeholder: "Search docs…",
             clear_search: "Clear search",
@@ -1663,7 +1693,9 @@ fn render_docs_page(
     html.push_str(&escape_html(&site_root));
     html.push_str("\">");
     html.push_str(&escape_html(&spec.brand));
-    html.push_str("</a><span class=\"docs-topbar-title\">");
+    html.push_str("</a><button type=\"button\" class=\"docs-menu-toggle\" aria-controls=\"docs-sidebar\" aria-expanded=\"false\">");
+    html.push_str(&escape_html(ui.menu));
+    html.push_str("</button><span class=\"docs-topbar-title\">");
     html.push_str(&escape_html(&locale.spec.title));
     html.push_str("</span>");
     let has_titled_groups = locale
@@ -1721,7 +1753,7 @@ fn render_docs_page(
     html.push_str("\">");
     html.push_str(&escape_html(ui.landing));
     html.push_str("</a></header>\n");
-    html.push_str("<div class=\"docs-layout\">\n<aside class=\"docs-sidebar\" aria-label=\"");
+    html.push_str("<div class=\"docs-layout\">\n<aside id=\"docs-sidebar\" class=\"docs-sidebar\" aria-label=\"");
     html.push_str(&escape_html(ui.docs_aria));
     html.push_str("\"><form class=\"docs-search\" role=\"search\" onsubmit=\"return false\"><label for=\"docs-search-input\">");
     html.push_str(&escape_html(ui.search_label));
@@ -2158,6 +2190,7 @@ pub fn build_docs_with_base_path(
                     "clearSearch": ui.clear_search,
                     "searchLabel": ui.search_label,
                     "landing": ui.landing,
+                    "menu": ui.menu,
                 }
             }),
         );
@@ -2461,6 +2494,10 @@ docs:
         assert!(en_language.contains(
             "<a class=\"docs-locale\" href=\"/docs/ru-RU/language/\" hreflang=\"ru-RU\" lang=\"ru-RU\" title=\"Русский\">RU-RU</a>"
         ));
+        assert!(en_language.contains(
+            "<button type=\"button\" class=\"docs-menu-toggle\" aria-controls=\"docs-sidebar\" aria-expanded=\"false\">Menu</button>"
+        ));
+        assert!(en_language.contains("<aside id=\"docs-sidebar\" class=\"docs-sidebar\""));
 
         let ru_language = fs::read_to_string(out.join("docs/ru-RU/language/index.html")).unwrap();
         assert!(ru_language.contains("<html lang=\"ru-RU\" data-docs-locale=\"ru-RU\">"));
@@ -2472,6 +2509,9 @@ docs:
         assert!(ru_language.contains("href=\"/docs/ru-RU/\">обзору</a>"));
         assert!(ru_language.contains("href=\"/docs/language/\" hreflang=\"en-US\""));
         assert!(ru_language.contains("aria-current=\"true\">RU-RU</a>"));
+        assert!(ru_language.contains(
+            "<button type=\"button\" class=\"docs-menu-toggle\" aria-controls=\"docs-sidebar\" aria-expanded=\"false\">Меню</button>"
+        ));
 
         let ru_overview = fs::read_to_string(out.join("docs/ru-RU/index.html")).unwrap();
         assert!(ru_overview.contains("href=\"/docs/ru-RU/language/\""));
@@ -2481,6 +2521,15 @@ docs:
         assert!(script.contains("\"ru-RU\""));
         assert!(script.contains("Справочник языка"));
         assert!(script.contains("На главную"));
+        assert!(script.contains("\"menu\":\"Menu\""));
+        assert!(script.contains("\"menu\":\"Меню\""));
+        assert!(script.contains("sidebar.classList.toggle(\"open\", open)"));
+        assert!(script.contains("event.key === \"Escape\""));
+        let css = fs::read_to_string(out.join("docs/docs.css")).unwrap();
+        assert!(css.contains(".docs-topbar button.docs-menu-toggle { display: none;"));
+        assert!(css.contains(".docs-sidebar.open { display: block; }"));
+        assert!(css.contains("flex-direction: column; flex-wrap: nowrap;"));
+        assert!(css.contains("body.docs-menu-open { overflow: hidden; }"));
         let _ = fs::remove_dir_all(dir);
         let _ = fs::remove_dir_all(out);
     }

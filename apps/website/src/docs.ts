@@ -26,6 +26,7 @@ export interface DocLocale {
 
 export interface DocUiStrings {
   docsAria: string;
+  menu: string;
   searchLabel: string;
   searchPlaceholder: string;
   clearSearch: string;
@@ -98,6 +99,7 @@ export function getDocLocale(code: DocLocaleCode): DocLocale {
 const uiByLocale: Record<DocLocaleCode, DocUiStrings> = {
   "en-US": {
     docsAria: "Documentation",
+    menu: "Menu",
     searchLabel: "Search documentation",
     searchPlaceholder: "Search docs…",
     clearSearch: "Clear search",
@@ -110,6 +112,7 @@ const uiByLocale: Record<DocLocaleCode, DocUiStrings> = {
   },
   "ru-RU": {
     docsAria: "Документация",
+    menu: "Меню",
     searchLabel: "Поиск по документации",
     searchPlaceholder: "Поиск по документации…",
     clearSearch: "Очистить поиск",

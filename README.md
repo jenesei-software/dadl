@@ -256,6 +256,9 @@ titles), a language switch (`EN-US` / `RU-RU`) preserving the current page, per-
 headings/TOC, client-side routing for relative Markdown links inside the active locale,
 locale-scoped client-side search across titles/headings/body text, callout styling, and
 lazy-rendered Mermaid diagrams (source text remains as fallback if rendering fails).
+On phones the docs use a compact single-row topbar with a localized `Menu`/`Меню`
+toggle that opens the grouped sidebar as a drawer; the article is visible immediately
+and Escape, the toggle, or navigation closes the drawer.
 Each route updates localized title/description/canonical/Open Graph/Twitter metadata in
 the browser, and `pnpm website:build` emits baked static route copies under
 `dist/docs/{,ru-RU}/index.html` and `dist/docs/{,ru-RU}/<slug>/index.html` for crawlers

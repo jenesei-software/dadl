@@ -116,7 +116,7 @@ For each locale and matched source:
 - additional locales use the same mapping under `{base_rel}/{code}/...` (for example
   `/docs/ru-RU/index.html`, `/docs/ru-RU/language/index.html`);
 - `{base_rel}/docs.css` dark responsive docs stylesheet and `{base_rel}/docs.js`
-  generated locale search index plus search/Mermaid runtime script.
+  generated locale search index plus search/Mermaid/mobile-menu runtime script.
 
 Each page includes:
 
@@ -127,6 +127,12 @@ Each page includes:
 - standalone HTML with dark docs shell, topbar brand/localized title, top-level group
   links, locale switch (`EN-US` / `RU-RU`) preserving the current slug (or falling
   back to that locale's overview), and localized `Landing`/`На главную` link;
+- responsive mobile navigation: a localized `Menu`/`Меню` button (`aria-controls`/
+  `aria-expanded`) opens the sidebar (`#docs-sidebar`) as a fixed vertical drawer with
+  search/grouped links; the phone topbar stays compact in one row (title hidden, locale
+  switch and landing non-wrapping) and the article is visible immediately. `docs.js`
+  toggles the drawer, closes it on Escape, and locks body scroll while open; desktop
+  layout is unchanged;
 - sidebar search UI plus grouped navigation from `navigation` (active page marker,
   localized fallback group for unlisted docs, or a flat legacy list when navigation is
   omitted) and a locale search results container;

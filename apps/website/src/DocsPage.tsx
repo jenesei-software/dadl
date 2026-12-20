@@ -26,6 +26,7 @@ export function DocsPage({ slug, locale, onNavigate }: DocsPageProps) {
   const navGroups = resolveDocNav(locale);
   const articleRef = useRef<HTMLElement>(null);
   const [query, setQuery] = useState("");
+  const [sidebarOpen, setSidebarOpen] = useState(false);
   const rendered = useMemo(
     () => (doc ? renderMarkdown(doc.source) : { html: "", headings: [] }),
     [doc],
@@ -41,6 +42,23 @@ export function DocsPage({ slug, locale, onNavigate }: DocsPageProps) {
       void renderMermaidDiagrams(articleRef.current);
     }
   }, [doc, rendered.html, locale]);
+
+  useEffect(() => {
+    setSidebarOpen(false);
+  }, [doc?.slug, locale]);
+
+  useEffect(() => {
+    if (!sidebarOpen) return;
+    const onKeyDown = (event: KeyboardEvent) => {
+      if (event.key === "Escape") setSidebarOpen(false);
+    };
+    document.addEventListener("keydown", onKeyDown);
+    document.body.classList.add("docs-menu-open");
+    return () => {
+      document.removeEventListener("keydown", onKeyDown);
+      document.body.classList.remove("docs-menu-open");
+    };
+  }, [sidebarOpen]);
 
   if (!doc) {
     return (
@@ -71,6 +89,15 @@ export function DocsPage({ slug, locale, onNavigate }: DocsPageProps) {
         <a className="docs-brand" href="/">
           DADL
         </a>
+        <button
+          type="button"
+          className="docs-menu-toggle"
+          aria-controls="docs-sidebar"
+          aria-expanded={sidebarOpen}
+          onClick={() => setSidebarOpen((open) => !open)}
+        >
+          {ui.menu}
+        </button>
         <span className="docs-topbar-title">{localeInfo.title}</span>
         {showTopNav && (
           <nav className="docs-topnav" aria-label={ui.docsAria}>
@@ -105,7 +132,11 @@ export function DocsPage({ slug, locale, onNavigate }: DocsPageProps) {
         </button>
       </header>
       <div className="docs-layout">
-        <aside className="docs-sidebar" aria-label={ui.docsAria}>
+        <aside
+          id="docs-sidebar"
+          className={sidebarOpen ? "docs-sidebar open" : "docs-sidebar"}
+          aria-label={ui.docsAria}
+        >
           <form
             className="docs-search"
             role="search"

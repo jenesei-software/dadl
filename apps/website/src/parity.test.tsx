@@ -145,6 +145,12 @@ describe("declarative website docs parity", () => {
         expect(active?.textContent?.trim()).toBe(entry.title);
         expect(active?.getAttribute("aria-current")).toBe("page");
 
+        const menuToggle = dom.querySelector(".docs-menu-toggle");
+        expect(menuToggle?.textContent?.trim()).toBe(ui.menu);
+        expect(menuToggle?.getAttribute("aria-controls")).toBe("docs-sidebar");
+        expect(menuToggle?.getAttribute("aria-expanded")).toBe("false");
+        expect(dom.querySelector("#docs-sidebar.docs-sidebar")).not.toBeNull();
+
         const searchLabel = dom.querySelector(".docs-search label")?.textContent?.trim();
         expect(searchLabel).toBe(ui.searchLabel);
         expect(
@@ -484,6 +490,18 @@ describe("declarative website landing and style parity", () => {
         "backdrop-filter",
       ],
       ".docs-topbar-title": ["color", "font-size", "flex"],
+      ".docs-topbar button.docs-menu-toggle": [
+        "display",
+        "border",
+        "background",
+        "color",
+        "border-radius",
+        "padding",
+        "cursor",
+      ],
+      ".docs-locales": ["display", "align-items", "gap", "margin-left"],
+      ".docs-locale": ["white-space"],
+      ".docs-sidebar.open": ["display"],
       ".docs-layout": [
         "display",
         "grid-template-columns",

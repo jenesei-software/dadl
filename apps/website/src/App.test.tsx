@@ -173,6 +173,10 @@ describe("DADL website documentation", () => {
     expect(screen.getByRole("heading", { name: "Руководство" })).toBeInTheDocument();
     expect(screen.getByRole("heading", { name: "На этой странице" })).toBeInTheDocument();
     expect(screen.getByLabelText("Поиск по документации")).toBeInTheDocument();
+    expect(screen.getByRole("button", { name: "Меню" })).toHaveAttribute(
+      "aria-controls",
+      "docs-sidebar",
+    );
     expect(screen.getByRole("link", { name: "RU-RU" })).toHaveAttribute(
       "href",
       "/docs/ru-RU/language",
@@ -182,6 +186,40 @@ describe("DADL website documentation", () => {
     expect(
       screen.getByRole("heading", { level: 1, name: /DADL MVP language reference/ }),
     ).toBeInTheDocument();
+  });
+
+  it("toggles the mobile docs menu drawer and closes it on Escape or navigation", async () => {
+    const user = userEvent.setup();
+    setPath("/docs/language");
+    render(<App />);
+
+    const toggle = screen.getByRole("button", { name: "Menu" });
+    const sidebar = document.getElementById("docs-sidebar");
+    expect(toggle).toHaveAttribute("aria-controls", "docs-sidebar");
+    expect(toggle).toHaveAttribute("aria-expanded", "false");
+    expect(sidebar).not.toHaveClass("open");
+
+    await user.click(toggle);
+    expect(toggle).toHaveAttribute("aria-expanded", "true");
+    expect(sidebar).toHaveClass("open");
+    expect(document.body).toHaveClass("docs-menu-open");
+
+    await user.keyboard("{Escape}");
+    expect(toggle).toHaveAttribute("aria-expanded", "false");
+    expect(sidebar).not.toHaveClass("open");
+    expect(document.body).not.toHaveClass("docs-menu-open");
+
+    await user.click(toggle);
+    expect(sidebar).toHaveClass("open");
+    const runtimeLink = document.querySelector<HTMLAnchorElement>(
+      ".docs-sidebar a[href='/docs/runtime']",
+    );
+    expect(runtimeLink).not.toBeNull();
+    await user.click(runtimeLink as HTMLAnchorElement);
+    expect(window.location.pathname).toBe("/docs/runtime");
+    expect(toggle).toHaveAttribute("aria-expanded", "false");
+    expect(sidebar).not.toHaveClass("open");
+    expect(document.body).not.toHaveClass("docs-menu-open");
   });
 
   it("shows a localized not-found state for a missing Russian doc", () => {
