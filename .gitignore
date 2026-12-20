@@ -5,3 +5,4 @@ node_modules/
 /apps/website/dist/
 /examples/website/dist/
 /dist-site/
+/.postgres-tls-certs/

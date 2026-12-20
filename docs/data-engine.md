@@ -474,6 +474,25 @@ options fail `PostgresOptions::validate` / `connect_with_options` with
 in independent PostgreSQL sessions over the pool (bounded by pool size); `InMemoryStorage`
 returns `None` and keeps the exclusive runtime mutex fallback.
 
+For real `verify-full` TLS testing, `compose.tls.yaml` + `scripts/postgres-tls.sh`
+generate a self-signed test CA/server certificate with openssl, install them into a
+Docker volume owned by postgres, and start PostgreSQL 17 TLS on `localhost:55433`:
+
+```bash
+bash scripts/postgres-tls.sh up
+# prints:
+# DADL_TEST_TLS_DATABASE_URL=postgres://postgres:postgres@localhost:55433/dadl_test
+# DADL_TEST_TLS_CA_CERT=<absolute path to .postgres-tls-certs/ca.crt>
+bash scripts/postgres-tls.sh down
+```
+
+With those environment variables set,
+`postgres_pool_tls::verify_full_tls_connects_with_ca_and_rejects_untrusted` connects
+with `PostgresTlsMode::VerifyFull` + CA and performs schema-state reads, confirms
+`Require` connects encrypted, and confirms `VerifyFull` without a trusted CA fails with
+`AdapterFailure` instead of falling back to plaintext. Without TLS env vars the test
+skips cleanly.
+
 ### Workflow audit storage
 
 `StoragePort` includes `append_workflow_audit(NewWorkflowAuditEntry)` and

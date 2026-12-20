@@ -286,6 +286,68 @@ async fn tls_required_fails_instead_of_plaintext_fallback_on_non_tls_server() {
 }
 
 #[tokio::test]
+async fn verify_full_tls_connects_with_ca_and_rejects_untrusted() {
+    let Ok(url) = std::env::var("DADL_TEST_TLS_DATABASE_URL") else {
+        eprintln!("skipping TLS verify-full test: DADL_TEST_TLS_DATABASE_URL is not set");
+        return;
+    };
+    let Ok(ca_path) = std::env::var("DADL_TEST_TLS_CA_CERT") else {
+        eprintln!("skipping TLS verify-full test: DADL_TEST_TLS_CA_CERT is not set");
+        return;
+    };
+    if url.trim().is_empty() || ca_path.trim().is_empty() {
+        eprintln!("skipping TLS verify-full test: TLS env variables are empty");
+        return;
+    }
+    let app_id = format!("tls-verify-{}", Uuid::new_v4().simple());
+    let verify_options = PostgresOptions {
+        pool_size: 1,
+        connect_timeout_seconds: 5,
+        connect_retries: 0,
+        tls: PostgresTlsMode::VerifyFull,
+        ca_cert_path: Some(ca_path.into()),
+    };
+    let storage = PostgresStorage::connect_with_options(&url, &app_id, verify_options)
+        .await
+        .expect("verify-full connection with trusted CA must succeed");
+    let state = storage
+        .schema_state()
+        .await
+        .expect("schema state over verified TLS");
+    assert!(state.active_model.is_none());
+
+    let require_options = PostgresOptions {
+        pool_size: 1,
+        connect_timeout_seconds: 5,
+        connect_retries: 0,
+        tls: PostgresTlsMode::Require,
+        ca_cert_path: None,
+    };
+    let require_storage =
+        PostgresStorage::connect_with_options(&url, format!("{app_id}-require"), require_options)
+            .await
+            .expect("require TLS connection must succeed encrypted");
+    assert!(require_storage.schema_state().await.is_ok());
+
+    let untrusted_options = PostgresOptions {
+        pool_size: 1,
+        connect_timeout_seconds: 5,
+        connect_retries: 0,
+        tls: PostgresTlsMode::VerifyFull,
+        ca_cert_path: None,
+    };
+    let error = PostgresStorage::connect_with_options(
+        &url,
+        format!("{app_id}-untrusted"),
+        untrusted_options,
+    )
+    .await
+    .err()
+    .expect("verify-full without trusted CA must reject self-signed server");
+    assert!(matches!(error, DataError::AdapterFailure { .. }));
+}
+
+#[tokio::test]
 async fn pool_reconnects_after_backend_termination() {
     let Some(base_url) = test_database_url() else {
         return;
