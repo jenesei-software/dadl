@@ -82,6 +82,8 @@ publicly without adding an access boundary.
 | `POST` | `/api/dev/check` | Analyze source: `{source, format?}` -> `{valid, diagnostics, model, inspect}` |
 | `POST` | `/api/dev/graph` | Dependency graph: `{source, format?}` -> `{valid, diagnostics, graph, error?}` |
 | `POST` | `/api/dev/eval` | Evaluate expression: `{source, format?, entity, expression, context?}` -> `{valid, diagnostics, result, error}` |
+| `POST` | `/api/dev/complete` | Autocomplete: `{source, format?, line, column}` -> `{valid, diagnostics, completions:[{label, kind, detail?, insert_text?}]}` |
+| `POST` | `/api/dev/trace` | Computed-field trace: `{source, format?, entity, context?}` -> `{valid, diagnostics, trace, error}` |
 | `POST` | `/api/dev/migrate/preview` | Preview schema plan: `{source, format?, backfills?}` -> `{valid, diagnostics, up_to_date, active_version, migrations, plan}` (no mutation) |
 | `POST` | `/api/dev/migrate/apply` | Apply schema plan: `{source, format?, backfills?, allow_destructive?}` -> preview fields + `{applied, migration}` |
 
@@ -103,14 +105,31 @@ publicly without adding an access boundary.
   `INVALID_JSON`, `INVALID_BODY`, or `INVALID_FORMAT`.
 - `inspect` is the `dadl-devtools` `InspectReport`; `graph` is the `GraphReport`;
   `result` is the `EvalReport` (type/references/value).
+- `complete` uses 1-based `line` and 0-based character `column`; suggestions include
+  model keywords, expression functions, entities/fields matched by token prefix, and
+  reference-path target fields (for example `owner.`). Invalid models return
+  `valid:false` with diagnostics and fallback suggestions.
+- `trace` returns dependency-ordered computed-field steps `{field, expression,
+  dependencies, external_inputs, value?, error?, line?}` plus a `values` map;
+  step evaluation errors populate both the failing step and `trace.error` and stop the
+  trace; unknown entity/context/compile errors return `valid:false` with `error`.
 
 ## Studio features
 
-- **Templates and files:** on startup Studio fetches `/api/dev/templates` and loads
-  `issue-tracker` (or the first template). Select another template and click **Load
-  Template**, or open a local `.yaml`/`.yml`/`.json` file; the format select switches
-  to `json` for `.json` files. (Browser file writing is out of scope; copy/paste or
-  save manually.)
+- **Templates and workspace files:** on startup Studio restores the saved workspace
+  from `localStorage["dadl.studio.workspace"]`, or fetches `/api/dev/templates` and
+  opens `issue-tracker` (or the first template) as `<template>.yaml`. The workspace
+  keeps multiple model files in tabs (each tracks name, YAML/JSON format, source, and
+  dirty `*` state); use **New file**, **Load Template**, rename via **File name**,
+  **Close** on a tab, or open several `.yaml`/`.yml`/`.json` files at once with the
+  **Open file** input. Active tab source/format drive validation, inspector, graph,
+  eval, and migration; workspace source/metadata persist across reloads.
+- **Save to disk:** **Save file** writes the active source through a stored File
+  System Access handle or `showSaveFilePicker()` (`createWritable()`) when available,
+  marks the file clean, and updates the name/format if the chosen file name differs.
+  Cancelled pickers are ignored; write errors render in the banner while dirty state
+  remains. Without File System Access support Studio falls back to downloading a Blob
+  named after the file (`Downloaded <name>`) and marks it clean.
 - **Live validation:** editing source or changing format debounces
   `POST /api/dev/check` (150 ms); the status badge shows `Model valid`,
   `N error(s)`, or request errors.
@@ -122,6 +141,18 @@ publicly without adding an access boundary.
 - **Dependency graph:** for valid models calls `/api/dev/graph` and renders each entity
   as an SVG diagram with computed nodes and dependency lines, plus evaluation order and
   an accessible list of `field = expression`, dependencies, and external inputs.
+- **Editor autocomplete and breakpoints:** the model editor has a line-number gutter;
+  clicking a line toggles a per-file breakpoint (`●`, persisted in workspace state with
+  the file). **Complete suggestions** or `Ctrl+Space` calls `/api/dev/complete` at the
+  cursor line/column and opens an accessible Suggestions listbox; arrow keys select,
+  Enter/Tab or click inserts (replacing the current identifier/path token), Escape
+  closes, and errors/no-suggestions are shown inline.
+- **Breakpoint debugger:** choose entity, enter **Debug context JSON**, and click
+  **Start debug** to call `/api/dev/trace`. It pauses at the first computed-field step
+  whose source line has a breakpoint, shows current field/expression/dependencies/value
+  and executed steps; **Step** advances one step, **Continue** jumps to the next
+  breakpoint or completion (`Run completed (N steps)`), and **Stop** clears the
+  session. Invalid context JSON/object shape is reported locally before requests.
 - **Expression debugger:** choose entity, enter expression and JSON context, click
   **Evaluate** to call `/api/dev/eval`. It displays result JSON, type, and references
   or structured errors; invalid context JSON/object shape is reported locally before
@@ -157,17 +188,22 @@ publicly without adding an access boundary.
 ## Tests and limitations
 
 - `apps/studio/src/App.test.tsx` uses a stateful fake API to cover template loading,
-  live validation, diagnostics, inspector, SVG/list graph rendering, template/file
-  loading, expression evaluation success/tool errors, local invalid-context
-  validation, and migration preview/apply with backfill/destructive opt-in and local
-  invalid backfill JSON validation.
-- Runtime dev endpoints (including migration preview/apply, backfill values,
-  destructive guard, app-id mismatch, and no-op behavior) are covered by
-  `crates/dadl-runtime/tests/dev_api.rs`.
+  live validation, diagnostics, inspector, SVG/list graph rendering, multi-file
+  workspace tabs/persistence/close and save-to-disk handle/cancel/download fallback,
+  expression evaluation success/tool errors, local invalid-context validation, and
+  migration preview/apply with backfill/destructive opt-in and local invalid backfill
+  JSON validation, autocomplete token insertion/per-file breakpoint toggles, and
+  breakpoint debugger pause/step/continue/stop and local invalid debug context.
+- Runtime dev endpoints (including autocomplete/reference-path completion, computed
+  trace ordering/line mapping/context and step errors, migration preview/apply,
+  backfill values, destructive guard, app-id mismatch, and no-op behavior) are covered
+  by `crates/dadl-runtime/tests/dev_api.rs`.
 - Production build and static hosting are verified with `pnpm --dir apps/studio build`
   and the existing `--web-dir` hosting tests.
-- Limitations: no browser save-to-disk/multi-file workspace, no LSP/autocomplete,
-  no breakpoint debugger; migration endpoints target the runtime's configured
-  storage/app schema only (use `dadl migrate` for other database targets) and dev
-  endpoints require `--dev-endpoints` plus optional `--dev-token`; use
-  `--watch-model` for file-driven hot reload (Vite HMR covers Studio UI).
+- Limitations: autocomplete/trace are HTTP dev endpoints consumed by Studio rather
+  than an external stdio JSON-RPC LSP server, and breakpoints apply to computed-field
+  trace steps; workspace files are independent model documents (no cross-file
+  imports); migration endpoints target the runtime's configured storage/app schema
+  only (use `dadl migrate` for other database targets) and dev endpoints require
+  `--dev-endpoints` plus optional `--dev-token`; use `--watch-model` for file-driven
+  hot reload (Vite HMR covers Studio UI).

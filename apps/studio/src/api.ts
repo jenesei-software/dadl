@@ -1,11 +1,13 @@
 import type {
   CheckResponse,
+  CompleteResponse,
   EvalResponse,
   GraphResponse,
   MigrationApplyResponse,
   MigrationPreviewResponse,
   ModelFormat,
   TemplatesResponse,
+  TraceResponse,
 } from "./model";
 
 interface ErrorEnvelope {
@@ -117,6 +119,34 @@ export class StudioApi {
       format,
       entity,
       expression,
+      context,
+    });
+  }
+
+  complete(
+    source: string,
+    format: ModelFormat,
+    line: number,
+    column: number,
+  ): Promise<CompleteResponse> {
+    return this.request<CompleteResponse>("POST", "/api/dev/complete", {
+      source,
+      format,
+      line,
+      column,
+    });
+  }
+
+  trace(
+    source: string,
+    format: ModelFormat,
+    entity: string,
+    context: Record<string, unknown>,
+  ): Promise<TraceResponse> {
+    return this.request<TraceResponse>("POST", "/api/dev/trace", {
+      source,
+      format,
+      entity,
       context,
     });
   }

@@ -81,3 +81,55 @@ until a matching preview exists plus destructive opt-in when needed.
 
 - **WHEN** the backfill input is malformed JSON or not an object
 - **THEN** Studio shows a local validation error without calling migration endpoints
+
+### Requirement: Studio multi-file workspace
+
+Studio SHALL manage multiple open model files with tab switching, new file, rename,
+close, and multi-file open; each file tracks name, YAML/JSON format, source, and dirty
+state. Loading templates opens/updates a workspace file; validation, inspector, graph,
+eval, and migration operate on the active file; workspace source/metadata persists in
+localStorage and restores on reload.
+
+#### Scenario: Open multiple files, edit, switch, and persist workspace
+
+- **WHEN** a user opens multiple YAML/JSON files, creates/renames/closes tabs, edits sources, and reloads Studio
+- **THEN** each tab keeps its own source/format/dirty state, the active file drives validation/inspector/eval, and workspace contents restore from localStorage
+
+### Requirement: Studio save-to-disk
+
+Studio SHALL provide Save file: when a File System Access handle exists (or
+`showSaveFilePicker` is available), write source through `createWritable()` and mark the
+file clean; otherwise download a Blob with the file name and mark clean. User
+cancellation MUST be ignored and write/save errors MUST surface in the error banner.
+
+#### Scenario: Save writes through handle or fallback download
+
+- **WHEN** a user saves a dirty file with a mocked file handle/picker versus without File System Access support
+- **THEN** the handle receives the file source and the file becomes clean, or a download with the file name is triggered and marked clean, while cancelled pickers leave state unchanged
+
+### Requirement: Studio editor autocomplete and breakpoints
+
+Studio SHALL render the model source in an editor with a line-number gutter where
+clicking a line toggles a per-file breakpoint. It MUST provide autocomplete via a
+**Complete suggestions** control and Ctrl+Space calling `/api/dev/complete`, show a
+listbox of suggestions, support arrow/Enter/Tab/Escape keys and click insertion
+replacing the current identifier/path token.
+
+#### Scenario: Autocomplete inserts suggestions and breakpoints toggle
+
+- **WHEN** a user requests suggestions at a partial token and selects a suggestion, or toggles gutter breakpoint lines
+- **THEN** the suggestion replaces the partial token in the active file source, and breakpoint state toggles per line/file and persists in the workspace
+
+### Requirement: Studio breakpoint debugger panel
+
+Studio SHALL provide a Breakpoint debugger panel with entity select, context JSON
+input, and Start debug calling `/api/dev/trace`; invalid context JSON MUST fail locally.
+The debugger MUST pause at the first trace step whose line has an active breakpoint,
+display current field/expression/value/dependencies/computed values and executed step
+list, and provide Step, Continue (next breakpoint or completion), and Stop controls;
+traces without breakpoint hits report completion with all steps.
+
+#### Scenario: Pause at breakpoint and continue/step
+
+- **WHEN** a user sets a breakpoint on a computed-field line and starts debugging with valid context
+- **THEN** the panel pauses at that step with its details, Step advances one step, Continue advances to the next breakpoint or completion, Stop clears the session, and trace errors/invalid context render safely

@@ -18,30 +18,22 @@ pub struct EvalReport {
     pub value: Value,
 }
 
-/// Compile and evaluate an expression against an entity type environment and JSON
-/// context object.
-pub fn evaluate_expression(
+pub(crate) struct PreparedEvaluation {
+    pub context: EvaluationContext,
+    pub provided_computed: BTreeMap<String, ExprValue>,
+    pub compiled_computed: BTreeMap<String, dadl_expressions::CompiledExpression>,
+}
+
+pub(crate) fn prepare_entity_evaluation(
     model: &ApplicationModel,
     entity_name: &str,
-    expression: &str,
+    environment: &dadl_expressions::TypeEnvironment,
     context_json: &Value,
-) -> Result<EvalReport, ToolError> {
+) -> Result<PreparedEvaluation, ToolError> {
     let entity = model.entities.get(entity_name).ok_or_else(|| {
         ToolError::new(
             "DADL_UNKNOWN_ENTITY",
             format!("unknown entity `{entity_name}`"),
-        )
-    })?;
-    let environment = entity_type_environment(model, entity_name).ok_or_else(|| {
-        ToolError::new(
-            "DADL_UNKNOWN_ENTITY",
-            format!("unknown entity `{entity_name}`"),
-        )
-    })?;
-    let compiled = ExpressionEngine::compile(expression, &environment).map_err(|error| {
-        ToolError::new(
-            "DADL_INVALID_EXPRESSION",
-            format!("expression `{expression}`: {error}"),
         )
     })?;
     let context_object = context_json.as_object().ok_or_else(|| {
@@ -93,22 +85,52 @@ pub fn evaluate_expression(
     let mut compiled_computed = BTreeMap::new();
     for (field_name, field_model) in &entity.fields {
         if let Some(expression) = &field_model.computed {
-            let compiled =
-                ExpressionEngine::compile(expression, &environment).map_err(|error| {
-                    ToolError::new(
-                        "DADL_INVALID_EXPRESSION",
-                        format!("computed field `{entity_name}.{field_name}`: {error}"),
-                    )
-                })?;
+            let compiled = ExpressionEngine::compile(expression, environment).map_err(|error| {
+                ToolError::new(
+                    "DADL_INVALID_EXPRESSION",
+                    format!("computed field `{entity_name}.{field_name}`: {error}"),
+                )
+            })?;
             compiled_computed.insert(field_name.clone(), compiled);
         }
     }
-    let mut computed_cache = provided_computed;
+    Ok(PreparedEvaluation {
+        context,
+        provided_computed,
+        compiled_computed,
+    })
+}
+
+/// Compile and evaluate an expression against an entity type environment and JSON
+/// context object.
+pub fn evaluate_expression(
+    model: &ApplicationModel,
+    entity_name: &str,
+    expression: &str,
+    context_json: &Value,
+) -> Result<EvalReport, ToolError> {
+    let environment = entity_type_environment(model, entity_name).ok_or_else(|| {
+        ToolError::new(
+            "DADL_UNKNOWN_ENTITY",
+            format!("unknown entity `{entity_name}`"),
+        )
+    })?;
+    let compiled = ExpressionEngine::compile(expression, &environment).map_err(|error| {
+        ToolError::new(
+            "DADL_INVALID_EXPRESSION",
+            format!("expression `{expression}`: {error}"),
+        )
+    })?;
+    let prepared = prepare_entity_evaluation(model, entity_name, &environment, context_json)?;
+    let mut context = prepared.context;
+    let mut computed_cache = prepared.provided_computed;
     for reference in compiled.references() {
-        if compiled_computed.contains_key(reference) && !computed_cache.contains_key(reference) {
+        if prepared.compiled_computed.contains_key(reference)
+            && !computed_cache.contains_key(reference)
+        {
             compute_computed_field(
                 reference,
-                &compiled_computed,
+                &prepared.compiled_computed,
                 &mut context,
                 &mut computed_cache,
             )?;
@@ -330,7 +352,7 @@ fn value_type_name(value_type: &ValueType) -> String {
     }
 }
 
-fn expr_value_to_json(value: &ExprValue) -> Value {
+pub(crate) fn expr_value_to_json(value: &ExprValue) -> Value {
     match value {
         ExprValue::Null => Value::Null,
         ExprValue::Boolean(value) => Value::Bool(*value),

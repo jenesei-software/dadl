@@ -561,3 +561,174 @@ async fn dev_migration_destructive_guard_app_mismatch_and_invalid_requests() {
     assert_eq!(status, StatusCode::BAD_REQUEST);
     assert_eq!(bad_value["error"]["code"], "INVALID_BODY");
 }
+
+const DEV_TOOLS_SOURCE: &str = r#"version: 1
+plugins:
+  - "@dadl/preset-app"
+application:
+  id: dev-tools
+  name: Dev Tools
+entities:
+  user:
+    fields:
+      name:
+        type: string
+  note:
+    fields:
+      title:
+        type: string
+      owner:
+        type: reference
+        target: user
+      summary:
+        type: string
+        computed: "concat(title, \" by \", coalesce(owner.name, \"?\"))"
+      shout:
+        type: string
+        computed: "upper(summary)"
+"#;
+
+#[tokio::test]
+async fn dev_complete_and_trace_endpoints() {
+    let app = runtime_router().await;
+    let lines: Vec<&str> = DEV_TOOLS_SOURCE.lines().collect();
+    let owner_line = lines
+        .iter()
+        .position(|line| line.contains("owner."))
+        .expect("owner path line")
+        + 1;
+    let owner_column = lines[owner_line - 1].find("owner.").expect("owner prefix") + "owner.".len();
+    let (status, completion) = send(
+        &app,
+        Method::POST,
+        "/api/dev/complete",
+        Some(json!({
+            "source": DEV_TOOLS_SOURCE,
+            "line": owner_line,
+            "column": owner_column,
+        })),
+    )
+    .await;
+    assert_eq!(status, StatusCode::OK, "{completion}");
+    assert_eq!(completion["valid"], true);
+    let labels: Vec<&str> = completion["completions"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .filter_map(|item| item["label"].as_str())
+        .collect();
+    assert!(labels.contains(&"owner.name"), "{labels:?}");
+    assert_eq!(completion["completions"][0]["kind"], "field");
+
+    let (status, keyword) = send(
+        &app,
+        Method::POST,
+        "/api/dev/complete",
+        Some(json!({
+            "source": DEV_TOOLS_SOURCE,
+            "line": 1,
+            "column": 3,
+        })),
+    )
+    .await;
+    assert_eq!(status, StatusCode::OK);
+    let keyword_labels: Vec<&str> = keyword["completions"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .filter_map(|item| item["label"].as_str())
+        .collect();
+    assert!(keyword_labels.contains(&"version"), "{keyword_labels:?}");
+
+    let (status, invalid_complete) = send(
+        &app,
+        Method::POST,
+        "/api/dev/complete",
+        Some(json!({
+            "source": "version: 2\nplugins:\n  - \"@dadl/preset-app\"\napplication:\n  id: x\n  name: X\nentities:\n  a:\n    fields:\n      t:\n        type: string\n",
+            "line": 1,
+            "column": 1,
+        })),
+    )
+    .await;
+    assert_eq!(status, StatusCode::OK);
+    assert_eq!(invalid_complete["valid"], false);
+    assert!(invalid_complete["completions"].is_array());
+
+    let (status, missing_line) = send(
+        &app,
+        Method::POST,
+        "/api/dev/complete",
+        Some(json!({"source": DEV_TOOLS_SOURCE, "line": "one"})),
+    )
+    .await;
+    assert_eq!(status, StatusCode::BAD_REQUEST);
+    assert_eq!(missing_line["error"]["code"], "INVALID_BODY");
+
+    let (status, trace) = send(
+        &app,
+        Method::POST,
+        "/api/dev/trace",
+        Some(json!({
+            "source": DEV_TOOLS_SOURCE,
+            "entity": "note",
+            "context": {"title": "Fix", "owner": {"name": "Ada"}},
+        })),
+    )
+    .await;
+    assert_eq!(status, StatusCode::OK, "{trace}");
+    assert_eq!(trace["valid"], true);
+    let steps = trace["trace"]["steps"].as_array().unwrap();
+    assert_eq!(steps.len(), 2);
+    assert_eq!(steps[0]["field"], "summary");
+    assert_eq!(steps[0]["value"], "Fix by Ada");
+    assert_eq!(steps[0]["line"], 19);
+    assert!(
+        steps[0]["external_inputs"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .any(|value| value == "owner.name")
+    );
+    assert_eq!(steps[1]["field"], "shout");
+    assert_eq!(steps[1]["value"], "FIX BY ADA");
+    assert_eq!(steps[1]["line"], 22);
+    assert_eq!(steps[1]["dependencies"][0], "summary");
+    assert_eq!(trace["trace"]["values"]["summary"], "Fix by Ada");
+    assert_eq!(trace["error"], Value::Null);
+
+    let (status, step_error) = send(
+        &app,
+        Method::POST,
+        "/api/dev/trace",
+        Some(json!({
+            "source": DEV_TOOLS_SOURCE,
+            "entity": "note",
+            "context": {"title": null, "owner": null},
+        })),
+    )
+    .await;
+    assert_eq!(status, StatusCode::OK);
+    assert_eq!(step_error["valid"], true);
+    let steps = step_error["trace"]["steps"].as_array().unwrap();
+    assert_eq!(steps.len(), 1);
+    assert_eq!(steps[0]["field"], "summary");
+    assert_eq!(steps[0]["error"]["code"], "DADL_EVAL_ERROR");
+    assert_eq!(step_error["trace"]["error"]["code"], "DADL_EVAL_ERROR");
+
+    let (status, invalid_context) = send(
+        &app,
+        Method::POST,
+        "/api/dev/trace",
+        Some(json!({
+            "source": DEV_TOOLS_SOURCE,
+            "entity": "note",
+            "context": {"missing": 1},
+        })),
+    )
+    .await;
+    assert_eq!(status, StatusCode::OK);
+    assert_eq!(invalid_context["valid"], false);
+    assert_eq!(invalid_context["trace"], Value::Null);
+    assert_eq!(invalid_context["error"]["code"], "DADL_INVALID_CONTEXT");
+}

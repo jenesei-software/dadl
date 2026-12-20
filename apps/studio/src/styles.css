@@ -136,12 +136,220 @@ textarea {
   font-size: 0.92rem;
 }
 
+.model-editor-wrapper {
+  display: flex;
+  gap: 0.35rem;
+  align-items: stretch;
+}
+
+.editor-gutter {
+  display: flex;
+  flex-direction: column;
+  max-height: 420px;
+  min-width: 3.2rem;
+  overflow: hidden;
+  background: #f5f7fa;
+  border: 1px solid #b8c4d0;
+  border-radius: 5px;
+  font-family: "Cascadia Code", Consolas, monospace;
+  font-size: 0.82rem;
+  line-height: 1.45;
+  user-select: none;
+}
+
+.editor-gutter .line-number {
+  border: 0;
+  border-radius: 0;
+  background: transparent;
+  color: #526579;
+  padding: 0 0.35rem;
+  text-align: right;
+  line-height: 1.45;
+  height: calc(0.82rem * 1.45);
+  flex: 0 0 auto;
+}
+
+.editor-gutter .line-number.breakpoint {
+  color: #a12a48;
+  background: #fceef2;
+  font-weight: 700;
+}
+
+.editor-surface {
+  position: relative;
+  flex: 1;
+  min-width: 0;
+  display: flex;
+  flex-direction: column;
+  gap: 0.25rem;
+}
+
+.editor-toolbar {
+  display: flex;
+  align-items: center;
+  gap: 0.5rem;
+  font-size: 0.8rem;
+}
+
+.editor-completion-error {
+  color: #741d41;
+}
+
 .model-editor {
   width: 100%;
   min-height: 420px;
   font-family: "Cascadia Code", Consolas, monospace;
   font-size: 0.86rem;
+  line-height: 1.45;
   resize: vertical;
+}
+
+.completion-list {
+  position: absolute;
+  z-index: 5;
+  top: 2rem;
+  left: 0;
+  width: min(24rem, 100%);
+  max-height: 14rem;
+  overflow-y: auto;
+  margin: 0;
+  padding: 0.2rem;
+  list-style: none;
+  background: white;
+  border: 1px solid #4a7fc1;
+  border-radius: 6px;
+  box-shadow: 0 4px 14px rgba(28, 43, 58, 0.18);
+}
+
+.completion-list li {
+  margin: 0;
+}
+
+.completion-list button {
+  width: 100%;
+  display: flex;
+  flex-wrap: wrap;
+  align-items: baseline;
+  gap: 0.4rem;
+  border: 0;
+  border-radius: 4px;
+  background: transparent;
+  padding: 0.3rem 0.45rem;
+  text-align: left;
+  font-size: 0.82rem;
+}
+
+.completion-list button.selected,
+.completion-list button:hover {
+  background: #dcecff;
+}
+
+.completion-label {
+  font-weight: 600;
+}
+
+.completion-kind {
+  color: #526579;
+  font-size: 0.72rem;
+  text-transform: uppercase;
+}
+
+.completion-detail {
+  color: #526579;
+  font-size: 0.72rem;
+}
+
+.debug-status {
+  margin: 0;
+  font-size: 0.88rem;
+  color: #145a36;
+  font-weight: 600;
+}
+
+.debug-current {
+  border: 1px solid #8a5a00;
+  background: #fff8e8;
+  border-radius: 6px;
+  padding: 0.5rem 0.75rem;
+  font-size: 0.88rem;
+}
+
+.debug-current p {
+  margin: 0.2rem 0;
+}
+
+.debug-steps {
+  margin: 0;
+  padding-left: 1.2rem;
+  font-size: 0.84rem;
+}
+
+.debug-steps li.current {
+  font-weight: 600;
+  color: #7a4b00;
+}
+
+.editor-header {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  justify-content: space-between;
+  gap: 0.5rem;
+}
+
+.editor-header label {
+  display: flex;
+  align-items: center;
+  gap: 0.35rem;
+  font-size: 0.85rem;
+}
+
+.workspace-tabs {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 0.25rem;
+  border-bottom: 1px solid #cfd9e3;
+  padding-bottom: 0.35rem;
+}
+
+.workspace-tab {
+  display: flex;
+  align-items: center;
+  border: 1px solid #cfd9e3;
+  border-radius: 6px;
+  background: #f5f7fa;
+  overflow: hidden;
+}
+
+.workspace-tab.active {
+  border-color: #4a7fc1;
+  background: #eef6ff;
+}
+
+.workspace-tab-button,
+.workspace-tab-close {
+  border: 0;
+  background: transparent;
+  border-radius: 0;
+  padding: 0.25rem 0.45rem;
+  font-size: 0.82rem;
+}
+
+.workspace-tab-button {
+  color: #1c2b3a;
+}
+
+.workspace-tab.active .workspace-tab-button {
+  font-weight: 600;
+}
+
+.workspace-tab-close {
+  color: #526579;
+}
+
+.save-status {
+  font-size: 0.82rem;
+  color: #145a36;
 }
 
 .diagnostic-list,

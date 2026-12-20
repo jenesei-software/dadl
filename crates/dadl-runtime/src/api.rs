@@ -48,6 +48,8 @@ pub fn router(runtime: Runtime) -> Router {
             .route("/api/dev/check", post(crate::dev::check))
             .route("/api/dev/graph", post(crate::dev::graph))
             .route("/api/dev/eval", post(crate::dev::eval))
+            .route("/api/dev/complete", post(crate::dev::complete))
+            .route("/api/dev/trace", post(crate::dev::trace))
             .route(
                 "/api/dev/migrate/preview",
                 post(crate::dev::migrate_preview),

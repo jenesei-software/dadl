@@ -394,6 +394,8 @@ publicly without an access boundary.
 | `POST` | `/api/dev/check` | `{source, format?}` -> `{valid, diagnostics, model, inspect}` |
 | `POST` | `/api/dev/graph` | `{source, format?}` -> `{valid, diagnostics, graph, error?}` |
 | `POST` | `/api/dev/eval` | `{source, format?, entity, expression, context?}` -> `{valid, diagnostics, result, error}` |
+| `POST` | `/api/dev/complete` | `{source, format?, line, column}` -> `{valid, diagnostics, completions}` |
+| `POST` | `/api/dev/trace` | `{source, format?, entity, context?}` -> `{valid, diagnostics, trace, error}` |
 | `POST` | `/api/dev/migrate/preview` | `{source, format?, backfills?}` -> `{valid, diagnostics, up_to_date, active_version, migrations, plan}` |
 | `POST` | `/api/dev/migrate/apply` | `{source, format?, backfills?, allow_destructive?}` -> preview fields + `{applied, migration}` |
 

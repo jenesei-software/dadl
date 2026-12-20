@@ -1,6 +1,6 @@
-import { cleanup, fireEvent, render, screen, waitFor } from "@testing-library/react";
+import { cleanup, fireEvent, render, screen, waitFor, within } from "@testing-library/react";
 import userEvent from "@testing-library/user-event";
-import { afterEach, describe, expect, it, vi } from "vitest";
+import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import { App } from "./App";
 import type { InspectReport } from "./model";
 
@@ -242,6 +242,61 @@ class FakeStudioApi {
         },
       });
     }
+    if (method === "POST" && url.pathname === "/api/dev/complete") {
+      return jsonResponse(200, {
+        valid: true,
+        diagnostics: [],
+        completions: [
+          { label: "string", kind: "keyword", detail: "field type" },
+          { label: "summary", kind: "field", detail: "string" },
+        ],
+      });
+    }
+    if (method === "POST" && url.pathname === "/api/dev/trace") {
+      if (isInvalidSource(String(body.source ?? ""))) {
+        return jsonResponse(200, {
+          valid: false,
+          diagnostics: [],
+          trace: null,
+          error: null,
+        });
+      }
+      if (body.entity !== "issue") {
+        return jsonResponse(200, {
+          valid: false,
+          diagnostics: [],
+          trace: null,
+          error: { code: "DADL_UNKNOWN_ENTITY", message: "unknown entity" },
+        });
+      }
+      return jsonResponse(200, {
+        valid: true,
+        diagnostics: [],
+        trace: {
+          entity: "issue",
+          steps: [
+            {
+              field: "display",
+              expression: "title",
+              dependencies: [],
+              external_inputs: ["title"],
+              value: "Open bug",
+              line: 10,
+            },
+            {
+              field: "assignee_label",
+              expression: "assignee.name",
+              dependencies: [],
+              external_inputs: ["assignee.name"],
+              value: "Unassigned",
+              line: 12,
+            },
+          ],
+          values: { display: "Open bug", assignee_label: "Unassigned" },
+        },
+        error: null,
+      });
+    }
     if (method === "POST" && url.pathname === "/api/dev/eval") {
       const source = String(body.source ?? "");
       if (isInvalidSource(source)) {
@@ -306,9 +361,23 @@ function install(fake: FakeStudioApi) {
   vi.stubGlobal("fetch", vi.fn(fake.handler));
 }
 
+function makeModelFile(name: string, text: string): File {
+  const file = new File([text], name, { type: "text/plain" });
+  if (typeof file.text !== "function") {
+    Object.defineProperty(file, "text", { value: async () => text });
+  }
+  return file;
+}
+
+beforeEach(() => {
+  window.localStorage.clear();
+});
+
 afterEach(() => {
   cleanup();
   vi.unstubAllGlobals();
+  vi.restoreAllMocks();
+  window.localStorage.clear();
 });
 
 describe("DADL Studio", () => {
@@ -544,5 +613,327 @@ describe("DADL Studio", () => {
     expect(
       fake.calls.some((call) => call.path.startsWith("/api/dev/migrate/")),
     ).toBe(false);
+  });
+
+  it("manages multiple workspace files, tabs, persistence, and close", async () => {
+    const fake = new FakeStudioApi();
+    install(fake);
+    const user = userEvent.setup();
+    const { unmount } = render(<App />);
+    await screen.findByText("Model valid");
+    expect(
+      screen.getByRole("tab", { name: /issue-tracker\.yaml/ }),
+    ).toHaveAttribute("aria-selected", "true");
+
+    await user.click(screen.getByRole("button", { name: "New file" }));
+    expect(screen.getByLabelText("File name")).toHaveValue(
+      "untitled-1.yaml",
+    );
+    expect(screen.getByLabelText("Model source")).toHaveValue("");
+    const firstSource = `version: 1
+plugins:
+  - "@dadl/preset-app"
+application:
+  id: first
+  name: First
+`;
+    const secondSource = JSON.stringify({
+      version: 1,
+      plugins: ["@dadl/preset-app"],
+      application: { id: "second", name: "Second" },
+    });
+    await user.upload(screen.getByLabelText("Open model file"), [
+      makeModelFile("second.json", secondSource),
+      makeModelFile("first.yaml", firstSource),
+    ]);
+    await waitFor(() => {
+      expect(
+        screen.getByRole("tab", { name: /second\.json/ }),
+      ).toBeInTheDocument();
+      expect(
+        screen.getByRole("tab", { name: /first\.yaml/ }),
+      ).toBeInTheDocument();
+    });
+    expect(screen.getByLabelText("Model source")).toHaveValue(secondSource);
+    expect(screen.getByLabelText("Format")).toHaveValue("json");
+
+    await user.click(screen.getByRole("tab", { name: /first\.yaml/ }));
+    expect(screen.getByLabelText("Model source")).toHaveValue(firstSource);
+    expect(screen.getByLabelText("Format")).toHaveValue("yaml");
+    fireEvent.change(screen.getByLabelText("Model source"), {
+      target: { value: `${firstSource}# edited\n` },
+    });
+    expect(
+      screen.getByRole("tab", { name: /first\.yaml/ }),
+    ).toHaveTextContent("*");
+
+    const stored = JSON.parse(
+      window.localStorage.getItem("dadl.studio.workspace") ?? "{}",
+    ) as { files?: Array<{ name: string; source: string }> };
+    await waitFor(() => {
+      const saved = JSON.parse(
+        window.localStorage.getItem("dadl.studio.workspace") ?? "{}",
+      ) as { files?: Array<{ name: string; source: string }> };
+      expect(
+        saved.files?.some(
+          (file) =>
+            file.name === "first.yaml" &&
+            file.source.endsWith("# edited\n"),
+        ),
+      ).toBe(true);
+    });
+    expect(stored.files).toBeDefined();
+
+    await user.click(
+      screen.getByRole("button", { name: "Close second.json" }),
+    );
+    expect(
+      screen.queryByRole("tab", { name: /second\.json/ }),
+    ).toBeNull();
+
+    unmount();
+    render(<App />);
+    expect(
+      await screen.findByRole("tab", { name: /first\.yaml/ }),
+    ).toHaveAttribute("aria-selected", "true");
+    expect(screen.getByLabelText("Model source")).toHaveValue(
+      `${firstSource}# edited\n`,
+    );
+    expect(
+      screen.queryByRole("tab", { name: /second\.json/ }),
+    ).toBeNull();
+  });
+
+  it("saves dirty files through a file handle and ignores picker cancellation", async () => {
+    const fake = new FakeStudioApi();
+    install(fake);
+    const user = userEvent.setup();
+    const writes: string[] = [];
+    const writable = {
+      write: vi.fn(async (data: string) => {
+        writes.push(data);
+      }),
+      close: vi.fn(async () => undefined),
+    };
+    const handle = {
+      name: "saved-model.yaml",
+      createWritable: vi.fn(async () => writable),
+    };
+    const picker = vi
+      .fn()
+      .mockRejectedValueOnce({ name: "AbortError" })
+      .mockResolvedValueOnce(handle);
+    vi.stubGlobal("showSaveFilePicker", picker);
+    render(<App />);
+    await screen.findByText("Model valid");
+
+    await user.click(screen.getByRole("button", { name: "New file" }));
+    const source = "version: 1\nplugins:\n  - \"@dadl/preset-app\"\napplication:\n  id: saved\n  name: Saved\n";
+    fireEvent.change(screen.getByLabelText("Model source"), {
+      target: { value: source },
+    });
+    await user.click(screen.getByRole("button", { name: "Save file" }));
+    await waitFor(() => expect(picker).toHaveBeenCalledTimes(1));
+    expect(screen.queryByRole("alert")).toBeNull();
+    expect(
+      screen.getByRole("tab", { name: /untitled-1\.yaml/ }),
+    ).toHaveTextContent("*");
+
+    await user.click(screen.getByRole("button", { name: "Save file" }));
+    expect(await screen.findByText("Saved saved-model.yaml")).toBeInTheDocument();
+    expect(picker).toHaveBeenCalledTimes(2);
+    expect(picker).toHaveBeenLastCalledWith(
+      expect.objectContaining({ suggestedName: "untitled-1.yaml" }),
+    );
+    expect(writes).toEqual([source]);
+    expect(screen.getByLabelText("File name")).toHaveValue(
+      "saved-model.yaml",
+    );
+    expect(
+      screen.getByRole("tab", { name: /saved-model\.yaml/ }),
+    ).not.toHaveTextContent("*");
+
+    const updated = `${source}# second save\n`;
+    fireEvent.change(screen.getByLabelText("Model source"), {
+      target: { value: updated },
+    });
+    await user.click(screen.getByRole("button", { name: "Save file" }));
+    await waitFor(() => expect(writes).toHaveLength(2));
+    expect(writes[1]).toBe(updated);
+    expect(picker).toHaveBeenCalledTimes(2);
+  });
+
+  it("autocompletes partial tokens and toggles per-file breakpoints", async () => {
+    const fake = new FakeStudioApi();
+    install(fake);
+    const user = userEvent.setup();
+    render(<App />);
+    await screen.findByText("Model valid");
+    await user.click(screen.getByRole("button", { name: "New file" }));
+    const source =
+      "version: 1\napplication:\n  id: demo\n  name: Demo\nentities:\n  note:\n    fields:\n      title:\n        type: str";
+    fireEvent.change(screen.getByLabelText("Model source"), {
+      target: { value: source },
+    });
+    const textarea = screen.getByLabelText(
+      "Model source",
+    ) as HTMLTextAreaElement;
+    textarea.focus();
+    textarea.setSelectionRange(source.length, source.length);
+
+    await user.click(
+      screen.getByRole("button", { name: "Complete suggestions" }),
+    );
+    const list = await screen.findByRole("listbox", { name: "Suggestions" });
+    const stringOption = within(list)
+      .getAllByRole("option")
+      .find((option) => option.textContent?.startsWith("string"));
+    expect(stringOption).toBeDefined();
+    await user.click(stringOption!);
+    expect(textarea.value.endsWith("type: string")).toBe(true);
+
+    const completeCall = fake.calls.find(
+      (call) => call.path === "/api/dev/complete",
+    );
+    expect(completeCall?.body).toEqual({
+      source,
+      format: "yaml",
+      line: 9,
+      column: source.split("\n")[8].length,
+    });
+
+    const line8 = screen.getByRole("button", {
+      name: "Toggle breakpoint line 8",
+    });
+    await user.click(line8);
+    expect(line8).toHaveAttribute("aria-pressed", "true");
+    expect(
+      screen.getByRole("button", { name: "Toggle breakpoint line 8" }),
+    ).toHaveTextContent("●");
+    const stored = JSON.parse(
+      window.localStorage.getItem("dadl.studio.workspace") ?? "{}",
+    ) as { files?: Array<{ name: string; breakpoints?: number[] }> };
+    expect(
+      stored.files?.find((file) => file.name === "untitled-1.yaml")
+        ?.breakpoints,
+    ).toEqual([8]);
+    await user.click(
+      screen.getByRole("button", { name: "Toggle breakpoint line 8" }),
+    );
+    expect(
+      screen.getByRole("button", { name: "Toggle breakpoint line 8" }),
+    ).toHaveAttribute("aria-pressed", "false");
+  });
+
+  it("pauses, steps, continues, and stops breakpoint debugging", async () => {
+    const fake = new FakeStudioApi();
+    install(fake);
+    const user = userEvent.setup();
+    render(<App />);
+    await screen.findByText("Model valid");
+    await user.click(
+      screen.getByRole("button", { name: "Toggle breakpoint line 10" }),
+    );
+    await user.click(
+      screen.getByRole("button", { name: "Toggle breakpoint line 12" }),
+    );
+    const panel = screen.getByRole("region", { name: "Breakpoint debugger" });
+    expect(panel.textContent).toContain("Breakpoints: 10, 12");
+
+    fireEvent.change(screen.getByLabelText("Debug context JSON"), {
+      target: { value: "{bad" },
+    });
+    await user.click(screen.getByRole("button", { name: "Start debug" }));
+    expect(await screen.findByText(/INVALID_CONTEXT/)).toBeInTheDocument();
+    expect(fake.calls.some((call) => call.path === "/api/dev/trace")).toBe(
+      false,
+    );
+
+    fireEvent.change(screen.getByLabelText("Debug context JSON"), {
+      target: { value: "{}" },
+    });
+    await user.click(screen.getByRole("button", { name: "Start debug" }));
+    expect(
+      await screen.findByText("Paused at display (line 10)"),
+    ).toBeInTheDocument();
+    expect(panel.textContent).toContain("Expression: title");
+    const traceCall = fake.calls.find(
+      (call) => call.path === "/api/dev/trace",
+    );
+    expect(traceCall?.body).toEqual({
+      source: ISSUE_SOURCE,
+      format: "yaml",
+      entity: "issue",
+      context: {},
+    });
+
+    await user.click(screen.getByRole("button", { name: "Step" }));
+    expect(
+      await screen.findByText("Paused at assignee_label (line 12)"),
+    ).toBeInTheDocument();
+    expect(panel.textContent).toContain("assignee.name");
+    expect(panel.textContent).toContain("Unassigned");
+
+    await user.click(screen.getByRole("button", { name: "Continue" }));
+    expect(
+      await screen.findByText("Run completed (2 steps)."),
+    ).toBeInTheDocument();
+    await user.click(screen.getByRole("button", { name: "Stop" }));
+    expect(
+      within(panel).queryByText("Run completed (2 steps)."),
+    ).toBeNull();
+    expect(within(panel).queryByText("Executed steps")).toBeNull();
+  });
+
+  it("falls back to downloading the active file when no save picker exists", async () => {
+    const fake = new FakeStudioApi();
+    install(fake);
+    const user = userEvent.setup();
+    vi.stubGlobal("showSaveFilePicker", undefined);
+    const originalCreate = URL.createObjectURL;
+    const originalRevoke = URL.revokeObjectURL;
+    const createUrl = vi.fn(() => "blob:mock");
+    const revokeUrl = vi.fn();
+    Object.defineProperty(URL, "createObjectURL", {
+      value: createUrl,
+      configurable: true,
+      writable: true,
+    });
+    Object.defineProperty(URL, "revokeObjectURL", {
+      value: revokeUrl,
+      configurable: true,
+      writable: true,
+    });
+    const clickSpy = vi
+      .spyOn(HTMLAnchorElement.prototype, "click")
+      .mockImplementation(() => undefined);
+    try {
+      render(<App />);
+      await screen.findByText("Model valid");
+      fireEvent.change(screen.getByLabelText("Model source"), {
+        target: { value: `${ISSUE_SOURCE}# fallback\n` },
+      });
+      await user.click(screen.getByRole("button", { name: "Save file" }));
+      expect(
+        await screen.findByText("Downloaded issue-tracker.yaml"),
+      ).toBeInTheDocument();
+      expect(createUrl).toHaveBeenCalledTimes(1);
+      expect(revokeUrl).toHaveBeenCalledWith("blob:mock");
+      expect(clickSpy).toHaveBeenCalledTimes(1);
+      expect(
+        screen.getByRole("tab", { name: /issue-tracker\.yaml/ }),
+      ).not.toHaveTextContent("*");
+    } finally {
+      Object.defineProperty(URL, "createObjectURL", {
+        value: originalCreate,
+        configurable: true,
+        writable: true,
+      });
+      Object.defineProperty(URL, "revokeObjectURL", {
+        value: originalRevoke,
+        configurable: true,
+        writable: true,
+      });
+    }
   });
 });

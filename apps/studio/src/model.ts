@@ -140,6 +140,43 @@ export interface EvalResponse {
   error: ToolError | null;
 }
 
+export interface CompletionItem {
+  label: string;
+  kind: string;
+  detail?: string;
+  insert_text?: string;
+}
+
+export interface CompleteResponse {
+  valid: boolean;
+  diagnostics: Diagnostic[];
+  completions: CompletionItem[];
+}
+
+export interface TraceStep {
+  field: string;
+  expression: string;
+  dependencies: string[];
+  external_inputs: string[];
+  value?: unknown;
+  error?: ToolError;
+  line?: number;
+}
+
+export interface TraceReport {
+  entity: string;
+  steps: TraceStep[];
+  values: Record<string, unknown>;
+  error?: ToolError;
+}
+
+export interface TraceResponse {
+  valid: boolean;
+  diagnostics: Diagnostic[];
+  trace: TraceReport | null;
+  error?: ToolError | null;
+}
+
 export type MigrationChangeClass = "additive" | "backfill" | "destructive";
 
 export interface MigrationChange {

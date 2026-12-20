@@ -8,7 +8,10 @@ use dadl_analyzer::check_document;
 use dadl_data::{
     ApplyOptions, DataValue, MigrationRecord, MigrationStatus, SchemaPlan, SchemaPlanner,
 };
-use dadl_devtools::{TEMPLATES, dependency_graph, evaluate_expression, inspect_model};
+use dadl_devtools::{
+    TEMPLATES, TraceReport, complete_model, dependency_graph, evaluate_expression, inspect_model,
+    trace_entity,
+};
 use dadl_parser::DocumentFormat;
 use serde_json::{Map, Value, json};
 use std::collections::BTreeMap;
@@ -399,6 +402,140 @@ pub(crate) async fn migrate_apply(
         "plan": plan_json,
         "migration": migration_record_json(&record),
     })))
+}
+
+fn optional_position(
+    object: &Map<String, Value>,
+    field: &str,
+    default: u64,
+) -> Result<u64, ApiError> {
+    match object.get(field) {
+        None | Some(Value::Null) => Ok(default),
+        Some(Value::Number(number)) => number.as_u64().ok_or_else(|| {
+            ApiError::bad_request(
+                "INVALID_BODY",
+                format!("`{field}` must be a non-negative integer"),
+            )
+        }),
+        Some(_) => Err(ApiError::bad_request(
+            "INVALID_BODY",
+            format!("`{field}` must be a non-negative integer"),
+        )),
+    }
+}
+
+pub(crate) async fn complete(body: Bytes) -> Result<Json<Value>, ApiError> {
+    let body = parse_json_body(&body)?;
+    let (source, format) = request_source(&body)?;
+    let object = body.as_object().expect("request_source validated object");
+    let line = optional_position(object, "line", 1)? as usize;
+    let column = optional_position(object, "column", 0)? as usize;
+    let result = check_document(&source, format);
+    let valid = result.valid;
+    let diagnostics = result.diagnostics;
+    let model = result.model;
+    let completions = complete_model(model.as_ref(), &source, line, column);
+    Ok(Json(json!({
+        "valid": valid,
+        "diagnostics": diagnostics,
+        "completions": completions,
+    })))
+}
+
+fn find_field_line(source: &str, entity: &str, field: &str) -> Option<u32> {
+    let lines: Vec<&str> = source.lines().collect();
+    let is_field_line = |line: &str| {
+        let trimmed = line.trim();
+        trimmed.strip_suffix(':').map(str::trim) == Some(field)
+            || trimmed.starts_with(&format!("{field}:"))
+    };
+    for (index, line) in lines.iter().enumerate() {
+        let indent = line
+            .chars()
+            .take_while(|character| *character == ' ')
+            .count();
+        let trimmed = line.trim();
+        if indent == 2 && trimmed.strip_suffix(':').map(str::trim) == Some(entity) {
+            for (offset, candidate) in lines[index + 1..].iter().enumerate() {
+                let trimmed = candidate.trim();
+                if trimmed.is_empty() || trimmed.starts_with('#') {
+                    continue;
+                }
+                let candidate_indent = candidate
+                    .chars()
+                    .take_while(|character| *character == ' ')
+                    .count();
+                if candidate_indent <= 2 {
+                    break;
+                }
+                if is_field_line(candidate) {
+                    return Some((index + offset + 2) as u32);
+                }
+            }
+        }
+    }
+    lines
+        .iter()
+        .position(|line| is_field_line(line))
+        .map(|index| (index + 1) as u32)
+}
+
+fn trace_report_json(report: &TraceReport, source: &str, entity: &str) -> Value {
+    let mut value = serde_json::to_value(report).unwrap_or(Value::Null);
+    if let Some(steps) = value.get_mut("steps").and_then(Value::as_array_mut) {
+        for step in steps {
+            let Some(field) = step.get("field").and_then(Value::as_str) else {
+                continue;
+            };
+            if let Some(line) = find_field_line(source, entity, field)
+                && let Some(object) = step.as_object_mut()
+            {
+                object.insert("line".to_string(), json!(line));
+            }
+        }
+    }
+    value
+}
+
+pub(crate) async fn trace(body: Bytes) -> Result<Json<Value>, ApiError> {
+    let body = parse_json_body(&body)?;
+    let (source, format) = request_source(&body)?;
+    let object = body.as_object().expect("request_source validated object");
+    let entity = required_string(object, "entity")?;
+    let context = match object.get("context") {
+        None | Some(Value::Null) => json!({}),
+        Some(Value::Object(map)) => Value::Object(map.clone()),
+        Some(_) => {
+            return Err(ApiError::bad_request(
+                "INVALID_BODY",
+                "`context` must be a JSON object",
+            ));
+        }
+    };
+    let result = check_document(&source, format);
+    if !result.valid {
+        return Ok(Json(json!({
+            "valid": false,
+            "diagnostics": result.diagnostics,
+            "trace": Value::Null,
+            "error": Value::Null,
+        })));
+    }
+    let model = result.model.expect("valid result has a model");
+    match trace_entity(&model, &entity, &context) {
+        Ok(report) => Ok(Json(json!({
+            "valid": true,
+            "diagnostics": [],
+            "trace": trace_report_json(&report, &source, &entity),
+            "error": Value::Null,
+        }))),
+        Err(error) => Ok(Json(json!({
+            "valid": false,
+            "diagnostics": [],
+            "trace": Value::Null,
+            "error": error,
+        }))),
+    }
 }
 
 pub(crate) async fn eval(body: Bytes) -> Result<Json<Value>, ApiError> {
