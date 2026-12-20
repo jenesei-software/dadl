@@ -17,6 +17,7 @@ import {
 } from "./oidc";
 import type {
   ApplicationModel,
+  IdentityResponseJson,
   OidcConfigJson,
   ViewThemeMode,
   ViewsModel,
@@ -125,6 +126,7 @@ export function App({
     useState<string>(refreshToken);
   const [credentialError, setCredentialError] = useState<string | null>(null);
   const [oidcConfig, setOidcConfig] = useState<OidcConfigJson | null>(null);
+  const [identity, setIdentity] = useState<IdentityResponseJson | null>(null);
   const [themePreference, setThemePreference] =
     useState<ViewThemeMode | null>(initialThemePreference);
   const [systemDark, setSystemDark] = useState(false);
@@ -152,6 +154,21 @@ export function App({
     media.addEventListener?.("change", onChange);
     return () => media.removeEventListener?.("change", onChange);
   }, []);
+
+  useEffect(() => {
+    let cancelled = false;
+    api
+      .identity()
+      .then((response) => {
+        if (!cancelled) setIdentity(response);
+      })
+      .catch(() => {
+        if (!cancelled) setIdentity(null);
+      });
+    return () => {
+      cancelled = true;
+    };
+  }, [api, actor, token]);
 
   useEffect(() => {
     let cancelled = false;
@@ -412,6 +429,7 @@ export function App({
           model={model}
           page={page}
           actor={actor}
+          identity={identity}
           defaultView={defaultView}
           onNavigate={navigate}
         />
@@ -424,6 +442,7 @@ export function App({
           page={page}
           recordId={route?.recordId}
           actor={actor}
+          identity={identity}
           components={views.components ?? {}}
           fallbackView={
             findListView(views, page.entity) ??
@@ -445,6 +464,7 @@ export function App({
           actor={actor}
           defaultView={views.pages[views.default] ? views.default : routePageId}
           successView={findCardView(views, page.entity)}
+          identity={identity}
           components={views.components ?? {}}
           onNavigate={navigate}
         />
@@ -461,6 +481,13 @@ export function App({
       <header className="topbar">
         <h1>{model ? model.application.name : "DADL Web Runtime"}</h1>
         <div className="actor-box">
+          {identity?.permissions_enabled && (
+            <span className="role-hint">
+              {identity.authenticated && identity.role
+                ? `Role: ${identity.role}`
+                : "Role: not signed in"}
+            </span>
+          )}
           <label htmlFor="theme-select">Theme</label>
           <select
             id="theme-select"

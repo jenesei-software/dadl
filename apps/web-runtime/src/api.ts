@@ -1,6 +1,7 @@
 import type {
   ApplicationModel,
   HistoryPageJson,
+  IdentityResponseJson,
   OidcConfigJson,
   OidcTokenResponseJson,
   PageJson,
@@ -199,6 +200,10 @@ export class DadlApi {
 
   revokeToken(): Promise<void> {
     return this.request<void>("POST", "/api/auth/revoke");
+  }
+
+  identity(): Promise<IdentityResponseJson> {
+    return this.request<IdentityResponseJson>("GET", "/api/auth/me");
   }
 
   oidcConfig(): Promise<OidcConfigJson> {

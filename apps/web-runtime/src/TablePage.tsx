@@ -3,9 +3,14 @@ import type { FormEvent } from "react";
 import type { DadlApi } from "./api";
 import { evaluateCondition, recordContext } from "./conditions";
 import { defaultActionLabel, formatError, formatValue, humanize } from "./format";
+import {
+  deniedPermissionHints,
+  permissionHint,
+} from "./permissions";
 import type {
   ApplicationModel,
   FieldModel,
+  IdentityResponseJson,
   QueryFilterJson,
   RecordJson,
   TablePageModel,
@@ -20,6 +25,7 @@ interface TablePageProps {
   model: ApplicationModel;
   page: TablePageModel;
   actor: string;
+  identity?: IdentityResponseJson | null;
   defaultView: string;
   onNavigate: (route: ViewRoute) => void;
 }
@@ -79,6 +85,7 @@ export function TablePage({
   model,
   page,
   actor,
+  identity,
   defaultView,
   onNavigate,
 }: TablePageProps) {
@@ -185,6 +192,7 @@ export function TablePage({
   const actions = page.actions ?? [];
   const topActions = actions.filter((action) => !isRowAction(action.kind));
   const rowActions = actions.filter((action) => isRowAction(action.kind));
+  const deniedHints = deniedPermissionHints(identity, page.entity, actions);
 
   const runAction = async (action: ViewActionModel, record?: RecordJson) => {
     if (action.kind === "create") {
@@ -241,17 +249,30 @@ export function TablePage({
             .filter((action) =>
               evaluateCondition(action.visible_when, { ...recordContext() }),
             )
-            .map((action, index) => (
-              <button
-                key={`${action.kind}-${action.label ?? index}`}
-                type="button"
-                onClick={() => void runAction(action)}
-              >
-                {action.label ?? defaultActionLabel(action.kind)}
-              </button>
-            ))}
+            .map((action, index) => {
+              const hint = permissionHint(identity, page.entity, action.kind);
+              return (
+                <button
+                  key={`${action.kind}-${action.label ?? index}`}
+                  type="button"
+                  disabled={hint !== null && !hint.allowed}
+                  title={hint?.text}
+                  onClick={() => void runAction(action)}
+                >
+                  {action.label ?? defaultActionLabel(action.kind)}
+                </button>
+              );
+            })}
         </div>
       </div>
+
+      {deniedHints.length > 0 && (
+        <div className="permission-hints" aria-label="Permission hints">
+          {deniedHints.map((text) => (
+            <span key={text}>{text}</span>
+          ))}
+        </div>
+      )}
 
       {error && (
         <div className="error-banner" role="alert">
@@ -360,20 +381,31 @@ export function TablePage({
                             .filter((action) =>
                               evaluateCondition(action.visible_when, context),
                             )
-                            .map((action, index) => (
-                              <button
-                                key={`${record.id}-${action.kind}-${action.label ?? index}`}
-                                type="button"
-                                className={
-                                  action.kind === "delete" ? "danger" : ""
-                                }
-                                disabled={busyId === record.id}
-                                onClick={() => void runAction(action, record)}
-                              >
-                                {action.label ??
-                                  defaultActionLabel(action.kind)}
-                              </button>
-                            ))}
+                            .map((action, index) => {
+                              const hint = permissionHint(
+                                identity,
+                                page.entity,
+                                action.kind,
+                              );
+                              return (
+                                <button
+                                  key={`${record.id}-${action.kind}-${action.label ?? index}`}
+                                  type="button"
+                                  className={
+                                    action.kind === "delete" ? "danger" : ""
+                                  }
+                                  disabled={
+                                    busyId === record.id ||
+                                    (hint !== null && !hint.allowed)
+                                  }
+                                  title={hint?.text}
+                                  onClick={() => void runAction(action, record)}
+                                >
+                                  {action.label ??
+                                    defaultActionLabel(action.kind)}
+                                </button>
+                              );
+                            })}
                         </div>
                       </td>
                     )}

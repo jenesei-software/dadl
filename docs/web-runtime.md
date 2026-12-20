@@ -175,6 +175,14 @@ Then enter `33333333-3333-3333-3333-333333333333` in the Actor box (or open
   stored/computed fields; form section fields participate in `visible_when`, draft
   initialization, required payload submission, and validation like top-level fields
   (deduplicated when the same field appears in both).
+- **Permission hints:** when `/api/auth/me` reports `permissions_enabled`, the top bar
+  shows a `Role: <role>` badge (or `Role: not signed in`). Static role/action hints
+  disable denied create/view/edit/delete action buttons (`New Issue`, row/card
+  actions, form submit) with a descriptive `title` and render a visible
+  `Permission hints` summary listing denied actions (for example `Role admin cannot
+  delete issue`). Allowed actions stay enabled; `where` conditions remain enforced by
+  the server. If `/api/auth/me` is unavailable/404 or permissions are disabled, no
+  hints are shown and behavior is unchanged.
 - **Navigation**: sidebar items from `views.navigation`; startup renders
   `views.default`.
 - **Tables**: columns use `label` or humanized field names; cell values combine stored
@@ -207,7 +215,8 @@ Then enter `33333333-3333-3333-3333-333333333333` in the Actor box (or open
   loading, actor 401 flow and header propagation, table computed values/conditions,
   typed filters, pagination, create/edit forms with conditional fields and workflow
   error display, card actions/delete/back, record history panel/CSV export, the
-  no-views state, and OIDC PKCE redirect/callback exchange/error handling.
+  no-views state, OIDC PKCE redirect/callback exchange/error handling, theme
+  modes/tokens, custom components/nested sections, and role/permission hints.
 - Rust tests (`crates/dadl-runtime/tests/web_hosting.rs`) verify static asset serving,
   SPA fallback, API precedence, and missing-directory startup failure.
 - Browser E2E (`e2e/web-runtime.spec.ts`) runs with Playwright:
@@ -218,5 +227,5 @@ Then enter `33333333-3333-3333-3333-333333333333` in the Actor box (or open
   the system Chrome channel by default; override with `PLAYWRIGHT_CHANNEL` (for
   example `chromium` after installing browsers).
 - Out of scope in this slice: DADL Studio visual editor, repeatable/dynamic
-  cross-entity custom components, record/field-level UI permission hints, and E2E
-  against a live PostgreSQL runtime/live IdP.
+  cross-entity custom components, per-record `where` permission hint previews, and
+  E2E against a live PostgreSQL runtime/live IdP.

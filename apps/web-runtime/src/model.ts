@@ -217,6 +217,24 @@ export interface OidcTokenResponseJson {
   scope?: string;
 }
 
+export type PermissionActionKind = "create" | "read" | "update" | "delete";
+
+export interface IdentityActionHint {
+  allowed: boolean;
+  fields?: string[] | null;
+}
+
+export interface IdentityResponseJson {
+  authenticated: boolean;
+  actor_id: string | null;
+  role: string | null;
+  permissions_enabled: boolean;
+  actions: Record<
+    string,
+    Partial<Record<PermissionActionKind, IdentityActionHint>> | undefined
+  >;
+}
+
 export interface QueryFilterJson {
   field: string;
   op: ViewFilterOperator;

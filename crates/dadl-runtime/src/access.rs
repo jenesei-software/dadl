@@ -118,6 +118,27 @@ async fn authorize_inner(
     }))
 }
 
+/// Resolve the current actor identity for hints/UI endpoints, treating missing or
+/// invalid credentials as unauthenticated instead of returning an error.
+pub(crate) async fn resolve_identity(
+    runtime: &Runtime,
+    storage: &mut dyn StoragePort,
+    headers: &HeaderMap,
+) -> Result<Option<(Uuid, Option<String>)>, ApiError> {
+    let actor_id = match resolve_actor_id(runtime, storage, headers).await {
+        Ok(Some(actor_id)) => actor_id,
+        Ok(None) | Err(_) => return Ok(None),
+    };
+    let model = runtime.model();
+    let Some(permissions) = model.permissions.as_ref() else {
+        return Ok(Some((actor_id, None)));
+    };
+    match resolve_actor(storage, &model, permissions, actor_id).await {
+        Ok(actor) => Ok(Some((actor.id, Some(actor.role)))),
+        Err(_) => Ok(None),
+    }
+}
+
 pub(crate) fn bearer_auth_enabled(runtime: &Runtime) -> bool {
     let security = &runtime.inner.security;
     security.token_secret.is_some()

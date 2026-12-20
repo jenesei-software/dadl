@@ -377,6 +377,19 @@ async fn bearer_token_auth_success_and_rejections() {
 }
 
 #[tokio::test]
+async fn auth_me_reports_disabled_permissions() {
+    let runtime = minimal_runtime(SecurityOptions::default()).await;
+    let app = runtime.router();
+    let (status, _, body) = send(&app, Method::GET, "/api/auth/me", &[], None).await;
+    assert_eq!(status, StatusCode::OK);
+    assert_eq!(body["authenticated"], false);
+    assert_eq!(body["actor_id"], Value::Null);
+    assert_eq!(body["role"], Value::Null);
+    assert_eq!(body["permissions_enabled"], false);
+    assert_eq!(body["actions"], json!({}));
+}
+
+#[tokio::test]
 async fn token_auth_requires_token_even_without_permissions() {
     let runtime = minimal_runtime(SecurityOptions {
         token_secret: Some("secret".to_string()),

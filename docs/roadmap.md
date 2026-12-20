@@ -3,12 +3,12 @@
 Status snapshot after completing the data/query/schema follow-ups, runtime/security
 hardening (TLS, shared rate limiting, OIDC login redirect, policy metrics, coordinated
 audit pruning), Studio migration UI, Studio multi-file workspace/save/autocomplete/
-breakpoint debugger (X-01), and website docs experience (search, Mermaid, route
-metadata). Remaining backlog is the larger frontend/platform items: web runtime
-themes/custom components/nested layouts/permission hints (X-03), external JS/TS UI
-plugin host and plugin crate split (P-04), optional pixel screenshot diff (Q-02), plus
-optional follow-ups noted in rows. Behavior changes still start as OpenSpec
-`sdd-loop` changes before implementation.
+breakpoint debugger (X-01), web runtime themes/custom components/nested
+layouts/permission hints (X-03), and website docs experience (search, Mermaid, route
+metadata). Remaining backlog is the larger platform item P-04 (external JS/TS UI
+plugin host/process plugins/physical plugin crate split), optional pixel screenshot
+diff (Q-02), plus optional follow-ups noted in rows. Behavior changes still start as
+OpenSpec `sdd-loop` changes before implementation.
 
 ## Declarative landing task (new north-star slice)
 
@@ -102,7 +102,7 @@ manifests, resolving to a static `dist/` that matches the current site one-to-on
 |---|---|---|
 | X-01 | Studio multi-file workspace, save-to-disk, LSP/autocomplete, breakpoint debugger | Complete: multi-file tabs/workspace persistence and save-to-disk handle/picker/download fallback (`add-studio-multi-file-workspace`), plus context-aware autocomplete dev endpoint/editor popup and computed-field trace/breakpoint debugger panel (`add-studio-autocomplete-and-debugger`); HTTP dev endpoints replace a separate stdio LSP transport |
 | X-02 | Authenticated `/api/dev/*`, runtime model watcher/hot reload | Complete: optional `--dev-token`/`DADL_DEV_TOKEN` bearer auth on disabled-by-default `/api/dev/*` (`add-dev-endpoint-auth`); `Runtime::reload_model` + file watcher (`--watch-model`, `--watch-model-interval-seconds`, `dadl dev --watch`) with schema/computed hot reload and weak-ref polling (`add-runtime-model-hot-reload`) |
-| X-03 | Web runtime themes/custom components/nested layouts/token UI/permission hints | Themes/design tokens + Theme selector, reusable `views.components`, and recursive nested `sections` layouts with form/card rendering done in `add-view-themes-components-layouts`; permission hints remain |
+| X-03 | Web runtime themes/custom components/nested layouts/token UI/permission hints | Complete: theme modes/design tokens + Theme selector, reusable `views.components`, recursive nested `sections` layouts (`add-view-themes-components-layouts`), and runtime `/api/auth/me` identity + advisory role/action permission hints with disabled actions/summaries (`add-runtime-identity-permission-hints`) |
 | X-04 | Website SSR/SEO/OG/social previews, docs search, Mermaid diagram rendering | Implemented in `enhance-website-docs-experience`: per-route title/description/canonical/Open Graph/Twitter metadata in SPA, build-emitted static route HTML with baked metadata (`dist/docs/**`), client-side docs search with excerpts/navigation, and lazy Mermaid rendering with dark theme/fallback source; full article HTML SSR and declarative-site plugin parity for these enhancements remain optional follow-ups |
 | X-05 | Deployment/CI for website (GitHub Pages/static host) and browser E2E suite | Complete: CI/static deploy in `add-website-ci`, web runtime Playwright E2E in `add-web-runtime-browser-e2e`, and CI web job installs Playwright Chromium + runs E2E (`wire-ci-e2e-tls`) alongside Rust/PostgreSQL/TLS/website parity/artifact jobs |
 
@@ -115,14 +115,14 @@ manifests, resolving to a static `dist/` that matches the current site one-to-on
 
 ## Recommended next step
 
-All P-01–P-03/P-05–P-08, D-01–D-06, R-01–R-05, X-01, X-02, X-04, and X-05 items are
-implemented, including name-derived schema adoption, query projection pushdown,
-targeted Postgres materialized evaluation, Studio schema migrations, Studio
-multi-file workspace/save/autocomplete/breakpoint debugger, hosted OIDC
-redirect/exchange, website metadata/search/Mermaid, and policy metrics. Remaining
-larger items are X-03 (web runtime themes/custom components/nested layouts/token
-UI/permission hints), P-04 (external JS/TS UI plugin host/process plugins/physical
-runtime plugin crate split), and optional Q-02 pixel screenshot diff (after aligning
-declarative site features with the React website). The landing model remains the
-acceptance test for plugin boundaries: if it cannot describe the current site without
-kernel special cases, the plugin boundaries are wrong.
+All P-01–P-03/P-05–P-08, D-01–D-06, R-01–R-05, X-01–X-05 items are implemented,
+including name-derived schema adoption, query projection pushdown, targeted Postgres
+materialized evaluation, Studio schema migrations, Studio multi-file
+workspace/save/autocomplete/breakpoint debugger, web runtime themes/custom
+components/nested layouts/permission hints, hosted OIDC redirect/exchange, website
+metadata/search/Mermaid, and policy metrics. Remaining larger item is P-04 (external
+JS/TS UI plugin host/process plugins/physical runtime plugin crate split) plus
+optional Q-02 pixel screenshot diff (after aligning declarative site features with
+the React website). The landing model remains the acceptance test for plugin
+boundaries: if it cannot describe the current site without kernel special cases, the
+plugin boundaries are wrong.

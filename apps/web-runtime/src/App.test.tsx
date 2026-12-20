@@ -8,6 +8,7 @@ import type {
   EntityModel,
   FieldModel,
   FormPageModel,
+  IdentityResponseJson,
   QueryFilterJson,
   RecordJson,
   ViewPageModel,
@@ -249,6 +250,7 @@ class FakeApi {
   nextId = 1;
   oidcEnabled = false;
   exchangeCalls = 0;
+  identity: IdentityResponseJson | null = null;
 
   constructor(includeViews = true, seedCount?: number) {
     this.model = model(includeViews);
@@ -306,6 +308,12 @@ class FakeApi {
 
     if (method === "GET" && url.pathname === "/api/model") {
       return jsonResponse(200, this.model);
+    }
+    if (method === "GET" && url.pathname === "/api/auth/me") {
+      if (this.identity) {
+        return jsonResponse(200, this.identity);
+      }
+      return errorResponse(404, "NOT_FOUND", "not found");
     }
     if (method === "GET" && url.pathname === "/api/auth/oidc/config") {
       return jsonResponse(
@@ -1096,6 +1104,74 @@ describe("DADL web runtime", () => {
         status: "open",
       },
     });
+  });
+
+  it("shows role and permission hints and disables denied actions", async () => {
+    window.localStorage.setItem("dadl.actor", "admin-uuid");
+    const fake = new FakeApi();
+    fake.identity = {
+      authenticated: true,
+      actor_id: "admin-uuid",
+      role: "admin",
+      permissions_enabled: true,
+      actions: {
+        issue: {
+          read: {
+            allowed: true,
+            fields: ["title", "status", "display", "assignee_label"],
+          },
+          create: { allowed: true, fields: null },
+          update: { allowed: false, fields: null },
+          delete: { allowed: false, fields: null },
+        },
+      },
+    };
+    install(fake);
+    const user = userEvent.setup();
+    render(<App />);
+    await screen.findByText("Open bug");
+    expect(await screen.findByText("Role: admin")).toBeInTheDocument();
+    const hints = screen.getByLabelText("Permission hints");
+    expect(hints).toHaveTextContent("Role admin cannot update issue");
+    expect(hints).toHaveTextContent("Role admin cannot delete issue");
+
+    expect(
+      screen.getByRole("button", { name: "New Issue" }),
+    ).toBeEnabled();
+    const row = rowFor("Open bug");
+    const edit = within(row).getByRole("button", { name: "Edit" });
+    expect(edit).toBeDisabled();
+    expect(edit).toHaveAttribute("title", "Role admin cannot update issue");
+    const remove = within(row).getByRole("button", { name: "Delete" });
+    expect(remove).toBeDisabled();
+    expect(remove).toHaveAttribute("title", "Role admin cannot delete issue");
+    expect(
+      within(row).getByRole("button", { name: "Open" }),
+    ).toBeEnabled();
+
+    await user.click(within(row).getByRole("button", { name: "Open" }));
+    expect(
+      await screen.findByRole("heading", { name: "Issue Detail" }),
+    ).toBeInTheDocument();
+    const cardEdit = screen.getByRole("button", { name: "Edit" });
+    expect(cardEdit).toBeDisabled();
+    expect(cardEdit).toHaveAttribute("title", "Role admin cannot update issue");
+    expect(
+      screen.getByRole("button", { name: "Delete" }),
+    ).toBeDisabled();
+    expect(screen.getByLabelText("Permission hints")).toHaveTextContent(
+      "Role admin cannot delete issue",
+    );
+
+    await user.click(screen.getByRole("button", { name: "Back" }));
+    await screen.findByText("Open bug");
+    await user.click(screen.getByRole("button", { name: "New Issue" }));
+    expect(
+      await screen.findByRole("heading", { name: "Issue Form" }),
+    ).toBeInTheDocument();
+    expect(
+      screen.getByRole("button", { name: "Save Issue" }),
+    ).toBeEnabled();
   });
 
   it("shows an empty state when the model has no views", async () => {

@@ -3,9 +3,14 @@ import type { DadlApi } from "./api";
 import { evaluateCondition, recordContext } from "./conditions";
 import { defaultActionLabel, formatError, formatValue, humanize } from "./format";
 import { SectionsRenderer } from "./LayoutSections";
+import {
+  deniedPermissionHints,
+  permissionHint,
+} from "./permissions";
 import type {
   CardPageModel,
   HistoryPageJson,
+  IdentityResponseJson,
   RecordJson,
   ViewActionModel,
   ViewComponentModel,
@@ -17,6 +22,7 @@ interface CardPageProps {
   page: CardPageModel;
   recordId?: string;
   actor: string;
+  identity?: IdentityResponseJson | null;
   fallbackView: string;
   components: Record<string, ViewComponentModel>;
   onNavigate: (route: ViewRoute) => void;
@@ -27,6 +33,7 @@ export function CardPage({
   page,
   recordId,
   actor,
+  identity,
   fallbackView,
   components,
   onNavigate,
@@ -149,6 +156,11 @@ export function CardPage({
   };
 
   const context = recordContext(record);
+  const deniedHints = deniedPermissionHints(
+    identity,
+    page.entity,
+    page.actions ?? [],
+  );
 
   return (
     <>
@@ -157,17 +169,25 @@ export function CardPage({
         <div className="toolbar">
           {(page.actions ?? [])
             .filter((action) => evaluateCondition(action.visible_when, context))
-            .map((action, index) => (
-              <button
-                key={`${action.kind}-${action.label ?? index}`}
-                type="button"
-                className={action.kind === "delete" ? "danger" : ""}
-                disabled={busy || loading}
-                onClick={() => void runAction(action)}
-              >
-                {action.label ?? defaultActionLabel(action.kind)}
-              </button>
-            ))}
+            .map((action, index) => {
+              const hint = permissionHint(identity, page.entity, action.kind);
+              return (
+                <button
+                  key={`${action.kind}-${action.label ?? index}`}
+                  type="button"
+                  className={action.kind === "delete" ? "danger" : ""}
+                  disabled={
+                    busy ||
+                    loading ||
+                    (hint !== null && !hint.allowed)
+                  }
+                  title={hint?.text}
+                  onClick={() => void runAction(action)}
+                >
+                  {action.label ?? defaultActionLabel(action.kind)}
+                </button>
+              );
+            })}
           {!historyOpen && (
             <button
               type="button"
@@ -188,6 +208,14 @@ export function CardPage({
           )}
         </div>
       </div>
+
+      {deniedHints.length > 0 && (
+        <div className="permission-hints" aria-label="Permission hints">
+          {deniedHints.map((text) => (
+            <span key={text}>{text}</span>
+          ))}
+        </div>
+      )}
 
       {loading && <p>Loading record…</p>}
       {error && (

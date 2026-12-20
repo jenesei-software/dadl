@@ -4,10 +4,12 @@ import type { DadlApi } from "./api";
 import { evaluateCondition, recordContext } from "./conditions";
 import { formatError, humanize } from "./format";
 import { SectionsRenderer } from "./LayoutSections";
+import { permissionHint } from "./permissions";
 import type {
   ApplicationModel,
   FieldModel,
   FormPageModel,
+  IdentityResponseJson,
   RecordJson,
   ViewComponentModel,
   ViewFieldModel,
@@ -24,6 +26,7 @@ interface FormPageProps {
   actor: string;
   defaultView: string;
   successView?: string;
+  identity?: IdentityResponseJson | null;
   components: Record<string, ViewComponentModel>;
   onNavigate: (route: ViewRoute) => void;
 }
@@ -262,6 +265,7 @@ export function FormPage({
   actor,
   defaultView,
   successView,
+  identity,
   components,
   onNavigate,
 }: FormPageProps) {
@@ -318,6 +322,11 @@ export function FormPage({
   );
   const cancelView = page.cancel_view ?? defaultView;
   const submitLabel = page.submit_label ?? "Save";
+  const submitHint = permissionHint(
+    identity,
+    page.entity,
+    mode === "edit" ? "edit" : "create",
+  );
 
   const setFieldValue = (field: string, value: unknown) => {
     setDraft((previous) => ({ ...previous, [field]: value }));
@@ -384,6 +393,12 @@ export function FormPage({
         <h2>{page.title}</h2>
       </div>
 
+      {submitHint && !submitHint.allowed && (
+        <div className="permission-hints" aria-label="Permission hints">
+          <span>{submitHint.text}</span>
+        </div>
+      )}
+
       {error && (
         <div className="error-banner" role="alert">
           {error}
@@ -406,7 +421,13 @@ export function FormPage({
             </div>
           )}
           <div className="toolbar">
-            <button type="submit" disabled={saving}>
+            <button
+              type="submit"
+              disabled={
+                saving || (submitHint !== null && !submitHint.allowed)
+              }
+              title={submitHint?.text}
+            >
               {saving ? "Saving…" : submitLabel}
             </button>
             <button

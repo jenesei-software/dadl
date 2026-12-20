@@ -299,6 +299,12 @@ tokens. `dadl token --refresh ...` / `issue_refresh_token` issues a refresh toke
   and a verification failure triggers one forced refresh retry for rotated keys.
   Startup fails on malformed files or invalid/non-http(s) OIDC URLs; fetch/parse
   failures reject auth with `503 OIDC_PROVIDER_ERROR` or `401 UNAUTHENTICATED`.
+- Identity hints: `GET /api/auth/me` returns `{authenticated, actor_id, role,
+  permissions_enabled, actions}`. For permissions-enabled models `actions` maps each
+  declared entity policy action (`create`/`read`/`update`/`delete`) to `{allowed,
+  fields}` static role hints (no per-record `where` evaluation). Missing/unknown actor
+  credentials return HTTP 200 with `authenticated:false` (and denied hints/fields),
+  while permissionless models return `permissions_enabled:false` and empty actions.
 - OIDC authorization-code login: configure `--oidc-client-id` and
   `--oidc-redirect-uri` plus either explicit `--oidc-authorization-endpoint` and
   `--oidc-token-endpoint` or `--oidc-discovery-url` (a JWKS source is still required
@@ -411,6 +417,7 @@ publicly without an access boundary.
 | `GET` | `/health` | Liveness | `200 {"status":"ok"}` |
 | `GET` | `/api/auth/oidc/config` | Public OIDC login config or `{"enabled":false}` | `200` JSON |
 | `POST` | `/api/auth/oidc/exchange` | Server-side authorization-code + PKCE token exchange | `200` tokens / `400`/`502` |
+| `GET` | `/api/auth/me` | Current actor identity and static entity/action permission hints | `200` JSON |
 | `GET` | `/api/model` | Effective active `ApplicationModel` (including `views`) | `200` model JSON |
 | `GET` | `/api/entities/{entity}` | List with `?limit=&offset=` (defaults 50/0) | `200` page |
 | `POST` | `/api/entities/{entity}` | Insert record | `201` record |

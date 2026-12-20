@@ -432,3 +432,26 @@ textarea {
 .view-component .detail-grid {
   grid-template-columns: minmax(90px, 140px) 1fr;
 }
+
+.role-hint {
+  padding: 0.15rem 0.45rem;
+  border: 1px solid var(--dadl-primary);
+  border-radius: 999px;
+  font-size: 0.78rem;
+  white-space: nowrap;
+}
+
+.permission-hints {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 0.4rem;
+  font-size: 0.82rem;
+  color: var(--dadl-danger-text);
+}
+
+.permission-hints span {
+  border: 1px solid var(--dadl-danger-border);
+  background: var(--dadl-danger-bg);
+  border-radius: var(--dadl-radius);
+  padding: 0.2rem 0.45rem;
+}

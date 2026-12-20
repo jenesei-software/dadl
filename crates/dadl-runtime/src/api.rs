@@ -41,7 +41,8 @@ pub fn router(runtime: Runtime) -> Router {
         .route("/api/auth/refresh", post(refresh_token))
         .route("/api/auth/revoke", post(revoke_token))
         .route("/api/auth/oidc/config", get(oidc_config))
-        .route("/api/auth/oidc/exchange", post(oidc_exchange));
+        .route("/api/auth/oidc/exchange", post(oidc_exchange))
+        .route("/api/auth/me", get(auth_me));
     if runtime.inner.security.dev_endpoints {
         let dev_router = Router::new()
             .route("/api/dev/templates", get(crate::dev::templates))
@@ -193,6 +194,59 @@ async fn revoke_token(
     }
     crate::access::revoke_bearer_token(&runtime, &raw_token, claims.token_id.as_deref());
     Ok(StatusCode::NO_CONTENT.into_response())
+}
+
+async fn auth_me(State(runtime): State<Runtime>, headers: HeaderMap) -> Json<Value> {
+    let mut lease = runtime.storage_lease().await;
+    let storage = lease.as_port();
+    let identity = crate::access::resolve_identity(&runtime, &mut *storage, &headers)
+        .await
+        .ok()
+        .flatten();
+    let (actor_id, role) = match identity {
+        Some((actor_id, role)) => (Some(actor_id), role),
+        None => (None, None),
+    };
+    let model = runtime.model();
+    let permissions_enabled = model.permissions.is_some();
+    let mut actions = serde_json::Map::new();
+    if let Some(permissions) = model.permissions.as_ref() {
+        for (entity, policy) in &permissions.policies {
+            let mut entity_actions = serde_json::Map::new();
+            for action in [
+                PermissionAction::Create,
+                PermissionAction::Read,
+                PermissionAction::Update,
+                PermissionAction::Delete,
+            ] {
+                if let Some(action_policy) = policy.policy(action) {
+                    let allowed = role.as_deref().is_some_and(|role| {
+                        action_policy
+                            .roles
+                            .iter()
+                            .any(|candidate| candidate == "*" || candidate == role)
+                    });
+                    entity_actions.insert(
+                        action.as_name().to_string(),
+                        json!({
+                            "allowed": allowed,
+                            "fields": action_policy.fields,
+                        }),
+                    );
+                }
+            }
+            if !entity_actions.is_empty() {
+                actions.insert(entity.clone(), Value::Object(entity_actions));
+            }
+        }
+    }
+    Json(json!({
+        "authenticated": actor_id.is_some() || role.is_some(),
+        "actor_id": actor_id.map(|id| id.to_string()),
+        "role": role,
+        "permissions_enabled": permissions_enabled,
+        "actions": Value::Object(actions),
+    }))
 }
 
 async fn oidc_config(State(runtime): State<Runtime>) -> Result<Json<Value>, ApiError> {

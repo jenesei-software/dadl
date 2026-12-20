@@ -298,6 +298,45 @@ async fn send(
 }
 
 #[tokio::test]
+async fn auth_me_reports_static_role_hints() {
+    let (app, admin, member, _) = setup().await;
+    let (status, admin_body) = send(&app, &admin, Method::GET, "/api/auth/me", None).await;
+    assert_eq!(status, StatusCode::OK, "{admin_body}");
+    assert_eq!(admin_body["authenticated"], true);
+    assert_eq!(admin_body["actor_id"], admin);
+    assert_eq!(admin_body["role"], "admin");
+    assert_eq!(admin_body["permissions_enabled"], true);
+    assert_eq!(admin_body["actions"]["note"]["read"]["allowed"], true);
+    assert_eq!(admin_body["actions"]["note"]["create"]["allowed"], true);
+    assert_eq!(admin_body["actions"]["note"]["update"]["allowed"], true);
+    assert_eq!(admin_body["actions"]["note"]["delete"]["allowed"], true);
+    let read_fields = admin_body["actions"]["note"]["read"]["fields"]
+        .as_array()
+        .unwrap();
+    assert!(read_fields.iter().any(|field| field == "title"));
+    assert!(read_fields.iter().any(|field| field == "owner_label"));
+
+    let (status, member_body) = send(&app, &member, Method::GET, "/api/auth/me", None).await;
+    assert_eq!(status, StatusCode::OK, "{member_body}");
+    assert_eq!(member_body["authenticated"], true);
+    assert_eq!(member_body["role"], "member");
+    assert_eq!(member_body["actions"]["note"]["read"]["allowed"], true);
+    assert_eq!(member_body["actions"]["note"]["create"]["allowed"], true);
+    assert_eq!(member_body["actions"]["note"]["update"]["allowed"], true);
+    assert_eq!(member_body["actions"]["note"]["delete"]["allowed"], false);
+
+    let unknown = "00000000-0000-0000-0000-000000000000";
+    let (status, unknown_body) = send(&app, unknown, Method::GET, "/api/auth/me", None).await;
+    assert_eq!(status, StatusCode::OK, "{unknown_body}");
+    assert_eq!(unknown_body["authenticated"], false);
+    assert_eq!(unknown_body["actor_id"], Value::Null);
+    assert_eq!(unknown_body["role"], Value::Null);
+    assert_eq!(unknown_body["permissions_enabled"], true);
+    assert_eq!(unknown_body["actions"]["note"]["read"]["allowed"], false);
+    assert_eq!(unknown_body["actions"]["note"]["delete"]["allowed"], false);
+}
+
+#[tokio::test]
 async fn record_conditions_and_field_masking_apply() {
     let (app, admin, member, storage) = setup().await;
 
