@@ -46,6 +46,9 @@ struct Args {
     /// Apply rate-limit buckets per client IP instead of globally
     #[arg(long)]
     rate_limit_per_ip: bool,
+    /// Delete workflow audit entries older than this many days on startup
+    #[arg(long, env = "DADL_AUDIT_RETENTION_DAYS")]
+    audit_retention_days: Option<u32>,
     #[command(flatten)]
     database_options: DatabaseOptionsArgs,
 }
@@ -110,6 +113,7 @@ async fn run() -> Result<(), RuntimeError> {
                 cors_origins: resolve_cors_origins(args.cors_origins),
                 rate_limit_rps: args.rate_limit_rps,
                 rate_limit_per_ip: args.rate_limit_per_ip,
+                audit_retention_days: args.audit_retention_days,
             },
         },
     )

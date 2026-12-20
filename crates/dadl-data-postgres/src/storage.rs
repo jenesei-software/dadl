@@ -1502,6 +1502,22 @@ impl StoragePort for PostgresStorage {
         self.workflow_history_with_client(client, entity, record_id, page)
             .await
     }
+
+    async fn prune_workflow_audit(&mut self, older_than_days: u32) -> Result<usize, DataError> {
+        self.require_transaction()?;
+        let client = self.transaction_client()?;
+        let days = older_than_days.to_string();
+        let affected = client
+            .execute(
+                "DELETE FROM _dadl.workflow_audit \
+                 WHERE app_id = $1 \
+                   AND occurred_at < clock_timestamp() - ($2::text || ' days')::interval",
+                &[&self.app_id, &days],
+            )
+            .await
+            .map_err(map_pg_error)?;
+        Ok(affected as usize)
+    }
 }
 
 impl PostgresStorage {

@@ -63,4 +63,13 @@ pub trait StoragePort: Send {
         record_id: RecordId,
         page: PageRequest,
     ) -> Result<Page<WorkflowAuditEntry>, DataError>;
+
+    /// Delete workflow audit entries older than `older_than_days` and return the
+    /// number removed. Adapters without retention support return `UnsupportedCapability`.
+    async fn prune_workflow_audit(&mut self, older_than_days: u32) -> Result<usize, DataError> {
+        let _ = older_than_days;
+        Err(DataError::UnsupportedCapability {
+            capability: "workflow audit retention".to_string(),
+        })
+    }
 }

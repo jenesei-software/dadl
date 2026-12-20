@@ -1,5 +1,6 @@
 import type {
   ApplicationModel,
+  HistoryPageJson,
   PageJson,
   QueryBodyJson,
   RecordJson,
@@ -35,11 +36,7 @@ export class DadlApi {
     this.baseUrl = baseUrl.replace(/\/+$/, "");
   }
 
-  private async request<T>(
-    method: string,
-    path: string,
-    body?: unknown,
-  ): Promise<T> {
+  private authHeaders(body?: unknown): Record<string, string> {
     const headers: Record<string, string> = {};
     const token = this.getToken().trim();
     const actor = this.getActor().trim();
@@ -51,11 +48,18 @@ export class DadlApi {
     if (body !== undefined) {
       headers["content-type"] = "application/json";
     }
-    let response: Response;
+    return headers;
+  }
+
+  private async send(
+    method: string,
+    path: string,
+    body?: unknown,
+  ): Promise<Response> {
     try {
-      response = await fetch(`${this.baseUrl}${path}`, {
+      return await fetch(`${this.baseUrl}${path}`, {
         method,
-        headers,
+        headers: this.authHeaders(body),
         body: body === undefined ? undefined : JSON.stringify(body),
       });
     } catch (error) {
@@ -65,7 +69,10 @@ export class DadlApi {
         error instanceof Error ? error.message : "Network request failed",
       );
     }
-    const text = await response.text();
+  }
+
+  private throwIfNotOk(response: Response, text: string): void {
+    if (response.ok) return;
     let payload: unknown = null;
     if (text) {
       try {
@@ -74,15 +81,38 @@ export class DadlApi {
         payload = null;
       }
     }
-    if (!response.ok) {
-      const envelope = payload as ErrorEnvelope | null;
-      throw new ApiRequestError(
-        response.status,
-        envelope?.error?.code ?? `HTTP_${response.status}`,
-        envelope?.error?.message ?? response.statusText ?? "Request failed",
-      );
+    const envelope = payload as ErrorEnvelope | null;
+    throw new ApiRequestError(
+      response.status,
+      envelope?.error?.code ?? `HTTP_${response.status}`,
+      envelope?.error?.message ?? response.statusText ?? "Request failed",
+    );
+  }
+
+  private async request<T>(
+    method: string,
+    path: string,
+    body?: unknown,
+  ): Promise<T> {
+    const response = await this.send(method, path, body);
+    const text = await response.text();
+    this.throwIfNotOk(response, text);
+    let payload: unknown = null;
+    if (text) {
+      try {
+        payload = JSON.parse(text);
+      } catch {
+        payload = null;
+      }
     }
     return payload as T;
+  }
+
+  private async requestText(method: string, path: string): Promise<string> {
+    const response = await this.send(method, path);
+    const text = await response.text();
+    this.throwIfNotOk(response, text);
+    return text;
   }
 
   fetchModel(): Promise<ApplicationModel> {
@@ -136,6 +166,25 @@ export class DadlApi {
     return this.request<void>(
       "DELETE",
       `/api/entities/${encodeURIComponent(entity)}/${encodeURIComponent(id)}?version=${version}`,
+    );
+  }
+
+  history(
+    entity: string,
+    id: string,
+    limit = 50,
+    offset = 0,
+  ): Promise<HistoryPageJson> {
+    return this.request<HistoryPageJson>(
+      "GET",
+      `/api/entities/${encodeURIComponent(entity)}/${encodeURIComponent(id)}/history?limit=${limit}&offset=${offset}`,
+    );
+  }
+
+  historyCsv(entity: string, id: string): Promise<string> {
+    return this.requestText(
+      "GET",
+      `/api/entities/${encodeURIComponent(entity)}/${encodeURIComponent(id)}/history?format=csv`,
     );
   }
 }

@@ -119,6 +119,24 @@ impl Runtime {
                 target
             }
         };
+        if let Some(retention_days) = options.security.audit_retention_days {
+            storage
+                .begin_transaction()
+                .await
+                .map_err(RuntimeError::Storage)?;
+            match storage.prune_workflow_audit(retention_days).await {
+                Ok(_) => {
+                    storage
+                        .commit_transaction()
+                        .await
+                        .map_err(RuntimeError::Storage)?;
+                }
+                Err(error) => {
+                    let _ = storage.rollback_transaction().await;
+                    return Err(RuntimeError::Storage(error));
+                }
+            }
+        }
         let computed = build_computed_runtimes(&effective_model).map_err(RuntimeError::Computed)?;
         Ok(Self {
             inner: Arc::new(RuntimeInner {

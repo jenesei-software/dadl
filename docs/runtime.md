@@ -46,6 +46,7 @@ Flags:
 | `--cors-origin <origin>` | Allowed CORS origin (repeatable; env `DADL_CORS_ORIGINS` comma list) |
 | `--rate-limit-rps <n>` | Rate limit in requests/second (`0`/unset disables) |
 | `--rate-limit-per-ip` | Use independent token buckets per client IP instead of one global bucket |
+| `--audit-retention-days <n>` | Delete workflow audit rows older than `n` days on startup (env `DADL_AUDIT_RETENTION_DAYS`; unset disables) |
 | `--database-pool-size <n>` | PostgreSQL pool size, default `8` (`1..=64`; env `DADL_DATABASE_POOL_SIZE`) |
 | `--database-connect-timeout-seconds <n>` | Connect/create/checkout timeout in seconds, default `10` (`1..=300`; env `DADL_DATABASE_CONNECT_TIMEOUT_SECONDS`) |
 | `--database-connect-retries <n>` | Startup connect retries, default `3` (`0..=20`; env `DADL_DATABASE_CONNECT_RETRIES`) |
@@ -333,6 +334,12 @@ Responses use:
   (`text/csv; charset=utf-8`, `Content-Disposition: attachment`) with header
   `id,entity,record_id,from,to,actor_id,actor_role,occurred_at`. `format` accepts
   `json` (default) or `csv`; other values return `400 INVALID_QUERY`.
+- Audit retention: when `--audit-retention-days` / `DADL_AUDIT_RETENTION_DAYS` is
+  set, runtime startup opens a transaction and calls
+  `StoragePort::prune_workflow_audit(days)` to delete older `_dadl.workflow_audit`
+  rows (in-memory and PostgreSQL adapters implement it) before serving; errors roll
+  back and fail startup. Unset leaves audit rows untouched. External scheduling can
+  also call pruning periodically.
 
 ### Typed query body
 

@@ -1821,3 +1821,79 @@ async fn postgres_materialized_computed_fields_recompute_and_backfill() {
         .get(0);
     assert_eq!(dropped_count, 2);
 }
+
+#[tokio::test]
+async fn postgres_audit_retention_prunes_by_cutoff() {
+    let url = match std::env::var("DADL_TEST_DATABASE_URL") {
+        Ok(value) if !value.trim().is_empty() => value,
+        _ => {
+            eprintln!("skipping postgres audit retention test: DADL_TEST_DATABASE_URL is not set");
+            return;
+        }
+    };
+    let app_id = format!("pa-{}", Uuid::new_v4().simple());
+    let mut title = field("field:note.title", FieldType::String);
+    title.required = true;
+    let model = ApplicationModel {
+        version: 1,
+        application: ApplicationMeta {
+            id: app_id.clone(),
+            name: "Postgres Audit Retention".to_string(),
+        },
+        entities: BTreeMap::from([("note".to_string(), entity("note", vec![("title", title)]))]),
+        permissions: None,
+        workflows: BTreeMap::new(),
+        views: None,
+    };
+    let mut storage = PostgresStorage::connect(&url, &app_id).await.unwrap();
+    storage
+        .apply_schema_plan(SchemaPlanner::plan(None, &model), ApplyOptions::default())
+        .await
+        .unwrap();
+    storage.begin_transaction().await.unwrap();
+    let note = storage
+        .insert(
+            "note",
+            NewRecord::new(fields(vec![(
+                "title",
+                DataValue::String("One".to_string()),
+            )])),
+        )
+        .await
+        .unwrap();
+    storage
+        .append_workflow_audit(dadl_data::NewWorkflowAuditEntry {
+            entity: "note".to_string(),
+            record_id: note.id,
+            from_state: "open".to_string(),
+            to_state: "done".to_string(),
+            actor_id: None,
+            actor_role: None,
+        })
+        .await
+        .unwrap();
+    storage.commit_transaction().await.unwrap();
+
+    storage.begin_transaction().await.unwrap();
+    assert_eq!(storage.prune_workflow_audit(3650).await.unwrap(), 0);
+    storage.commit_transaction().await.unwrap();
+    assert_eq!(
+        storage
+            .workflow_history("note", note.id, PageRequest::new(50, 0))
+            .await
+            .unwrap()
+            .total,
+        1
+    );
+    storage.begin_transaction().await.unwrap();
+    assert_eq!(storage.prune_workflow_audit(0).await.unwrap(), 1);
+    storage.commit_transaction().await.unwrap();
+    assert_eq!(
+        storage
+            .workflow_history("note", note.id, PageRequest::new(50, 0))
+            .await
+            .unwrap()
+            .total,
+        0
+    );
+}

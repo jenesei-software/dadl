@@ -25,6 +25,8 @@ pub struct SecurityOptions {
     pub rate_limit_rps: Option<u32>,
     /// Use independent rate-limit buckets per client IP instead of one global bucket.
     pub rate_limit_per_ip: bool,
+    /// Delete workflow audit entries older than this many days on runtime startup.
+    pub audit_retention_days: Option<u32>,
 }
 
 pub(crate) struct RateLimiter {

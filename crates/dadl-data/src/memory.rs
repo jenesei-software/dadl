@@ -486,6 +486,18 @@ impl StoragePort for InMemoryStorage {
             offset: page.offset,
         })
     }
+
+    async fn prune_workflow_audit(&mut self, older_than_days: u32) -> Result<usize, DataError> {
+        let state = self.mutation_state()?;
+        let cutoff = chrono::Utc::now() - chrono::Duration::days(i64::from(older_than_days));
+        let before = state.workflow_audit.len();
+        state.workflow_audit.retain(|entry| {
+            chrono::DateTime::parse_from_rfc3339(&entry.occurred_at)
+                .map(|timestamp| timestamp.with_timezone(&chrono::Utc) >= cutoff)
+                .unwrap_or(true)
+        });
+        Ok(before - state.workflow_audit.len())
+    }
 }
 
 fn active_model(state: &State) -> Result<ApplicationModel, DataError> {

@@ -4,6 +4,7 @@ import { evaluateCondition, recordContext } from "./conditions";
 import { defaultActionLabel, formatError, formatValue, humanize } from "./format";
 import type {
   CardPageModel,
+  HistoryPageJson,
   RecordJson,
   ViewActionModel,
   ViewRoute,
@@ -30,6 +31,11 @@ export function CardPage({
   const [loading, setLoading] = useState(true);
   const [error, setError] = useState<string | null>(null);
   const [busy, setBusy] = useState(false);
+  const [historyOpen, setHistoryOpen] = useState(false);
+  const [history, setHistory] = useState<HistoryPageJson | null>(null);
+  const [historyLoading, setHistoryLoading] = useState(false);
+  const [historyError, setHistoryError] = useState<string | null>(null);
+  const [exporting, setExporting] = useState(false);
 
   useEffect(() => {
     if (!recordId) {
@@ -99,6 +105,45 @@ export function CardPage({
     }
   };
 
+  const loadHistory = async () => {
+    if (!recordId) return;
+    setHistoryOpen(true);
+    setHistoryLoading(true);
+    setHistoryError(null);
+    try {
+      setHistory(await api.history(page.entity, recordId));
+    } catch (requestError: unknown) {
+      setHistoryError(formatError(requestError));
+      setHistory(null);
+    } finally {
+      setHistoryLoading(false);
+    }
+  };
+
+  const exportHistory = async () => {
+    if (!record) return;
+    setExporting(true);
+    setHistoryError(null);
+    try {
+      const csv = await api.historyCsv(page.entity, record.id);
+      if (typeof URL.createObjectURL === "function") {
+        const blob = new Blob([csv], { type: "text/csv;charset=utf-8" });
+        const url = URL.createObjectURL(blob);
+        const anchor = document.createElement("a");
+        anchor.href = url;
+        anchor.download = `${page.entity}-${record.id}-history.csv`;
+        document.body.appendChild(anchor);
+        anchor.click();
+        anchor.remove();
+        URL.revokeObjectURL(url);
+      }
+    } catch (requestError: unknown) {
+      setHistoryError(formatError(requestError));
+    } finally {
+      setExporting(false);
+    }
+  };
+
   const context = recordContext(record);
 
   return (
@@ -119,6 +164,24 @@ export function CardPage({
                 {action.label ?? defaultActionLabel(action.kind)}
               </button>
             ))}
+          {!historyOpen && (
+            <button
+              type="button"
+              disabled={loading || !record}
+              onClick={() => void loadHistory()}
+            >
+              History
+            </button>
+          )}
+          {record && (
+            <button
+              type="button"
+              disabled={exporting}
+              onClick={() => void exportHistory()}
+            >
+              Export CSV
+            </button>
+          )}
         </div>
       </div>
 
@@ -142,6 +205,44 @@ export function CardPage({
                 </Fragment>
               ))}
           </dl>
+        </section>
+      )}
+      {historyOpen && (
+        <section className="card" aria-label="Workflow history">
+          <h3>History</h3>
+          {historyLoading && <p>Loading history…</p>}
+          {historyError && (
+            <div className="error-banner" role="alert">
+              {historyError}
+            </div>
+          )}
+          {history && history.items.length === 0 && (
+            <p className="muted">No workflow transitions recorded.</p>
+          )}
+          {history && history.items.length > 0 && (
+            <table>
+              <thead>
+                <tr>
+                  <th>From</th>
+                  <th>To</th>
+                  <th>Actor</th>
+                  <th>Role</th>
+                  <th>Occurred</th>
+                </tr>
+              </thead>
+              <tbody>
+                {history.items.map((entry) => (
+                  <tr key={entry.id}>
+                    <td>{entry.from}</td>
+                    <td>{entry.to}</td>
+                    <td>{entry.actor_id ?? "—"}</td>
+                    <td>{entry.actor_role ?? "—"}</td>
+                    <td>{entry.occurred_at}</td>
+                  </tr>
+                ))}
+              </tbody>
+            </table>
+          )}
         </section>
       )}
     </>

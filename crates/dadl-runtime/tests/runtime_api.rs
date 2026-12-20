@@ -1833,6 +1833,72 @@ entities:
     assert!(refreshed["fields"].get("label").is_none());
 }
 
+#[tokio::test]
+async fn startup_audit_retention_prunes_old_history() {
+    let source = r#"
+version: 1
+plugins:
+  - "@dadl/preset-app"
+application:
+  id: audit-startup
+  name: Audit Startup
+entities:
+  note:
+    fields:
+      title:
+        type: string
+        required: true
+"#;
+    let model = load_model_str(source, DocumentFormat::Yaml).unwrap();
+    let mut storage = InMemoryStorage::new();
+    storage
+        .apply_schema_plan(SchemaPlanner::plan(None, &model), ApplyOptions::default())
+        .await
+        .unwrap();
+    storage.begin_transaction().await.unwrap();
+    let note = storage
+        .insert(
+            "note",
+            NewRecord::new(BTreeMap::from([(
+                "title".to_string(),
+                DataValue::String("One".to_string()),
+            )])),
+        )
+        .await
+        .unwrap();
+    storage
+        .append_workflow_audit(NewWorkflowAuditEntry {
+            entity: "note".to_string(),
+            record_id: note.id,
+            from_state: "open".to_string(),
+            to_state: "done".to_string(),
+            actor_id: None,
+            actor_role: None,
+        })
+        .await
+        .unwrap();
+    storage.commit_transaction().await.unwrap();
+
+    let runtime = Runtime::new(
+        Box::new(storage),
+        model,
+        RuntimeOptions {
+            security: dadl_runtime::SecurityOptions {
+                audit_retention_days: Some(0),
+                ..Default::default()
+            },
+            ..Default::default()
+        },
+    )
+    .await
+    .expect("start runtime with retention");
+    let app = runtime.router();
+    let history_uri = format!("/api/entities/note/{}/history", note.id);
+    let (status, history) = call(&app, Method::GET, &history_uri, None).await;
+    assert_eq!(status, StatusCode::OK);
+    assert_eq!(history["total"], 0);
+}
+
 #[derive(Clone)]
 struct SharedStorage {
     inner: Arc<Mutex<InMemoryStorage>>,

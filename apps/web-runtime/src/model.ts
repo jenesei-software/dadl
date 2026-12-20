@@ -141,6 +141,24 @@ export interface PageJson {
   offset: number;
 }
 
+export interface HistoryEntryJson {
+  id: number;
+  entity: string;
+  record_id: string;
+  from: string;
+  to: string;
+  actor_id: string | null;
+  actor_role: string | null;
+  occurred_at: string;
+}
+
+export interface HistoryPageJson {
+  items: HistoryEntryJson[];
+  total: number;
+  limit: number;
+  offset: number;
+}
+
 export interface QueryFilterJson {
   field: string;
   op: ViewFilterOperator;

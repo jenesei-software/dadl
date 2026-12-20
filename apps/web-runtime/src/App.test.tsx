@@ -222,9 +222,19 @@ function errorResponse(status: number, code: string, message: string): Response 
   return jsonResponse(status, { error: { code, message } });
 }
 
+function textResponse(status: number, text: string): Response {
+  return {
+    ok: status >= 200 && status < 300,
+    status,
+    statusText: "",
+    text: async () => text,
+  } as Response;
+}
+
 interface Call {
   method: string;
   path: string;
+  search: string;
   actor: string | null;
   authorization: string | null;
   body: unknown;
@@ -284,6 +294,7 @@ class FakeApi {
     this.calls.push({
       method,
       path: url.pathname,
+      search: url.search,
       actor,
       authorization,
       body,
@@ -310,6 +321,31 @@ class FakeApi {
     const collection = this.records[entity] ?? [];
     const tail = segments[3];
 
+    if (tail && segments[4] === "history" && method === "GET") {
+      if (url.searchParams.get("format") === "csv") {
+        return textResponse(
+          200,
+          "id,entity,record_id,from,to,actor_id,actor_role,occurred_at\n1,issue,issue-1,open,in_progress,admin-uuid,admin,2026-12-20T00:00:00Z\n",
+        );
+      }
+      return jsonResponse(200, {
+        items: [
+          {
+            id: 1,
+            entity,
+            record_id: tail,
+            from: "open",
+            to: "in_progress",
+            actor_id: "admin-uuid",
+            actor_role: "admin",
+            occurred_at: "2026-12-20T00:00:00Z",
+          },
+        ],
+        total: 1,
+        limit: 50,
+        offset: 0,
+      });
+    }
     if (tail === "query" && method === "POST") {
       const filters = (body?.filters ?? []) as QueryFilterJson[];
       const filtered = collection.filter((record) =>
@@ -693,6 +729,43 @@ describe("DADL web runtime", () => {
           call.path === "/api/entities/issue/issue-1",
       ),
     ).toBe(true);
+  });
+
+  it("shows record workflow history and exports authenticated CSV", async () => {
+    window.localStorage.setItem("dadl.actor", "admin-uuid");
+    const fake = new FakeApi();
+    install(fake);
+    const user = userEvent.setup();
+    render(<App />);
+
+    await screen.findByText("Open bug");
+    await user.click(
+      within(rowFor("Open bug")).getByRole("button", { name: "Open" }),
+    );
+    expect(
+      await screen.findByRole("heading", { name: "Issue Detail" }),
+    ).toBeInTheDocument();
+    await user.click(screen.getByRole("button", { name: "History" }));
+    const historyPanel = await screen.findByRole("region", {
+      name: "Workflow history",
+    });
+    expect(within(historyPanel).getByText("in_progress")).toBeInTheDocument();
+    expect(within(historyPanel).getByText("admin-uuid")).toBeInTheDocument();
+    expect(within(historyPanel).getByText("admin")).toBeInTheDocument();
+    expect(
+      within(historyPanel).getByText("2026-12-20T00:00:00Z"),
+    ).toBeInTheDocument();
+
+    await user.click(screen.getByRole("button", { name: "Export CSV" }));
+    await waitFor(() => {
+      const exportCall = fake.calls.find(
+        (call) =>
+          call.path === "/api/entities/issue/issue-1/history" &&
+          call.search === "?format=csv",
+      );
+      expect(exportCall?.actor).toBe("admin-uuid");
+      expect(exportCall?.authorization).toBeNull();
+    });
   });
 
   it("shows an empty state when the model has no views", async () => {

@@ -152,7 +152,11 @@ Then enter `33333333-3333-3333-3333-333333333333` in the Actor box (or open
   `in` accepts comma-separated values; `isnull` uses null/not-null choice; typed values
   are converted from model field types before querying.
 - **Cards**: fields and actions respect `visible_when`; values format null as `—`,
-  booleans as `true`/`false`, objects as JSON.
+  booleans as `true`/`false`, objects as JSON. Cards also expose **History** (loads
+  `GET /api/entities/{entity}/{id}/history` and renders from/to/actor/role/occurred_at
+  transition rows) and **Export CSV** (fetches `?format=csv` with the current
+  credentials and downloads `<entity>-<id>-history.csv` via a Blob). History loading
+  and export errors render in the card error banner; the record itself stays visible.
 - **Forms**: inputs by model type (`string`/`email`/`text`/`integer`/`decimal`/
   `boolean`/`date`/`datetime`/`enum`/`reference`); reference selects load up to 100
   target records; `visible_when` follows live draft values (using record computed
@@ -170,7 +174,8 @@ Then enter `33333333-3333-3333-3333-333333333333` in the Actor box (or open
 - Component tests (`src/App.test.tsx`) use a stateful fake API to verify model
   loading, actor 401 flow and header propagation, table computed values/conditions,
   typed filters, pagination, create/edit forms with conditional fields and workflow
-  error display, card actions/delete/back, and the no-views state.
+  error display, card actions/delete/back, record history panel/CSV export, and the
+  no-views state.
 - Rust tests (`crates/dadl-runtime/tests/web_hosting.rs`) verify static asset serving,
   SPA fallback, API precedence, and missing-directory startup failure.
 - Out of scope in this slice: DADL Studio visual editor, themes/custom components,
