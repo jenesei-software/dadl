@@ -2516,4 +2516,176 @@ plugins:
             "plugins.0.version"
         ));
     }
+
+    #[test]
+    fn validates_theme_components_and_nested_view_sections() {
+        let source = r##"
+version: 1
+plugins:
+  - "@dadl/preset-app"
+application:
+  id: views-x03
+  name: Views X03
+entities:
+  issue:
+    fields:
+      title:
+        type: string
+      status:
+        type: enum
+        values: [open, done]
+      summary:
+        type: string
+        computed: "title"
+views:
+  default: issue_card
+  theme:
+    mode: dark
+    tokens:
+      bg: "#101010"
+      radius: 12px
+  components:
+    issue_summary:
+      entity: issue
+      title: Summary
+      description: Compact issue details
+      layout: columns
+      fields:
+        - field: title
+        - field: summary
+  navigation:
+    - label: Issues
+      view: issue_card
+  pages:
+    issue_card:
+      type: card
+      entity: issue
+      title: Issue
+      fields:
+        - field: title
+      sections:
+        - title: Details
+          layout: grid
+          fields:
+            - field: status
+          components:
+            - issue_summary
+          sections:
+            - title: Nested
+              layout: columns
+              fields:
+                - field: summary
+    issue_form:
+      type: form
+      entity: issue
+      title: Issue Form
+      fields:
+        - field: title
+      sections:
+        - title: More
+          layout: stack
+          fields:
+            - field: status
+"##;
+        let result = super::check_document(source, DocumentFormat::Yaml);
+        assert!(
+            result.valid,
+            "expected valid model: {:?}",
+            result.diagnostics
+        );
+        let model = result.model.expect("valid model");
+        let views = model.views.as_ref().expect("views");
+        let theme = views.theme.as_ref().expect("theme");
+        assert_eq!(theme.mode, Some(dadl_model::ViewThemeMode::Dark));
+        assert_eq!(theme.tokens.get("bg").map(String::as_str), Some("#101010"));
+        let component = views.components.get("issue_summary").expect("component");
+        assert_eq!(component.entity, "issue");
+        assert_eq!(component.fields.len(), 2);
+        match &views.pages["issue_card"] {
+            dadl_model::ViewPageModel::Card(card) => {
+                assert_eq!(card.sections.len(), 1);
+                assert_eq!(card.sections[0].components, vec!["issue_summary"]);
+                assert_eq!(card.sections[0].sections.len(), 1);
+                assert_eq!(card.sections[0].sections[0].fields.len(), 1);
+            }
+            other => panic!("expected card, got {other:?}"),
+        }
+        let json = serde_json::to_value(&model).unwrap();
+        assert_eq!(json["views"]["theme"]["mode"], "dark");
+        assert_eq!(
+            json["views"]["components"]["issue_summary"]["layout"],
+            "columns"
+        );
+        assert_eq!(
+            json["views"]["pages"]["issue_card"]["sections"][0]["layout"],
+            "grid"
+        );
+
+        let invalid = r#"
+version: 1
+plugins:
+  - "@dadl/preset-app"
+application:
+  id: views-x03-bad
+  name: Views X03 Bad
+entities:
+  issue:
+    fields:
+      title:
+        type: string
+  note:
+    fields:
+      title:
+        type: string
+views:
+  default: issue_card
+  theme:
+    mode: neon
+    tokens:
+      Bad_Token: ""
+  components:
+    shared:
+      entity: note
+      fields:
+        - field: title
+    broken:
+      entity: issue
+      layout: carousel
+      fields:
+        - field: title
+  navigation:
+    - label: Issues
+      view: issue_card
+  pages:
+    issue_card:
+      type: card
+      entity: issue
+      title: Issue
+      fields:
+        - field: title
+      sections:
+        - layout: carousel
+          components:
+            - missing_component
+            - shared
+          sections: []
+"#;
+        let result = super::check_document(invalid, DocumentFormat::Yaml);
+        assert!(!result.valid);
+        for path in [
+            "views.theme.mode",
+            "views.theme.tokens.Bad_Token",
+            "views.components.broken.layout",
+            "views.pages.issue_card.sections.0.layout",
+            "views.pages.issue_card.sections.0.components.0",
+            "views.pages.issue_card.sections.0.components.1",
+            "views.pages.issue_card.sections.0.sections",
+        ] {
+            assert!(
+                has(&result.diagnostics, "DADL_INVALID_VIEW", path),
+                "missing diagnostic at {path}: {:?}",
+                result.diagnostics
+            );
+        }
+    }
 }

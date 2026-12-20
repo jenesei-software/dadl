@@ -1,4 +1,5 @@
 import { useEffect, useMemo, useRef, useState } from "react";
+import type { CSSProperties } from "react";
 import { DadlApi } from "./api";
 import { CardPage } from "./CardPage";
 import { FormPage } from "./FormPage";
@@ -17,6 +18,7 @@ import {
 import type {
   ApplicationModel,
   OidcConfigJson,
+  ViewThemeMode,
   ViewsModel,
   ViewRoute,
 } from "./model";
@@ -68,6 +70,19 @@ function initialRefreshToken(): string {
   }
 }
 
+function initialThemePreference(): ViewThemeMode | null {
+  if (typeof window === "undefined") return null;
+  try {
+    const stored = window.localStorage.getItem("dadl.theme");
+    if (stored === "light" || stored === "dark" || stored === "system") {
+      return stored;
+    }
+  } catch {
+    // localStorage may be unavailable in restricted contexts.
+  }
+  return null;
+}
+
 function viewIds(views: ViewsModel): string[] {
   return Object.keys(views.pages);
 }
@@ -110,6 +125,9 @@ export function App({
     useState<string>(refreshToken);
   const [credentialError, setCredentialError] = useState<string | null>(null);
   const [oidcConfig, setOidcConfig] = useState<OidcConfigJson | null>(null);
+  const [themePreference, setThemePreference] =
+    useState<ViewThemeMode | null>(initialThemePreference);
+  const [systemDark, setSystemDark] = useState(false);
   const [route, setRoute] = useState<ViewRoute | null>(null);
   const actorRef = useRef(actor);
   actorRef.current = actor;
@@ -120,6 +138,20 @@ export function App({
     () => new DadlApi(apiBaseUrl, () => actorRef.current, () => tokenRef.current),
     [apiBaseUrl],
   );
+
+  useEffect(() => {
+    if (
+      typeof window === "undefined" ||
+      typeof window.matchMedia !== "function"
+    ) {
+      return;
+    }
+    const media = window.matchMedia("(prefers-color-scheme: dark)");
+    setSystemDark(media.matches);
+    const onChange = () => setSystemDark(media.matches);
+    media.addEventListener?.("change", onChange);
+    return () => media.removeEventListener?.("change", onChange);
+  }, []);
 
   useEffect(() => {
     let cancelled = false;
@@ -322,6 +354,16 @@ export function App({
   const credentialKey = token ? `token:${token}` : `actor:${actor}`;
 
   const navigate = (next: ViewRoute) => setRoute(next);
+  const themeMode: ViewThemeMode =
+    themePreference ?? model?.views?.theme?.mode ?? "system";
+  const resolvedTheme =
+    themeMode === "system" ? (systemDark ? "dark" : "light") : themeMode;
+  const themeStyle: Record<string, string> = {};
+  for (const [token, value] of Object.entries(
+    model?.views?.theme?.tokens ?? {},
+  )) {
+    themeStyle[`--dadl-${token}`] = value;
+  }
 
   const views = model?.views;
   let content;
@@ -382,6 +424,7 @@ export function App({
           page={page}
           recordId={route?.recordId}
           actor={actor}
+          components={views.components ?? {}}
           fallbackView={
             findListView(views, page.entity) ??
             (views.pages[views.default] ? views.default : routePageId)
@@ -402,6 +445,7 @@ export function App({
           actor={actor}
           defaultView={views.pages[views.default] ? views.default : routePageId}
           successView={findCardView(views, page.entity)}
+          components={views.components ?? {}}
           onNavigate={navigate}
         />
       );
@@ -409,10 +453,33 @@ export function App({
   }
 
   return (
-    <div className="app-shell">
+    <div
+      className="app-shell"
+      data-theme={resolvedTheme}
+      style={themeStyle as CSSProperties}
+    >
       <header className="topbar">
         <h1>{model ? model.application.name : "DADL Web Runtime"}</h1>
         <div className="actor-box">
+          <label htmlFor="theme-select">Theme</label>
+          <select
+            id="theme-select"
+            aria-label="Theme"
+            value={themeMode}
+            onChange={(event) => {
+              const next = event.target.value as ViewThemeMode;
+              setThemePreference(next);
+              try {
+                window.localStorage.setItem("dadl.theme", next);
+              } catch {
+                // localStorage may be unavailable in restricted contexts.
+              }
+            }}
+          >
+            <option value="system">System</option>
+            <option value="light">Light</option>
+            <option value="dark">Dark</option>
+          </select>
           <label htmlFor="actor-input">Actor (UUID)</label>
           <input
             id="actor-input"

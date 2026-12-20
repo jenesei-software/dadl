@@ -383,11 +383,24 @@ Rules:
 
 - `views` requires `default`, non-empty `navigation`, and non-empty `pages`; page ids
   match `^[a-z][a-z0-9_]*$`; unknown properties are rejected.
+- Optional `views.theme` accepts `mode` (`light`, `dark`, `system`) and `tokens`:
+  mapping of lowercase kebab-case keys (`^[a-z][a-z0-9-]*$`) to non-empty strings;
+  tokens become `--dadl-<key>` CSS variables.
+- Optional `views.components` declares named reusable display components
+  (`^[a-z][a-z0-9_]*$`) with required `entity`, optional `title`, `description`,
+  `layout` (`stack`/`grid`/`columns`), and non-empty display `fields` (computed fields
+  allowed).
 - Page types:
   - `table`: `entity`, `title`, non-empty `columns`, optional `filters` and `actions`;
-  - `form`: `entity`, `title`, non-empty `fields`, optional `submit_label` and
-    `cancel_view` (must reference a declared page);
-  - `card`: `entity`, `title`, non-empty `fields`, optional `actions`.
+  - `form`: `entity`, `title`, non-empty `fields`, optional `submit_label`,
+    `cancel_view` (must reference a declared page), and `sections`;
+  - `card`: `entity`, `title`, non-empty `fields`, optional `actions` and `sections`.
+- Page `sections` are recursive nested layouts: each section accepts optional
+  `title`, `description`, `layout` (`stack`/`grid`/`columns`), `fields`, `components`
+  (names from `views.components` for the same page entity), and nested `sections`, and
+  must contain at least one of fields/components/sections. Form section fields must be
+  stored non-computed fields (same as form fields); card section fields may be
+  computed.
 - Page `entity` MUST exist; referenced fields MUST exist. Table columns/card fields MAY
   reference computed fields; form fields and filters MUST reference stored non-computed
   fields.
@@ -447,7 +460,9 @@ The CLI normalizes a valid document into a typed model:
 - optional `workflows` is serialized by entity with `field`, `initial`, ordered
   `transitions`, optional `guard`/`roles`, and typed `set` assignments;
 - optional `views` is serialized with `default`, navigation items, and pages
-  (`table`/`form`/`card`) including normalized operators and typed conditions.
+  (`table`/`form`/`card`) including normalized operators and typed conditions;
+  `theme`, `components`, and page `sections` are omitted when absent and serialized
+  when declared.
 
 Example:
 

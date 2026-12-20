@@ -55,6 +55,32 @@ pub(crate) trait SectionAnalysis {
         value: Option<&RawValue>,
         entities: &BTreeMap<String, EntityModel>,
     ) -> Option<ViewsModel>;
+    fn validate_view_theme(
+        &mut self,
+        value: Option<&RawValue>,
+        path: &str,
+    ) -> Option<ViewThemeModel>;
+    fn validate_view_layout(
+        &mut self,
+        value: Option<&RawValue>,
+        path: &str,
+        property: &str,
+    ) -> Option<ViewLayoutKind>;
+    fn validate_view_components(
+        &mut self,
+        value: Option<&RawValue>,
+        entities: &BTreeMap<String, EntityModel>,
+        path: &str,
+    ) -> BTreeMap<String, ViewComponentModel>;
+    fn validate_view_sections(
+        &mut self,
+        entity_name: &str,
+        entity_model: Option<&EntityModel>,
+        value: &RawValue,
+        path: &str,
+        allow_computed: bool,
+        components: &BTreeMap<String, ViewComponentModel>,
+    ) -> Vec<ViewSectionModel>;
     fn optional_view_string(
         &mut self,
         value: Option<&RawValue>,
@@ -68,6 +94,7 @@ pub(crate) trait SectionAnalysis {
         entities: &BTreeMap<String, EntityModel>,
         page_names: &BTreeSet<String>,
         page_meta: &BTreeMap<String, (String, String)>,
+        components: &BTreeMap<String, ViewComponentModel>,
     ) -> Option<ViewPageModel>;
     fn validate_view_fields(
         &mut self,
@@ -1504,7 +1531,10 @@ impl SectionAnalysis for AnalysisContext {
             return None;
         };
         for (key, _) in entries {
-            if !matches!(key.as_str(), "default" | "navigation" | "pages") {
+            if !matches!(
+                key.as_str(),
+                "default" | "navigation" | "pages" | "theme" | "components"
+            ) {
                 self.error(
                     "DADL_INVALID_VIEW",
                     child_path(root_path, key),
@@ -1512,6 +1542,11 @@ impl SectionAnalysis for AnalysisContext {
                 );
             }
         }
+        let theme_path = child_path(root_path, "theme");
+        let theme = self.validate_view_theme(value.get("theme"), &theme_path);
+        let components_path = child_path(root_path, "components");
+        let components =
+            self.validate_view_components(value.get("components"), entities, &components_path);
         let default_path = child_path(root_path, "default");
         let default_view =
             self.optional_view_string(value.get("default"), &default_path, "default");
@@ -1689,6 +1724,7 @@ impl SectionAnalysis for AnalysisContext {
                     entities,
                     &page_names,
                     &page_meta,
+                    &components,
                 ) else {
                     continue;
                 };
@@ -1700,7 +1736,423 @@ impl SectionAnalysis for AnalysisContext {
             default_view: default_view.unwrap_or_default(),
             navigation,
             pages,
+            theme,
+            components,
         })
+    }
+
+    fn validate_view_theme(
+        &mut self,
+        value: Option<&RawValue>,
+        path: &str,
+    ) -> Option<ViewThemeModel> {
+        let value = value?;
+        let Some(entries) = value.as_mapping() else {
+            self.error("DADL_INVALID_VIEW", path, "`theme` must be a mapping");
+            return None;
+        };
+        for (key, _) in entries {
+            if !matches!(key.as_str(), "mode" | "tokens") {
+                self.error(
+                    "DADL_INVALID_VIEW",
+                    child_path(path, key),
+                    format!("unknown theme property `{key}`"),
+                );
+            }
+        }
+        let mode_path = child_path(path, "mode");
+        let mode = match entries
+            .iter()
+            .find(|(key, _)| key == "mode")
+            .map(|(_, value)| value)
+        {
+            None => None,
+            Some(RawValue::String { value, .. }) => {
+                let parsed = ViewThemeMode::from_name(value);
+                if parsed.is_none() {
+                    self.error(
+                        "DADL_INVALID_VIEW",
+                        &mode_path,
+                        format!("unknown theme mode `{value}`; expected light, dark, or system"),
+                    );
+                }
+                parsed
+            }
+            Some(_) => {
+                self.error("DADL_INVALID_VIEW", &mode_path, "`mode` must be a string");
+                None
+            }
+        };
+        let tokens_path = child_path(path, "tokens");
+        let mut tokens = BTreeMap::new();
+        if let Some(raw_tokens) = entries
+            .iter()
+            .find(|(key, _)| key == "tokens")
+            .map(|(_, value)| value)
+        {
+            match raw_tokens.as_mapping() {
+                None => self.error(
+                    "DADL_INVALID_VIEW",
+                    &tokens_path,
+                    "`tokens` must be a mapping",
+                ),
+                Some(token_entries) => {
+                    for (token, raw_value) in token_entries {
+                        let token_path = child_path(&tokens_path, token);
+                        if !matches_name(token, true) {
+                            self.error(
+                                "DADL_INVALID_VIEW",
+                                &token_path,
+                                format!("theme token `{token}` must match ^[a-z][a-z0-9-]*$"),
+                            );
+                        }
+                        match raw_value {
+                            RawValue::String { value, .. } if !value.trim().is_empty() => {
+                                tokens.insert(token.clone(), value.clone());
+                            }
+                            _ => self.error(
+                                "DADL_INVALID_VIEW",
+                                &token_path,
+                                "theme token value must be a non-empty string",
+                            ),
+                        }
+                    }
+                }
+            }
+        }
+        Some(ViewThemeModel { mode, tokens })
+    }
+
+    fn validate_view_layout(
+        &mut self,
+        value: Option<&RawValue>,
+        path: &str,
+        property: &str,
+    ) -> Option<ViewLayoutKind> {
+        let value = value?;
+        match value {
+            RawValue::String { value, .. } => {
+                let parsed = ViewLayoutKind::from_name(value);
+                if parsed.is_none() {
+                    self.error(
+                        "DADL_INVALID_VIEW",
+                        path,
+                        format!("unknown {property} `{value}`; expected stack, grid, or columns"),
+                    );
+                }
+                parsed
+            }
+            _ => {
+                self.error(
+                    "DADL_INVALID_VIEW",
+                    path,
+                    format!("`{property}` must be a string"),
+                );
+                None
+            }
+        }
+    }
+
+    fn validate_view_components(
+        &mut self,
+        value: Option<&RawValue>,
+        entities: &BTreeMap<String, EntityModel>,
+        path: &str,
+    ) -> BTreeMap<String, ViewComponentModel> {
+        let Some(value) = value else {
+            return BTreeMap::new();
+        };
+        let Some(entries) = value.as_mapping() else {
+            self.error("DADL_INVALID_VIEW", path, "`components` must be a mapping");
+            return BTreeMap::new();
+        };
+        let mut components = BTreeMap::new();
+        for (name, raw_component) in entries {
+            let component_path = child_path(path, name);
+            if !matches_name(name, false) {
+                self.error(
+                    "DADL_INVALID_VIEW",
+                    &component_path,
+                    format!("component name `{name}` must match ^[a-z][a-z0-9_]*$"),
+                );
+            }
+            let Some(component_entries) = raw_component.as_mapping() else {
+                self.error(
+                    "DADL_INVALID_VIEW",
+                    &component_path,
+                    "component must be a mapping",
+                );
+                continue;
+            };
+            for (key, _) in component_entries {
+                if !matches!(
+                    key.as_str(),
+                    "entity" | "title" | "description" | "layout" | "fields"
+                ) {
+                    self.error(
+                        "DADL_INVALID_VIEW",
+                        child_path(&component_path, key),
+                        format!("unknown component property `{key}`"),
+                    );
+                }
+            }
+            let entity_path = child_path(&component_path, "entity");
+            let entity_name = match component_entries
+                .iter()
+                .find(|(key, _)| key == "entity")
+                .map(|(_, value)| value)
+            {
+                None => {
+                    self.error(
+                        "DADL_INVALID_VIEW",
+                        &entity_path,
+                        "missing required property `entity`",
+                    );
+                    continue;
+                }
+                Some(RawValue::String { value, .. }) => {
+                    if !entities.contains_key(value) {
+                        self.error(
+                            "DADL_INVALID_VIEW",
+                            &entity_path,
+                            format!("component references unknown entity `{value}`"),
+                        );
+                    }
+                    value.clone()
+                }
+                Some(_) => {
+                    self.error(
+                        "DADL_INVALID_VIEW",
+                        &entity_path,
+                        "`entity` must be a string",
+                    );
+                    continue;
+                }
+            };
+            let entity_model = entities.get(&entity_name);
+            let title_path = child_path(&component_path, "title");
+            let title = match component_entries
+                .iter()
+                .find(|(key, _)| key == "title")
+                .map(|(_, value)| value)
+            {
+                None => None,
+                Some(value) => self.optional_view_string(Some(value), &title_path, "title"),
+            };
+            let description_path = child_path(&component_path, "description");
+            let description = match component_entries
+                .iter()
+                .find(|(key, _)| key == "description")
+                .map(|(_, value)| value)
+            {
+                None => None,
+                Some(value) => {
+                    self.optional_view_string(Some(value), &description_path, "description")
+                }
+            };
+            let layout = self.validate_view_layout(
+                component_entries
+                    .iter()
+                    .find(|(key, _)| key == "layout")
+                    .map(|(_, value)| value),
+                &child_path(&component_path, "layout"),
+                "layout",
+            );
+            let fields_path = child_path(&component_path, "fields");
+            let fields = match component_entries
+                .iter()
+                .find(|(key, _)| key == "fields")
+                .map(|(_, value)| value)
+            {
+                None => {
+                    self.error(
+                        "DADL_INVALID_VIEW",
+                        &fields_path,
+                        "missing required property `fields`",
+                    );
+                    Vec::new()
+                }
+                Some(value) => {
+                    self.validate_view_fields(&entity_name, entity_model, value, &fields_path, true)
+                }
+            };
+            components.insert(
+                name.clone(),
+                ViewComponentModel {
+                    entity: entity_name,
+                    title,
+                    description,
+                    layout,
+                    fields,
+                },
+            );
+        }
+        components
+    }
+
+    fn validate_view_sections(
+        &mut self,
+        entity_name: &str,
+        entity_model: Option<&EntityModel>,
+        value: &RawValue,
+        path: &str,
+        allow_computed: bool,
+        components: &BTreeMap<String, ViewComponentModel>,
+    ) -> Vec<ViewSectionModel> {
+        let Some(items) = value.as_sequence() else {
+            self.error("DADL_INVALID_VIEW", path, "`sections` must be a sequence");
+            return Vec::new();
+        };
+        if items.is_empty() {
+            self.error("DADL_INVALID_VIEW", path, "`sections` must not be empty");
+        }
+        let mut models = Vec::new();
+        for (index, item) in items.iter().enumerate() {
+            let section_path = index_path(path, index);
+            let Some(entries) = item.as_mapping() else {
+                self.error(
+                    "DADL_INVALID_VIEW",
+                    &section_path,
+                    "section must be a mapping",
+                );
+                continue;
+            };
+            for (key, _) in entries {
+                if !matches!(
+                    key.as_str(),
+                    "title" | "description" | "layout" | "fields" | "components" | "sections"
+                ) {
+                    self.error(
+                        "DADL_INVALID_VIEW",
+                        child_path(&section_path, key),
+                        format!("unknown section property `{key}`"),
+                    );
+                }
+            }
+            let title_path = child_path(&section_path, "title");
+            let title = match entries
+                .iter()
+                .find(|(key, _)| key == "title")
+                .map(|(_, value)| value)
+            {
+                None => None,
+                Some(value) => self.optional_view_string(Some(value), &title_path, "title"),
+            };
+            let description_path = child_path(&section_path, "description");
+            let description = match entries
+                .iter()
+                .find(|(key, _)| key == "description")
+                .map(|(_, value)| value)
+            {
+                None => None,
+                Some(value) => {
+                    self.optional_view_string(Some(value), &description_path, "description")
+                }
+            };
+            let layout = self.validate_view_layout(
+                entries
+                    .iter()
+                    .find(|(key, _)| key == "layout")
+                    .map(|(_, value)| value),
+                &child_path(&section_path, "layout"),
+                "layout",
+            );
+            let fields_path = child_path(&section_path, "fields");
+            let fields = match entries
+                .iter()
+                .find(|(key, _)| key == "fields")
+                .map(|(_, value)| value)
+            {
+                None => Vec::new(),
+                Some(value) => self.validate_view_fields(
+                    entity_name,
+                    entity_model,
+                    value,
+                    &fields_path,
+                    allow_computed,
+                ),
+            };
+            let components_path = child_path(&section_path, "components");
+            let mut component_names = Vec::new();
+            if let Some(raw_components) = entries
+                .iter()
+                .find(|(key, _)| key == "components")
+                .map(|(_, value)| value)
+            {
+                match raw_components.as_sequence() {
+                    None => self.error(
+                        "DADL_INVALID_VIEW",
+                        &components_path,
+                        "`components` must be a sequence",
+                    ),
+                    Some(items) => {
+                        for (item_index, raw_name) in items.iter().enumerate() {
+                            let item_path = index_path(&components_path, item_index);
+                            match raw_name {
+                                RawValue::String { value, .. } => {
+                                    if let Some(component) = components.get(value) {
+                                        if component.entity != entity_name {
+                                            self.error(
+                                                "DADL_INVALID_VIEW",
+                                                &item_path,
+                                                format!(
+                                                    "component `{value}` is for entity `{}` but section is for `{entity_name}`",
+                                                    component.entity
+                                                ),
+                                            );
+                                        }
+                                    } else {
+                                        self.error(
+                                            "DADL_INVALID_VIEW",
+                                            &item_path,
+                                            format!("unknown component `{value}`"),
+                                        );
+                                    }
+                                    component_names.push(value.clone());
+                                }
+                                _ => self.error(
+                                    "DADL_INVALID_VIEW",
+                                    &item_path,
+                                    "component reference must be a string",
+                                ),
+                            }
+                        }
+                    }
+                }
+            }
+            let sections_path = child_path(&section_path, "sections");
+            let sections = match entries
+                .iter()
+                .find(|(key, _)| key == "sections")
+                .map(|(_, value)| value)
+            {
+                None => Vec::new(),
+                Some(value) => self.validate_view_sections(
+                    entity_name,
+                    entity_model,
+                    value,
+                    &sections_path,
+                    allow_computed,
+                    components,
+                ),
+            };
+            if fields.is_empty() && component_names.is_empty() && sections.is_empty() {
+                self.error(
+                    "DADL_INVALID_VIEW",
+                    &section_path,
+                    "section must declare fields, components, or sections",
+                );
+            }
+            models.push(ViewSectionModel {
+                title,
+                description,
+                layout,
+                fields,
+                components: component_names,
+                sections,
+            });
+        }
+        models
     }
 
     fn optional_view_string(
@@ -1738,6 +2190,7 @@ impl SectionAnalysis for AnalysisContext {
         entities: &BTreeMap<String, EntityModel>,
         page_names: &BTreeSet<String>,
         page_meta: &BTreeMap<String, (String, String)>,
+        components: &BTreeMap<String, ViewComponentModel>,
     ) -> Option<ViewPageModel> {
         let page_entries = match page_value.as_mapping() {
             Some(entries) => entries,
@@ -1779,8 +2232,9 @@ impl SectionAnalysis for AnalysisContext {
                 "fields",
                 "submit_label",
                 "cancel_view",
+                "sections",
             ],
-            "card" => &["type", "entity", "title", "fields", "actions"],
+            "card" => &["type", "entity", "title", "fields", "actions", "sections"],
             other => {
                 self.error(
                     "DADL_INVALID_VIEW",
@@ -1968,12 +2422,28 @@ impl SectionAnalysis for AnalysisContext {
                         cancel
                     }
                 };
+                let sections = match page_entries
+                    .iter()
+                    .find(|(key, _)| key == "sections")
+                    .map(|(_, value)| value)
+                {
+                    None => Vec::new(),
+                    Some(value) => self.validate_view_sections(
+                        &entity_name,
+                        entity_model,
+                        value,
+                        &child_path(page_path, "sections"),
+                        false,
+                        components,
+                    ),
+                };
                 ViewPageModel::Form(FormViewModel {
                     entity: entity_name,
                     title,
                     fields,
                     submit_label,
                     cancel_view,
+                    sections,
                 })
             }
             "card" => {
@@ -2015,11 +2485,27 @@ impl SectionAnalysis for AnalysisContext {
                         page_meta,
                     ),
                 };
+                let sections = match page_entries
+                    .iter()
+                    .find(|(key, _)| key == "sections")
+                    .map(|(_, value)| value)
+                {
+                    None => Vec::new(),
+                    Some(value) => self.validate_view_sections(
+                        &entity_name,
+                        entity_model,
+                        value,
+                        &child_path(page_path, "sections"),
+                        true,
+                        components,
+                    ),
+                };
                 ViewPageModel::Card(CardViewModel {
                     entity: entity_name,
                     title,
                     fields,
                     actions,
+                    sections,
                 })
             }
             _ => return None,

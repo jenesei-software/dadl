@@ -2,11 +2,13 @@ import { Fragment, useEffect, useState } from "react";
 import type { DadlApi } from "./api";
 import { evaluateCondition, recordContext } from "./conditions";
 import { defaultActionLabel, formatError, formatValue, humanize } from "./format";
+import { SectionsRenderer } from "./LayoutSections";
 import type {
   CardPageModel,
   HistoryPageJson,
   RecordJson,
   ViewActionModel,
+  ViewComponentModel,
   ViewRoute,
 } from "./model";
 
@@ -16,6 +18,7 @@ interface CardPageProps {
   recordId?: string;
   actor: string;
   fallbackView: string;
+  components: Record<string, ViewComponentModel>;
   onNavigate: (route: ViewRoute) => void;
 }
 
@@ -25,6 +28,7 @@ export function CardPage({
   recordId,
   actor,
   fallbackView,
+  components,
   onNavigate,
 }: CardPageProps) {
   const [record, setRecord] = useState<RecordJson | null>(null);
@@ -192,20 +196,31 @@ export function CardPage({
         </div>
       )}
       {!loading && record && (
-        <section className="card">
-          <dl className="detail-grid">
-            {page.fields
-              .filter((field) =>
-                evaluateCondition(field.visible_when, context),
-              )
-              .map((field) => (
-                <Fragment key={field.field}>
-                  <dt>{field.label ?? humanize(field.field)}</dt>
-                  <dd>{formatValue(context[field.field])}</dd>
-                </Fragment>
-              ))}
-          </dl>
-        </section>
+        <>
+          <section className="card">
+            <dl className="detail-grid">
+              {page.fields
+                .filter((field) =>
+                  evaluateCondition(field.visible_when, context),
+                )
+                .map((field) => (
+                  <Fragment key={field.field}>
+                    <dt>{field.label ?? humanize(field.field)}</dt>
+                    <dd>{formatValue(context[field.field])}</dd>
+                  </Fragment>
+                ))}
+            </dl>
+          </section>
+          {(page.sections?.length ?? 0) > 0 && (
+            <div className="card-layout">
+              <SectionsRenderer
+                sections={page.sections ?? []}
+                components={components}
+                context={context}
+              />
+            </div>
+          )}
+        </>
       )}
       {historyOpen && (
         <section className="card" aria-label="Workflow history">

@@ -3,12 +3,16 @@ import type { FormEvent } from "react";
 import type { DadlApi } from "./api";
 import { evaluateCondition, recordContext } from "./conditions";
 import { formatError, humanize } from "./format";
+import { SectionsRenderer } from "./LayoutSections";
 import type {
   ApplicationModel,
   FieldModel,
   FormPageModel,
   RecordJson,
+  ViewComponentModel,
+  ViewFieldModel,
   ViewRoute,
+  ViewSectionModel,
 } from "./model";
 
 interface FormPageProps {
@@ -20,7 +24,17 @@ interface FormPageProps {
   actor: string;
   defaultView: string;
   successView?: string;
+  components: Record<string, ViewComponentModel>;
   onNavigate: (route: ViewRoute) => void;
+}
+
+function collectSectionFields(sections: ViewSectionModel[]): ViewFieldModel[] {
+  const fields: ViewFieldModel[] = [];
+  for (const section of sections) {
+    fields.push(...(section.fields ?? []));
+    fields.push(...collectSectionFields(section.sections ?? []));
+  }
+  return fields;
 }
 
 interface FieldInputProps {
@@ -248,6 +262,7 @@ export function FormPage({
   actor,
   defaultView,
   successView,
+  components,
   onNavigate,
 }: FormPageProps) {
   const [record, setRecord] = useState<RecordJson | null>(null);
@@ -255,6 +270,15 @@ export function FormPage({
   const [loading, setLoading] = useState(mode === "edit");
   const [saving, setSaving] = useState(false);
   const [error, setError] = useState<string | null>(null);
+  const sectionFields = collectSectionFields(page.sections ?? []);
+  const allFields: ViewFieldModel[] = [];
+  const seenFields = new Set<string>();
+  for (const viewField of [...page.fields, ...sectionFields]) {
+    if (!seenFields.has(viewField.field)) {
+      seenFields.add(viewField.field);
+      allFields.push(viewField);
+    }
+  }
 
   useEffect(() => {
     if (mode !== "edit" || !recordId) {
@@ -270,7 +294,7 @@ export function FormPage({
         if (cancelled) return;
         setRecord(result);
         const initial: Record<string, unknown> = {};
-        for (const viewField of page.fields) {
+        for (const viewField of allFields) {
           const fieldModel = model.entities[page.entity]?.fields[viewField.field];
           if (fieldModel?.computed) continue;
           initial[viewField.field] = result.fields[viewField.field] ?? null;
@@ -286,10 +310,10 @@ export function FormPage({
     return () => {
       cancelled = true;
     };
-  }, [api, page.entity, page.fields, model.entities, mode, recordId, actor]);
+  }, [api, page.entity, page.fields, page.sections, model.entities, mode, recordId, actor]);
 
   const context = recordContext(record, draft);
-  const visibleFields = page.fields.filter((viewField) =>
+  const visibleFields = allFields.filter((viewField) =>
     evaluateCondition(viewField.visible_when, context),
   );
   const cancelView = page.cancel_view ?? defaultView;
@@ -297,6 +321,28 @@ export function FormPage({
 
   const setFieldValue = (field: string, value: unknown) => {
     setDraft((previous) => ({ ...previous, [field]: value }));
+  };
+
+  const renderField = (viewField: ViewFieldModel) => {
+    const fieldModel = model.entities[page.entity]?.fields[viewField.field];
+    if (!fieldModel) return null;
+    if (!evaluateCondition(viewField.visible_when, context)) return null;
+    const label = viewField.label ?? humanize(viewField.field);
+    const inputId = `field-${page.entity}-${viewField.field}`;
+    return (
+      <div className="form-field" key={viewField.field}>
+        <label htmlFor={inputId}>{label}</label>
+        <FieldInput
+          api={api}
+          fieldModel={fieldModel}
+          id={inputId}
+          label={label}
+          value={draft[viewField.field]}
+          actor={actor}
+          onChange={(value) => setFieldValue(viewField.field, value)}
+        />
+      </div>
+    );
   };
 
   const handleSubmit = async (event: FormEvent) => {
@@ -348,26 +394,17 @@ export function FormPage({
         <p>Loading record…</p>
       ) : (
         <form className="form-card" onSubmit={(event) => void handleSubmit(event)}>
-          {visibleFields.map((viewField) => {
-            const fieldModel = model.entities[page.entity]?.fields[viewField.field];
-            if (!fieldModel) return null;
-            const label = viewField.label ?? humanize(viewField.field);
-            const inputId = `field-${page.entity}-${viewField.field}`;
-            return (
-              <div className="form-field" key={viewField.field}>
-                <label htmlFor={inputId}>{label}</label>
-                <FieldInput
-                  api={api}
-                  fieldModel={fieldModel}
-                  id={inputId}
-                  label={label}
-                  value={draft[viewField.field]}
-                  actor={actor}
-                  onChange={(value) => setFieldValue(viewField.field, value)}
-                />
-              </div>
-            );
-          })}
+          {page.fields.map(renderField)}
+          {(page.sections?.length ?? 0) > 0 && (
+            <div className="form-layout">
+              <SectionsRenderer
+                sections={page.sections ?? []}
+                components={components}
+                context={context}
+                renderField={renderField}
+              />
+            </div>
+          )}
           <div className="toolbar">
             <button type="submit" disabled={saving}>
               {saving ? "Saving…" : submitLabel}

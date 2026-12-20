@@ -244,3 +244,191 @@ textarea {
   gap: 0.6rem;
   font-size: 0.9rem;
 }
+
+/* ---------- Themes and nested layouts ---------- */
+.app-shell {
+  --dadl-bg: #f5f7fa;
+  --dadl-surface: #ffffff;
+  --dadl-panel: #ffffff;
+  --dadl-sidebar: #e8eef5;
+  --dadl-text: #1c2b3a;
+  --dadl-muted: #526579;
+  --dadl-border: #cfd9e3;
+  --dadl-primary: #4a7fc1;
+  --dadl-primary-soft: #eef6ff;
+  --dadl-primary-strong: #dcecff;
+  --dadl-topbar: #1c2b3a;
+  --dadl-topbar-text: #ffffff;
+  --dadl-danger-bg: #fceef2;
+  --dadl-danger-border: #b5567a;
+  --dadl-danger-text: #741d41;
+  --dadl-radius: 6px;
+  --dadl-font-family: "Segoe UI", Tahoma, Geneva, Verdana, sans-serif;
+  background: var(--dadl-bg);
+  color: var(--dadl-text);
+  font-family: var(--dadl-font-family);
+}
+
+.app-shell[data-theme="dark"] {
+  --dadl-bg: #10141b;
+  --dadl-surface: #171d27;
+  --dadl-panel: #171d27;
+  --dadl-sidebar: #131923;
+  --dadl-text: #eef2f8;
+  --dadl-muted: #9aa7ba;
+  --dadl-border: #2b3544;
+  --dadl-primary: #6ea8e8;
+  --dadl-primary-soft: #1c2a3b;
+  --dadl-primary-strong: #243a55;
+  --dadl-topbar: #0b1017;
+  --dadl-topbar-text: #eef2f8;
+  --dadl-danger-bg: #351a24;
+  --dadl-danger-border: #b5567a;
+  --dadl-danger-text: #ffd7e4;
+}
+
+.app-shell .topbar {
+  background: var(--dadl-topbar);
+  color: var(--dadl-topbar-text);
+}
+
+.app-shell .sidebar {
+  background: var(--dadl-sidebar);
+  border-right-color: var(--dadl-border);
+}
+
+.app-shell button {
+  border-color: var(--dadl-primary);
+  background: var(--dadl-primary-soft);
+  color: var(--dadl-text);
+  border-radius: var(--dadl-radius);
+}
+
+.app-shell button:hover:not(:disabled) {
+  background: var(--dadl-primary-strong);
+}
+
+.app-shell button.danger {
+  border-color: var(--dadl-danger-border);
+  background: var(--dadl-danger-bg);
+  color: var(--dadl-danger-text);
+}
+
+.app-shell input,
+.app-shell select,
+.app-shell textarea {
+  border-color: var(--dadl-border);
+  background: var(--dadl-surface);
+  color: var(--dadl-text);
+  border-radius: var(--dadl-radius);
+}
+
+.app-shell .sidebar button.active {
+  background: var(--dadl-primary-soft);
+  border-color: var(--dadl-primary);
+  color: var(--dadl-text);
+}
+
+.app-shell .error-banner {
+  border-color: var(--dadl-danger-border);
+  background: var(--dadl-danger-bg);
+  color: var(--dadl-danger-text);
+}
+
+.app-shell .info-banner {
+  border-color: var(--dadl-primary);
+  background: var(--dadl-primary-soft);
+  color: var(--dadl-text);
+}
+
+.app-shell .data-table {
+  background: var(--dadl-surface);
+  border-color: var(--dadl-border);
+  color: var(--dadl-text);
+}
+
+.app-shell .data-table th,
+.app-shell .data-table td {
+  border-bottom-color: var(--dadl-border);
+}
+
+.app-shell .data-table th {
+  background: var(--dadl-primary-soft);
+}
+
+.app-shell .card,
+.app-shell .form-card {
+  background: var(--dadl-surface);
+  border-color: var(--dadl-border);
+  border-radius: calc(var(--dadl-radius) + 2px);
+}
+
+.app-shell .detail-grid dt,
+.app-shell .muted,
+.app-shell .form-field small {
+  color: var(--dadl-muted);
+}
+
+.card-layout,
+.form-layout,
+.view-section,
+.view-component,
+.section-fields,
+.section-components {
+  display: flex;
+  flex-direction: column;
+  gap: 0.75rem;
+}
+
+.view-section {
+  border: 1px solid var(--dadl-border);
+  background: var(--dadl-panel);
+  border-radius: calc(var(--dadl-radius) + 2px);
+  padding: 0.85rem;
+}
+
+.view-section h3,
+.view-component h3 {
+  margin: 0;
+  font-size: 1rem;
+}
+
+.view-section > .muted,
+.view-component > .muted {
+  margin: 0;
+  font-size: 0.85rem;
+}
+
+.view-section.layout-grid > .section-fields,
+.view-section.layout-grid > .section-components,
+.view-section.layout-grid > .view-section,
+.view-section.layout-columns > .section-fields,
+.view-section.layout-columns > .section-components,
+.view-section.layout-columns > .view-section,
+.view-component.layout-grid > .detail-grid {
+  display: grid;
+  gap: 0.75rem;
+}
+
+.view-section.layout-grid > .section-fields,
+.view-section.layout-grid > .section-components,
+.view-section.layout-grid > .view-section,
+.view-component.layout-grid > .detail-grid {
+  grid-template-columns: repeat(auto-fit, minmax(180px, 1fr));
+}
+
+.view-section.layout-columns > .section-fields,
+.view-section.layout-columns > .section-components,
+.view-section.layout-columns > .view-section {
+  grid-template-columns: repeat(auto-fit, minmax(220px, 1fr));
+  align-items: start;
+}
+
+.view-component {
+  padding: 0.75rem;
+  border-radius: var(--dadl-radius);
+}
+
+.view-component .detail-grid {
+  grid-template-columns: minmax(90px, 140px) 1fr;
+}

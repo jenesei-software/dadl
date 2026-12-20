@@ -44,6 +44,34 @@ export interface ViewsModel {
   default: string;
   navigation: NavigationItemModel[];
   pages: Record<string, ViewPageModel>;
+  theme?: ViewThemeModel;
+  components?: Record<string, ViewComponentModel>;
+}
+
+export type ViewThemeMode = "light" | "dark" | "system";
+
+export interface ViewThemeModel {
+  mode?: ViewThemeMode;
+  tokens?: Record<string, string>;
+}
+
+export type ViewLayoutKind = "stack" | "grid" | "columns";
+
+export interface ViewComponentModel {
+  entity: string;
+  title?: string;
+  description?: string;
+  layout?: ViewLayoutKind;
+  fields: ViewFieldModel[];
+}
+
+export interface ViewSectionModel {
+  title?: string;
+  description?: string;
+  layout?: ViewLayoutKind;
+  fields?: ViewFieldModel[];
+  components?: string[];
+  sections?: ViewSectionModel[];
 }
 
 export interface NavigationItemModel {
@@ -69,6 +97,7 @@ export interface FormPageModel {
   fields: ViewFieldModel[];
   submit_label?: string;
   cancel_view?: string;
+  sections?: ViewSectionModel[];
 }
 
 export interface CardPageModel {
@@ -77,6 +106,7 @@ export interface CardPageModel {
   title: string;
   fields: ViewFieldModel[];
   actions?: ViewActionModel[];
+  sections?: ViewSectionModel[];
 }
 
 export interface ViewFieldModel {

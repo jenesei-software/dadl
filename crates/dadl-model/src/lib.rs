@@ -173,6 +173,89 @@ pub struct ViewsModel {
     pub default_view: String,
     pub navigation: Vec<NavigationItemModel>,
     pub pages: BTreeMap<String, ViewPageModel>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub theme: Option<ViewThemeModel>,
+    #[serde(default, skip_serializing_if = "BTreeMap::is_empty")]
+    pub components: BTreeMap<String, ViewComponentModel>,
+}
+
+/// Optional UI theme mode and design token overrides declared by a model.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct ViewThemeModel {
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub mode: Option<ViewThemeMode>,
+    #[serde(default, skip_serializing_if = "BTreeMap::is_empty")]
+    pub tokens: BTreeMap<String, String>,
+}
+
+/// Supported theme mode preference.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "lowercase")]
+pub enum ViewThemeMode {
+    Light,
+    Dark,
+    System,
+}
+
+impl ViewThemeMode {
+    pub fn from_name(name: &str) -> Option<Self> {
+        Some(match name {
+            "light" => Self::Light,
+            "dark" => Self::Dark,
+            "system" => Self::System,
+            _ => return None,
+        })
+    }
+}
+
+/// Layout arrangement for custom components and nested sections.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "lowercase")]
+pub enum ViewLayoutKind {
+    Stack,
+    Grid,
+    Columns,
+}
+
+impl ViewLayoutKind {
+    pub fn from_name(name: &str) -> Option<Self> {
+        Some(match name {
+            "stack" => Self::Stack,
+            "grid" => Self::Grid,
+            "columns" => Self::Columns,
+            _ => return None,
+        })
+    }
+}
+
+/// Reusable named display component declared in the views section.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct ViewComponentModel {
+    pub entity: String,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub title: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub description: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub layout: Option<ViewLayoutKind>,
+    pub fields: Vec<ViewFieldModel>,
+}
+
+/// Recursive layout section grouping fields, components, and nested sections.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct ViewSectionModel {
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub title: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub description: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub layout: Option<ViewLayoutKind>,
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub fields: Vec<ViewFieldModel>,
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub components: Vec<String>,
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub sections: Vec<ViewSectionModel>,
 }
 
 /// One navigation entry pointing at a view page.
@@ -213,6 +296,8 @@ pub struct FormViewModel {
     pub submit_label: Option<String>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub cancel_view: Option<String>,
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub sections: Vec<ViewSectionModel>,
 }
 
 /// Record detail card page.
@@ -223,6 +308,8 @@ pub struct CardViewModel {
     pub fields: Vec<ViewFieldModel>,
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub actions: Vec<ViewActionModel>,
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub sections: Vec<ViewSectionModel>,
 }
 
 /// A field displayed in a table column, card, or form with optional condition.

@@ -162,6 +162,19 @@ Then enter `33333333-3333-3333-3333-333333333333` in the Actor box (or open
 
 ## Behavior details
 
+- **Themes and design tokens**: `views.theme.mode` (`light`/`dark`/`system`, default
+  `system`) and `views.theme.tokens` are applied to the app shell as
+  `data-theme="light|dark"` and inline `--dadl-<token>` CSS custom properties
+  overriding built-in light/dark defaults. The top-bar **Theme** selector
+  (`System`/`Light`/`Dark`) overrides the model/default preference and persists in
+  `localStorage["dadl.theme"]`; `system` follows `prefers-color-scheme`.
+- **Custom components and nested layouts**: `views.components` declares reusable
+  display panels bound to an entity; card/form pages can render recursive `sections`
+  (`layout`: `stack`/`grid`/`columns`) containing fields, same-entity component panels
+  (`aria-label="Component <name>"`), and nested sections. Card sections may display
+  stored/computed fields; form section fields participate in `visible_when`, draft
+  initialization, required payload submission, and validation like top-level fields
+  (deduplicated when the same field appears in both).
 - **Navigation**: sidebar items from `views.navigation`; startup renders
   `views.default`.
 - **Tables**: columns use `label` or humanized field names; cell values combine stored
@@ -204,6 +217,6 @@ Then enter `33333333-3333-3333-3333-333333333333` in the Actor box (or open
   table/card navigation, History panel, CSV download, and sign-out. Playwright uses
   the system Chrome channel by default; override with `PLAYWRIGHT_CHANNEL` (for
   example `chromium` after installing browsers).
-- Out of scope in this slice: DADL Studio visual editor, themes/custom components,
-  nested/repeatable layouts, record/field-level UI permission hints, and E2E against a
-  live PostgreSQL runtime/live IdP.
+- Out of scope in this slice: DADL Studio visual editor, repeatable/dynamic
+  cross-entity custom components, record/field-level UI permission hints, and E2E
+  against a live PostgreSQL runtime/live IdP.

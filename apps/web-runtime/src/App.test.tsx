@@ -4,8 +4,10 @@ import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import { App } from "./App";
 import type {
   ApplicationModel,
+  CardPageModel,
   EntityModel,
   FieldModel,
+  FormPageModel,
   QueryFilterJson,
   RecordJson,
   ViewPageModel,
@@ -979,6 +981,121 @@ describe("DADL web runtime", () => {
     expect(window.localStorage.getItem("dadl.refresh_token")).toBeNull();
     expect(screen.getByLabelText("Bearer token")).toHaveValue("");
     unmount();
+  });
+
+  it("applies model theme tokens/mode and renders custom components with nested sections", async () => {
+    window.localStorage.setItem("dadl.actor", "admin-uuid");
+    const fake = new FakeApi();
+    const views = fake.model.views!;
+    fake.model.views = {
+      ...views,
+      theme: {
+        mode: "dark",
+        tokens: { bg: "#123456", primary: "#ff0000", radius: "12px" },
+      },
+      components: {
+        issue_summary: {
+          entity: "issue",
+          title: "Summary",
+          description: "Compact issue details",
+          layout: "columns",
+          fields: [{ field: "title" }, { field: "display" }],
+        },
+      },
+      pages: {
+        ...views.pages,
+        issue_detail: {
+          ...(views.pages.issue_detail as CardPageModel),
+          sections: [
+            {
+              title: "Details",
+              layout: "grid",
+              fields: [{ field: "status" }],
+              components: ["issue_summary"],
+              sections: [
+                {
+                  title: "Nested",
+                  layout: "columns",
+                  fields: [{ field: "display" }],
+                },
+              ],
+            },
+          ],
+        },
+        issue_form: {
+          ...(views.pages.issue_form as FormPageModel),
+          fields: [{ field: "title" }, { field: "status" }],
+          sections: [
+            {
+              title: "Extra",
+              layout: "stack",
+              fields: [
+                {
+                  field: "resolution",
+                  visible_when: { field: "status", op: "eq", value: "open" },
+                },
+              ],
+            },
+          ],
+        },
+      },
+    };
+    install(fake);
+    const user = userEvent.setup();
+    render(<App />);
+    await screen.findByText("Open bug");
+
+    const shell = document.querySelector(".app-shell") as HTMLElement;
+    expect(shell).toHaveAttribute("data-theme", "dark");
+    expect(shell.style.getPropertyValue("--dadl-bg")).toBe("#123456");
+    expect(shell.style.getPropertyValue("--dadl-radius")).toBe("12px");
+    const themeSelect = screen.getByLabelText("Theme");
+    expect(themeSelect).toHaveValue("dark");
+    await user.selectOptions(themeSelect, "light");
+    expect(shell).toHaveAttribute("data-theme", "light");
+    expect(window.localStorage.getItem("dadl.theme")).toBe("light");
+
+    await user.click(
+      within(rowFor("Done bug")).getByRole("button", { name: "Open" }),
+    );
+    expect(
+      await screen.findByRole("region", { name: "Details" }),
+    ).toHaveClass("layout-grid");
+    const summary = screen.getByRole("region", {
+      name: "Component issue_summary",
+    });
+    expect(summary).toHaveTextContent("Summary");
+    expect(summary).toHaveTextContent("Done bug [done]");
+    const nested = screen.getByRole("region", { name: "Nested" });
+    expect(nested).toHaveClass("layout-columns");
+    expect(nested).toHaveTextContent("Done bug [done]");
+
+    await user.click(screen.getByRole("button", { name: "Issues" }));
+    await screen.findByText("Open bug");
+    await user.click(screen.getByRole("button", { name: "New Issue" }));
+    expect(
+      await screen.findByRole("region", { name: "Extra" }),
+    ).toHaveClass("layout-stack");
+    expect(screen.queryByLabelText("Resolution")).toBeNull();
+    await user.selectOptions(screen.getByLabelText("Status"), "open");
+    expect(screen.getByLabelText("Resolution")).toBeInTheDocument();
+    await user.type(screen.getByLabelText("Title"), "Sectioned issue");
+    await user.type(screen.getByLabelText("Resolution"), "fixed");
+    await user.click(screen.getByRole("button", { name: "Save Issue" }));
+    expect(
+      await screen.findByRole("heading", { name: "Issue Detail" }),
+    ).toBeInTheDocument();
+    const createCall = fake.calls.find(
+      (call) =>
+        call.method === "POST" && call.path === "/api/entities/issue",
+    );
+    expect(createCall?.body).toEqual({
+      fields: {
+        title: "Sectioned issue",
+        resolution: "fixed",
+        status: "open",
+      },
+    });
   });
 
   it("shows an empty state when the model has no views", async () => {
