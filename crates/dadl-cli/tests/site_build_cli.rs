@@ -342,6 +342,83 @@ fn build_renders_declarative_website_landing_and_docs() {
 }
 
 #[test]
+fn build_applies_base_path_override_to_site_and_docs() {
+    let model = workspace_root().join("examples/website/dadl.yaml");
+    let out = temp_dir("website-base-path");
+    let output = run(&[
+        "build",
+        &model.to_string_lossy(),
+        "--out",
+        &out.to_string_lossy(),
+        "--base-path",
+        "/dadl",
+        "--format",
+        "json",
+    ]);
+    assert_eq!(output.status.code(), Some(0), "{}", stderr(&output));
+    let report: Value = serde_json::from_str(&stdout(&output)).unwrap();
+    assert_eq!(report["valid"], true);
+    assert!(
+        report["pages"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .any(|page| page == "docs/index.html")
+    );
+    assert!(
+        report["pages"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .any(|page| page == "docs/ru-RU/language/index.html")
+    );
+    assert!(!out.join("dadl").exists());
+
+    let landing = std::fs::read_to_string(out.join("index.html")).unwrap();
+    assert!(landing.contains("href=\"/dadl/docs\""));
+    assert!(landing.contains("href=\"/dadl/site.css\""));
+    assert!(landing.contains("src=\"/dadl/assets/site.js\""));
+    assert!(landing.contains("href=\"/dadl/assets/particle-wordmark.css\""));
+    assert!(landing.contains("src=\"/dadl/assets/particle-wordmark.js\""));
+    let overview = std::fs::read_to_string(out.join("docs/index.html")).unwrap();
+    assert!(overview.contains("<link rel=\"stylesheet\" href=\"/dadl/docs/docs.css\">"));
+    assert!(overview.contains("<script src=\"/dadl/docs/docs.js\" defer></script>"));
+    assert!(overview.contains("<a class=\"docs-brand\" href=\"/dadl/\">DADL</a>"));
+    assert!(overview.contains("href=\"/dadl/docs/language/\""));
+    let language = std::fs::read_to_string(out.join("docs/ru-RU/language/index.html")).unwrap();
+    assert!(language.contains("href=\"/dadl/docs/language/\" hreflang=\"en-US\""));
+    let script = std::fs::read_to_string(out.join("docs/docs.js")).unwrap();
+    assert!(script.contains("\"url\":\"/dadl/docs/language/\""));
+    let not_found = std::fs::read_to_string(out.join("404.html")).unwrap();
+    assert!(not_found.contains("href=\"/dadl/docs\""));
+    assert!(not_found.contains("href=\"/dadl/\""));
+    let _ = std::fs::remove_dir_all(&out);
+
+    let invalid_out = temp_dir("website-base-path-invalid");
+    let invalid = run(&[
+        "build",
+        &model.to_string_lossy(),
+        "--out",
+        &invalid_out.to_string_lossy(),
+        "--base-path",
+        "../escape",
+        "--format",
+        "json",
+    ]);
+    assert_eq!(invalid.status.code(), Some(1), "{}", stderr(&invalid));
+    let report: Value = serde_json::from_str(&stdout(&invalid)).unwrap();
+    assert_eq!(report["valid"], false);
+    assert!(
+        report["diagnostics"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .any(|d| { d["code"] == "DADL_INVALID_SITE" && d["path"] == "site.base_path" })
+    );
+    assert!(!invalid_out.exists());
+}
+
+#[test]
 fn build_rejects_unknown_component_and_invalid_wordmark_props() {
     let dir = temp_dir("component-invalid");
     std::fs::create_dir_all(&dir).unwrap();

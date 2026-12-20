@@ -33,11 +33,20 @@ Without `@dadl/plugin-site`/`@dadl/preset-site`, declaring `site` fails with
 
 ## `site` section schema
 
-Allowed keys: `title`, `lang` (default `en`), `head`, `pages` (required, non-empty),
-`routes` (required, non-empty), `not_found` (optional declared page id), `assets`
-(optional). When `not_found` is set, build renders that page to `<out>/404.html` (with
-the same head/body/component handling) and includes `404.html` in the report; references
-to undeclared pages fail `DADL_INVALID_SITE` at `site.not_found`.
+Allowed keys: `title`, `lang` (default `en`), `base_path` (optional deployment URL
+prefix), `head`, `pages` (required, non-empty), `routes` (required, non-empty),
+`not_found` (optional declared page id), `assets` (optional). When `not_found` is set,
+build renders that page to `<out>/404.html` (with the same head/body/component handling)
+and includes `404.html` in the report; references to undeclared pages fail
+`DADL_INVALID_SITE` at `site.not_found`.
+
+`base_path` is a safe absolute URL prefix (for example `/dadl` or `/dadl/`, normalized
+to `/dadl`); `/` or empty means no prefix. It only affects emitted URLs, not output file
+paths: root-relative head stylesheet/script URLs and element `href`/`src` attributes
+(including component head/body markup and `404.html`) are prefixed with the base path,
+while external `http(s)`, protocol-relative `//...`, relative, and `#` URLs are left
+unchanged. Invalid relative/traversal/query/wildcard/backslash values fail
+`DADL_INVALID_SITE` at `site.base_path` before writes.
 
 ### `head`
 
@@ -94,7 +103,14 @@ Relative `file` assets resolve against the model file directory.
 ```bash
 cargo run -p dadl-cli -- build examples/site/dadl.yaml --out dist
 cargo run -p dadl-cli -- build examples/site/dadl.yaml --out dist --format json
+cargo run -p dadl-cli -- build examples/website/dadl.yaml --out dist-site --base-path /dadl
 ```
+
+`--base-path <PATH>` overrides `site.base_path` for both site and docs generation in the
+same build (`/` or empty disables the prefix); an invalid value fails before writing
+output. Output pages/assets are still written relative to `<out>` (`index.html`,
+`docs/...`, `assets/...`), so deploying `<out>` under a host path matching the base path
+(for example GitHub project Pages `/dadl/`) preserves all links.
 
 Human output: `Built site to <out> (N pages, M assets)`. JSON output:
 

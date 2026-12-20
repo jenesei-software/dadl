@@ -53,6 +53,7 @@ id/version/config). Ошибки разрешения печатают диаг�
 cargo run -p dadl-cli -- build examples/site/dadl.yaml --out dist
 cargo run -p dadl-cli -- build examples/website/dadl.yaml --out dist
 cargo run -p dadl-cli -- build examples/website/dadl.yaml --out dist --format json
+cargo run -p dadl-cli -- build examples/website/dadl.yaml --out dist-site --base-path /dadl
 ```
 
 Команда проверяет модель с учётом плагинов, рендерит маршруты/страницы сайта и
@@ -66,7 +67,9 @@ CSS/JS-ассеты), записывает встроенные/файловые
 неизвестных не-API путей. Невалидные модели, отсутствующие возможности или
 секции site/docs, неизвестные компоненты, неверные свойства wordmark, небезопасные
 пути и отсутствующие файлы ассетов/исходников завершаются с кодом `1` и
-диагностиками. Схемы см. в `docs/site.md`, `docs/docs-plugin.md` и
+диагностиками. `--base-path <PATH>` добавляет публичный префикс URL к корнево-
+абсолютным ссылкам/ресурсам site и docs, не меняя пути выхода; невалидное значение
+завершается до записи файлов. Схемы см. в `docs/site.md`, `docs/docs-plugin.md` и
 `docs/wordmark-plugin.md`.
 
 ## `dadl dev` — однокомандный запуск демо

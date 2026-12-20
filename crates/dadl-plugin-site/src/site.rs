@@ -22,6 +22,7 @@ pub struct SiteBuildReport {
 struct SiteSpec {
     title: Option<String>,
     lang: String,
+    base_path: String,
     head: HeadSpec,
     pages: BTreeMap<String, PageSpec>,
     routes: Vec<RouteSpec>,
@@ -167,7 +168,7 @@ fn parse_site_section(root: &RawValue, diagnostics: &mut Vec<Diagnostic>) -> Opt
     for (key, _) in entries {
         if !matches!(
             key.as_str(),
-            "title" | "lang" | "head" | "pages" | "routes" | "not_found" | "assets"
+            "title" | "lang" | "base_path" | "head" | "pages" | "routes" | "not_found" | "assets"
         ) {
             error(
                 diagnostics,
@@ -185,6 +186,30 @@ fn parse_site_section(root: &RawValue, diagnostics: &mut Vec<Diagnostic>) -> Opt
         None => "en".to_string(),
         Some(_) => non_empty_string(site_value.get("lang"), "site.lang", diagnostics)
             .unwrap_or_else(|| "en".to_string()),
+    };
+    let base_path = match site_value.get("base_path") {
+        None => String::new(),
+        Some(raw) => match raw.as_str() {
+            Some(value) => match normalize_base_path(value) {
+                Some(path) => path,
+                None => {
+                    error(
+                        diagnostics,
+                        "site.base_path",
+                        "site `base_path` must be a safe absolute URL prefix such as `/dadl` or `/`",
+                    );
+                    String::new()
+                }
+            },
+            None => {
+                error(
+                    diagnostics,
+                    "site.base_path",
+                    "`base_path` must be a string",
+                );
+                String::new()
+            }
+        },
     };
     let head = parse_head(site_value.get("head"), diagnostics);
     let pages = parse_pages(site_value.get("pages"), diagnostics);
@@ -210,12 +235,45 @@ fn parse_site_section(root: &RawValue, diagnostics: &mut Vec<Diagnostic>) -> Opt
     Some(SiteSpec {
         title,
         lang,
+        base_path,
         head,
         pages,
         routes,
         not_found,
         assets,
     })
+}
+
+fn normalize_base_path(raw: &str) -> Option<String> {
+    if raw.is_empty() || raw == "/" {
+        return Some(String::new());
+    }
+    let trimmed = raw.trim_end_matches('/');
+    if !trimmed.starts_with('/')
+        || trimmed.contains('\\')
+        || trimmed.contains('?')
+        || trimmed.contains('#')
+        || trimmed.contains('*')
+        || trimmed.contains("//")
+    {
+        return None;
+    }
+    let body = trimmed.strip_prefix('/')?;
+    if body.is_empty() {
+        return Some(String::new());
+    }
+    for segment in body.split('/') {
+        if segment.is_empty()
+            || segment == "."
+            || segment == ".."
+            || !segment
+                .chars()
+                .all(|ch| ch.is_ascii_alphanumeric() || matches!(ch, '.' | '_' | '-'))
+        {
+            return None;
+        }
+    }
+    Some(format!("/{body}"))
 }
 
 fn parse_head(value: Option<&RawValue>, diagnostics: &mut Vec<Diagnostic>) -> HeadSpec {
@@ -924,13 +982,37 @@ pub fn build_site_with_registry(
     out_dir: &Path,
     registry: &PluginRegistry,
 ) -> Result<SiteBuildReport, Vec<Diagnostic>> {
+    build_site_with_registry_and_base_path(source, format, model_dir, out_dir, registry, None)
+}
+
+/// Validate and build a static site with an optional public URL base path override.
+pub fn build_site_with_registry_and_base_path(
+    source: &str,
+    format: DocumentFormat,
+    model_dir: Option<&Path>,
+    out_dir: &Path,
+    registry: &PluginRegistry,
+    base_path_override: Option<&str>,
+) -> Result<SiteBuildReport, Vec<Diagnostic>> {
     let root = parse_document(source, format)?;
     let mut diagnostics = Vec::new();
-    let Some(site) = parse_site_section(&root, &mut diagnostics) else {
+    let Some(mut site) = parse_site_section(&root, &mut diagnostics) else {
         return Err(diagnostics);
     };
     if !diagnostics.is_empty() {
         return Err(diagnostics);
+    }
+    if let Some(raw) = base_path_override {
+        match normalize_base_path(raw) {
+            Some(path) => site.base_path = path,
+            None => {
+                return Err(vec![Diagnostic::error(
+                    "DADL_INVALID_SITE",
+                    "site.base_path",
+                    "base path must be a safe absolute URL prefix such as `/dadl` or `/`",
+                )]);
+            }
+        }
     }
 
     let base_dir = model_dir.unwrap_or_else(|| Path::new("."));
@@ -1078,7 +1160,15 @@ fn render_page(
     let mut head_extra = String::new();
     let mut assets = Vec::new();
     for node in &page.body {
-        render_node(node, 0, registry, &mut body, &mut head_extra, &mut assets)?;
+        render_node(
+            node,
+            0,
+            registry,
+            &site.base_path,
+            &mut body,
+            &mut head_extra,
+            &mut assets,
+        )?;
     }
     let title = page
         .title
@@ -1129,12 +1219,12 @@ fn render_page(
     }
     for stylesheet in &site.head.stylesheets {
         html.push_str("<link rel=\"stylesheet\" href=\"");
-        html.push_str(&escape_attr(stylesheet));
+        html.push_str(&escape_attr(&rebase_url(&site.base_path, stylesheet)));
         html.push_str("\">\n");
     }
     for script in &site.head.scripts {
         html.push_str("<script src=\"");
-        html.push_str(&escape_attr(script));
+        html.push_str(&escape_attr(&rebase_url(&site.base_path, script)));
         html.push_str("\" defer></script>\n");
     }
     html.push_str("<title>");
@@ -1164,6 +1254,7 @@ fn render_node(
     node: &Node,
     depth: usize,
     registry: &PluginRegistry,
+    base_path: &str,
     out: &mut String,
     head_extra: &mut String,
     assets: &mut Vec<ComponentAsset>,
@@ -1199,8 +1290,9 @@ fn render_node(
                     ));
                 }
             }
-            head_extra.push_str(&rendered.head_html);
-            append_component_html(out, &rendered.html, depth);
+            head_extra.push_str(&rebase_html_attr_urls(&rendered.head_html, base_path));
+            let html = rebase_html_attr_urls(&rendered.html, base_path);
+            append_component_html(out, &html, depth);
             assets.extend(rendered.assets);
         }
         Node::Element {
@@ -1228,7 +1320,12 @@ fn render_node(
                 out.push(' ');
                 out.push_str(key);
                 out.push_str("=\"");
-                out.push_str(&escape_attr(value));
+                let rendered_value = if matches!(key.as_str(), "href" | "src") {
+                    rebase_url(base_path, value)
+                } else {
+                    value.clone()
+                };
+                out.push_str(&escape_attr(&rendered_value));
                 out.push('"');
             }
             out.push('>');
@@ -1242,7 +1339,15 @@ fn render_node(
             if !children.is_empty() {
                 out.push('\n');
                 for child in children {
-                    render_node(child, depth + 1, registry, out, head_extra, assets)?;
+                    render_node(
+                        child,
+                        depth + 1,
+                        registry,
+                        base_path,
+                        out,
+                        head_extra,
+                        assets,
+                    )?;
                 }
                 out.push_str(&indent);
             }
@@ -1252,6 +1357,57 @@ fn render_node(
         }
     }
     Ok(())
+}
+
+fn rebase_url(base_path: &str, value: &str) -> String {
+    if base_path.is_empty() {
+        return value.to_string();
+    }
+    if value.starts_with('/') && !value.starts_with("//") {
+        format!("{base_path}{value}")
+    } else {
+        value.to_string()
+    }
+}
+
+fn rebase_html_attr_urls(html: &str, base_path: &str) -> String {
+    if base_path.is_empty() {
+        return html.to_string();
+    }
+    let mut output = String::with_capacity(html.len());
+    let mut rest = html;
+    loop {
+        let next_href = rest.find("href=\"");
+        let next_src = rest.find("src=\"");
+        let next = match (next_href, next_src) {
+            (Some(left), Some(right)) => Some(if left <= right {
+                (left, "href=\"".len())
+            } else {
+                (right, "src=\"".len())
+            }),
+            (Some(left), None) => Some((left, "href=\"".len())),
+            (None, Some(right)) => Some((right, "src=\"".len())),
+            (None, None) => None,
+        };
+        let Some((position, attr_len)) = next else {
+            output.push_str(rest);
+            break;
+        };
+        let value_start = position + attr_len;
+        output.push_str(&rest[..value_start]);
+        let Some(end) = rest[value_start..].find('"') else {
+            output.push_str(&rest[value_start..]);
+            break;
+        };
+        let value = &rest[value_start..value_start + end];
+        if value.starts_with('/') && !value.starts_with("//") {
+            output.push_str(base_path);
+        }
+        output.push_str(value);
+        output.push('"');
+        rest = &rest[value_start + end + 1..];
+    }
+    output
 }
 
 fn escape_attr(value: &str) -> String {
@@ -1609,5 +1765,115 @@ site:
                     .contains("unsafe asset path `../escape.css`")
         }));
         assert!(!out.exists());
+    }
+
+    #[test]
+    fn applies_site_base_path_to_root_relative_urls() {
+        let source = r#"
+version: 1
+application:
+  id: site-base
+  name: Site Base
+site:
+  title: Site Base
+  base_path: /dadl/
+  head:
+    stylesheets: [/styles.css, https://cdn.example/style.css]
+    scripts: [/app.js, //cdn.example/app.js]
+  pages:
+    home:
+      body:
+        - element: main
+          children:
+            - element: a
+              attributes:
+                href: /docs
+                data-id: keep
+              text: Docs
+            - element: img
+              attributes:
+                src: /logo.png
+            - element: img
+              attributes:
+                src: relative.png
+            - element: img
+              attributes:
+                src: //cdn.example/logo.png
+            - element: a
+              attributes:
+                href: https://example.com
+              text: External
+  routes:
+    - path: /
+      page: home
+  assets:
+    - path: styles.css
+      content: "body { color: red; }"
+"#;
+        let out = temp_dir("base-path");
+        let report = build_site(source, DocumentFormat::Yaml, None, &out).expect("build site");
+        assert_eq!(report.pages, vec!["index.html"]);
+        assert_eq!(report.assets, vec!["styles.css"]);
+        let html = fs::read_to_string(out.join("index.html")).expect("index");
+        assert!(html.contains("<link rel=\"stylesheet\" href=\"/dadl/styles.css\">"));
+        assert!(html.contains("<script src=\"/dadl/app.js\" defer></script>"));
+        assert!(html.contains("https://cdn.example/style.css"));
+        assert!(html.contains("//cdn.example/app.js"));
+        assert!(html.contains("data-id=\"keep\""));
+        assert!(html.contains("href=\"/dadl/docs\""));
+        assert!(html.contains("src=\"/dadl/logo.png\""));
+        assert!(html.contains("src=\"relative.png\""));
+        assert!(html.contains("src=\"//cdn.example/logo.png\""));
+        assert!(html.contains("href=\"https://example.com\""));
+        let _ = fs::remove_dir_all(out);
+
+        let invalid_out = temp_dir("base-path-invalid");
+        let invalid = source.replace("base_path: /dadl/", "base_path: dadl");
+        let diagnostics = build_site(&invalid, DocumentFormat::Yaml, None, &invalid_out)
+            .expect_err("invalid base path");
+        assert!(diagnostics.iter().any(|diagnostic| {
+            diagnostic.code == "DADL_INVALID_SITE" && diagnostic.path == "site.base_path"
+        }));
+        assert!(!invalid_out.exists());
+    }
+
+    #[test]
+    fn applies_base_path_override_and_rebases_component_markup() {
+        let mut registry = PluginRegistry::new();
+        registry
+            .register_plugin(std::sync::Arc::new(TestComponentPlugin {
+                asset_path: "assets/badge.css",
+            }))
+            .expect("register");
+        let out = temp_dir("base-path-component");
+        let report = build_site_with_registry_and_base_path(
+            component_source(),
+            DocumentFormat::Yaml,
+            None,
+            &out,
+            &registry,
+            Some("/override/"),
+        )
+        .expect("build with override");
+        assert_eq!(report.assets, vec!["assets/badge.css"]);
+        let html = fs::read_to_string(out.join("index.html")).expect("index");
+        assert!(html.contains("<link rel=\"stylesheet\" href=\"/override/assets/badge.css\">"));
+        assert!(!html.contains("href=\"/assets/badge.css\""));
+        let _ = fs::remove_dir_all(out);
+
+        let invalid_out = temp_dir("base-path-override-invalid");
+        let diagnostics = build_site_with_registry_and_base_path(
+            component_source(),
+            DocumentFormat::Yaml,
+            None,
+            &invalid_out,
+            &registry,
+            Some("../escape"),
+        )
+        .expect_err("invalid override");
+        assert!(diagnostics.iter().any(|diagnostic| {
+            diagnostic.code == "DADL_INVALID_SITE" && diagnostic.path == "site.base_path"
+        }));
+        assert!(!invalid_out.exists());
     }
 }

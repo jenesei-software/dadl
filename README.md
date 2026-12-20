@@ -278,11 +278,13 @@ The generated directory includes landing `index.html`, English docs under `docs/
 Russian docs under `docs/ru-RU/` (via `source_root: ../..`), grouped sidebar navigation,
 language switch links, docs CSS + client search/Mermaid script (`docs/docs.css`,
 `docs/docs.js`), wordmark CSS/JS, site CSS/script, and `404.html` (served with HTTP 404
-by `--web-dir` for unknown routes). `pnpm website:parity` builds this model to a
-temporary directory and compares every English and Russian docs page (localized
-titles/grouped sidebar/language switch/TOC/headings/links/metadata) plus landing
-semantic DOM, head tags, and key CSS tokens/declarations against `apps/website` and the
-prototype styles.
+by `--web-dir` for unknown routes). Optional `site.base_path: /dadl` or
+`dadl build --base-path /dadl` prefixes root-relative links/assets/head/component/docs
+URLs for subpath hosting while keeping output file paths unchanged (CLI override wins).
+`pnpm website:parity` builds this model to a temporary directory and compares every
+English and Russian docs page (localized titles/grouped sidebar/language switch/TOC/
+headings/links/metadata) plus landing semantic DOM, head tags, and key CSS tokens/
+declarations against `apps/website` and the prototype styles.
 
 Build the static declarative website into `dist-site/` (ignored build output):
 
@@ -292,11 +294,12 @@ pnpm website:build:dadl
 
 CI (`.github/workflows/ci.yml`) runs Rust fmt/clippy/tests with a PostgreSQL 16
 service, frontend tests/builds + `website:parity`, and uploads the generated
-`dist-site` artifact. `.github/workflows/website-pages.yml` builds and deploys the
-static site to GitHub Pages on `main` for public repositories or on manual dispatch
-(private repositories without a Pages-capable plan are skipped automatically to avoid
-red runs); generated links are root-absolute (`/docs`, `/assets`), so Pages must serve
-at a domain root (custom domain or `<user>.github.io`) rather than a project subpath.
+`dist-site` artifact. `.github/workflows/website-pages.yml` runs
+`actions/configure-pages@v5` first, passes its `base_path` output to
+`cargo run -p dadl-cli -- build ... --base-path`, and deploys the static site to GitHub
+Pages on `main` for public repositories or on manual dispatch (private repositories
+without a Pages-capable plan are skipped automatically). With the effective base path,
+project Pages subpaths such as `/dadl/` work without requiring a custom domain.
 
 Create and run a new external WebAssembly plugin scaffold:
 

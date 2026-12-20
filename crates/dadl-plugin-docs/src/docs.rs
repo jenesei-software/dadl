@@ -236,6 +236,7 @@ struct LocaleSpec {
 struct DocsSpec {
     brand: String,
     base_path: String,
+    site_base_path: String,
     source_root: Option<String>,
     stylesheets: Vec<String>,
     scripts: Vec<String>,
@@ -922,14 +923,53 @@ fn parse_docs_section(root: &RawValue, diagnostics: &mut Vec<Diagnostic>) -> Opt
             config_path: "docs".to_string(),
         }]
     };
+    let site_base_path = root
+        .get("site")
+        .and_then(|site| site.get("base_path"))
+        .and_then(RawValue::as_str)
+        .and_then(normalize_public_base_path)
+        .unwrap_or_default();
     Some(DocsSpec {
         brand,
         base_path,
+        site_base_path,
         source_root,
         stylesheets,
         scripts,
         locales,
     })
+}
+
+fn normalize_public_base_path(raw: &str) -> Option<String> {
+    if raw.is_empty() || raw == "/" {
+        return Some(String::new());
+    }
+    let trimmed = raw.trim_end_matches('/');
+    if !trimmed.starts_with('/')
+        || trimmed.contains('\\')
+        || trimmed.contains('?')
+        || trimmed.contains('#')
+        || trimmed.contains('*')
+        || trimmed.contains("//")
+    {
+        return None;
+    }
+    let body = trimmed.strip_prefix('/')?;
+    if body.is_empty() {
+        return Some(String::new());
+    }
+    for segment in body.split('/') {
+        if segment.is_empty()
+            || segment == "."
+            || segment == ".."
+            || !segment
+                .chars()
+                .all(|ch| ch.is_ascii_alphanumeric() || matches!(ch, '.' | '_' | '-'))
+        {
+            return None;
+        }
+    }
+    Some(format!("/{body}"))
 }
 
 pub(crate) fn validate_docs_section(root: &RawValue, diagnostics: &mut Vec<Diagnostic>) {
@@ -1560,6 +1600,16 @@ fn render_docs_page(
 ) -> String {
     let locale = &locales[locale_index];
     let base = spec.base_path.trim_end_matches('/');
+    let asset_base = if spec.site_base_path.is_empty() {
+        base.to_string()
+    } else {
+        format!("{}{}", spec.site_base_path, base)
+    };
+    let site_root = if spec.site_base_path.is_empty() {
+        "/".to_string()
+    } else {
+        format!("{}/", spec.site_base_path)
+    };
     let ui = ui_strings(&locale.spec.lang);
     let title_text = current
         .seo_title
@@ -1594,9 +1644,9 @@ fn render_docs_page(
     html.push_str("\">\n<meta name=\"twitter:description\" content=\"");
     html.push_str(&escape_html(&description));
     html.push_str("\">\n<link rel=\"stylesheet\" href=\"");
-    html.push_str(&escape_html(&format!("{base}/docs.css")));
+    html.push_str(&escape_html(&format!("{asset_base}/docs.css")));
     html.push_str("\">\n<script src=\"");
-    html.push_str(&escape_html(&format!("{base}/docs.js")));
+    html.push_str(&escape_html(&format!("{asset_base}/docs.js")));
     html.push_str("\" defer></script>\n");
     for stylesheet in &spec.stylesheets {
         html.push_str("<link rel=\"stylesheet\" href=\"");
@@ -1609,7 +1659,9 @@ fn render_docs_page(
         html.push_str("\" defer></script>\n");
     }
     html.push_str("</head>\n<body>\n<div class=\"site-root\">\n<div class=\"docs-shell\">\n");
-    html.push_str("<header class=\"docs-topbar\"><a class=\"docs-brand\" href=\"/\">");
+    html.push_str("<header class=\"docs-topbar\"><a class=\"docs-brand\" href=\"");
+    html.push_str(&escape_html(&site_root));
+    html.push_str("\">");
     html.push_str(&escape_html(&spec.brand));
     html.push_str("</a><span class=\"docs-topbar-title\">");
     html.push_str(&escape_html(&locale.spec.title));
@@ -1664,7 +1716,9 @@ fn render_docs_page(
         html.push_str(&escape_html(&other.spec.code.to_ascii_uppercase()));
         html.push_str("</a>");
     }
-    html.push_str("</div><a class=\"docs-topbar-link\" href=\"/\">");
+    html.push_str("</div><a class=\"docs-topbar-link\" href=\"");
+    html.push_str(&escape_html(&site_root));
+    html.push_str("\">");
     html.push_str(&escape_html(ui.landing));
     html.push_str("</a></header>\n");
     html.push_str("<div class=\"docs-layout\">\n<aside class=\"docs-sidebar\" aria-label=\"");
@@ -1779,11 +1833,16 @@ fn prepare_locale(
 ) -> PreparedLocale {
     let base = spec.base_path.trim_end_matches('/');
     let base_rel_root = spec.base_path.trim_start_matches('/');
-    let is_default = locale_index == 0;
-    let base_url = if is_default {
+    let public_docs_base = if spec.site_base_path.is_empty() {
         base.to_string()
     } else {
-        format!("{base}/{}", locale.code)
+        format!("{}{}", spec.site_base_path, base)
+    };
+    let is_default = locale_index == 0;
+    let base_url = if is_default {
+        public_docs_base
+    } else {
+        format!("{public_docs_base}/{}", locale.code)
     };
     let base_rel = if is_default {
         base_rel_root.to_string()
@@ -2024,13 +2083,36 @@ pub fn build_docs(
     model_dir: Option<&Path>,
     out_dir: &Path,
 ) -> Result<DocsBuildReport, Vec<Diagnostic>> {
+    build_docs_with_base_path(source, format, model_dir, out_dir, None)
+}
+
+/// Validate/build docs pages with an optional public URL base path override.
+pub fn build_docs_with_base_path(
+    source: &str,
+    format: DocumentFormat,
+    model_dir: Option<&Path>,
+    out_dir: &Path,
+    base_path_override: Option<&str>,
+) -> Result<DocsBuildReport, Vec<Diagnostic>> {
     let root = parse_document(source, format)?;
     let mut diagnostics = Vec::new();
-    let Some(spec) = parse_docs_section(&root, &mut diagnostics) else {
+    let Some(mut spec) = parse_docs_section(&root, &mut diagnostics) else {
         return Ok(DocsBuildReport::default());
     };
     if !diagnostics.is_empty() {
         return Err(diagnostics);
+    }
+    if let Some(raw) = base_path_override {
+        match normalize_public_base_path(raw) {
+            Some(path) => spec.site_base_path = path,
+            None => {
+                return Err(vec![Diagnostic::error(
+                    "DADL_INVALID_DOCS",
+                    "base_path",
+                    "base path must be a safe absolute URL prefix such as `/dadl` or `/`",
+                )]);
+            }
+        }
     }
     let base_dir = model_dir.unwrap_or_else(|| Path::new("."));
     let source_dir = match &spec.source_root {
@@ -2593,5 +2675,101 @@ docs:
             diagnostic.code == "DADL_INVALID_DOCS" && diagnostic.path == "docs.overview"
         }));
         let _ = fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn applies_site_base_path_to_docs_urls_without_changing_output_paths() {
+        let dir = temp_dir("base-path");
+        fs::create_dir_all(dir.join("docs")).unwrap();
+        fs::write(
+            dir.join("README.md"),
+            "# Docs Home\n\nSee [language](docs/language.md).\n",
+        )
+        .unwrap();
+        fs::write(
+            dir.join("docs/language.md"),
+            "# Language\n\nBack to [overview](../README.md).\n",
+        )
+        .unwrap();
+        let model = r#"
+version: 1
+application:
+  id: docs-base
+  name: Docs Base
+site:
+  base_path: /dadl/
+docs:
+  base_path: /docs
+  sources: [README.md, docs/*.md]
+  overview: README.md
+"#;
+        let out = temp_dir("base-path-out");
+        let report = build_docs(model, DocumentFormat::Yaml, Some(&dir), &out).expect("build docs");
+        assert_eq!(
+            report.pages,
+            vec!["docs/index.html", "docs/language/index.html"]
+        );
+        assert_eq!(report.assets, vec!["docs/docs.css", "docs/docs.js"]);
+        let overview = fs::read_to_string(out.join("docs/index.html")).unwrap();
+        assert!(overview.contains("<link rel=\"stylesheet\" href=\"/dadl/docs/docs.css\">"));
+        assert!(overview.contains("<script src=\"/dadl/docs/docs.js\" defer></script>"));
+        assert!(overview.contains("<a class=\"docs-brand\" href=\"/dadl/\">DADL</a>"));
+        assert!(overview.contains("<a class=\"docs-topbar-link\" href=\"/dadl/\">Landing</a>"));
+        assert!(overview.contains("<a href=\"/dadl/docs/language/\">Language</a>"));
+        assert!(overview.contains("href=\"/dadl/docs/language/\""));
+        assert!(overview.contains("href=\"/dadl/docs/\""));
+        let language = fs::read_to_string(out.join("docs/language/index.html")).unwrap();
+        assert!(language.contains("href=\"/dadl/docs/\">overview</a>"));
+        let script = fs::read_to_string(out.join("docs/docs.js")).unwrap();
+        assert!(script.contains("\"url\":\"/dadl/docs/\""));
+        assert!(script.contains("\"url\":\"/dadl/docs/language/\""));
+        assert!(!out.join("dadl").exists());
+        let _ = fs::remove_dir_all(out);
+
+        let override_model = r#"
+version: 1
+application:
+  id: docs-base-override
+  name: Docs Base Override
+docs:
+  base_path: /docs
+  sources: [README.md, docs/*.md]
+  overview: README.md
+"#;
+        let out = temp_dir("base-path-override");
+        let report = build_docs_with_base_path(
+            override_model,
+            DocumentFormat::Yaml,
+            Some(&dir),
+            &out,
+            Some("/override/"),
+        )
+        .expect("build with override");
+        assert_eq!(
+            report.pages,
+            vec!["docs/index.html", "docs/language/index.html"]
+        );
+        let overview = fs::read_to_string(out.join("docs/index.html")).unwrap();
+        assert!(overview.contains("<link rel=\"stylesheet\" href=\"/override/docs/docs.css\">"));
+        assert!(overview.contains("<a class=\"docs-brand\" href=\"/override/\">DADL</a>"));
+        assert!(overview.contains("<a href=\"/override/docs/language/\">Language</a>"));
+        let script = fs::read_to_string(out.join("docs/docs.js")).unwrap();
+        assert!(script.contains("\"url\":\"/override/docs/language/\""));
+        let _ = fs::remove_dir_all(out);
+
+        let invalid_out = temp_dir("base-path-invalid");
+        let diagnostics = build_docs_with_base_path(
+            override_model,
+            DocumentFormat::Yaml,
+            Some(&dir),
+            &invalid_out,
+            Some("../bad"),
+        )
+        .expect_err("invalid override");
+        assert!(diagnostics.iter().any(|diagnostic| {
+            diagnostic.code == "DADL_INVALID_DOCS" && diagnostic.path == "base_path"
+        }));
+        assert!(!invalid_out.exists());
+        let _ = fs::remove_dir_all(dir);
     }
 }

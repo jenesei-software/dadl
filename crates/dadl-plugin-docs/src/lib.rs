@@ -7,7 +7,7 @@ use dadl_model::Diagnostic;
 use dadl_parser::RawValue;
 use std::sync::Arc;
 
-pub use docs::{DocsBuildReport, build_docs};
+pub use docs::{DocsBuildReport, build_docs, build_docs_with_base_path};
 
 pub const DOCS_PLUGIN_ID: &str = "@dadl/plugin-docs";
 

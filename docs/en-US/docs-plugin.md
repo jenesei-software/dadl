@@ -77,7 +77,9 @@ fails with `DADL_MISSING_CAPABILITY` at `docs`.
 - `title`: optional non-empty string, default `Documentation`.
 - `brand`: optional non-empty string, default `DADL`.
 - `base_path`: safe absolute non-root path (default `/docs`); no `..`, queries, or
-  wildcards.
+  wildcards. The docs mount/output path; if the model declares a valid
+  `site.base_path` (or `dadl build --base-path` is used), emitted docs URLs inherit that
+  public prefix while output files remain under `docs.base_path` (`docs/...`).
 - `source_root`: optional model-relative directory path (default: model directory).
   `..` segments are allowed so a model under `examples/website` can bundle repository
   docs with `source_root: ../..`; absolute paths, backslashes, wildcards, queries, and
@@ -142,6 +144,14 @@ Each page includes:
 (`pages`/`assets` sorted/deduplicated) and writes both into `<dist>`. Legacy
 single-locale models keep the same page paths and `docs/docs.css` asset, and also emit
 `docs/docs.js` for search/Mermaid.
+
+With a site base path `/dadl` (from `site.base_path` or CLI `--base-path`, for example
+`dadl build examples/website/dadl.yaml --out dist-site --base-path /dadl`), docs pages
+are still written to `docs/index.html`, `docs/<slug>/index.html`, and
+`docs/ru-RU/...`, while docs CSS/JS URLs, sidebar/topnav/language-switch links,
+rewritten internal `.md` links, search index URLs in `docs.js`, metadata URLs, and
+brand/landing links use `/dadl/docs/...` and `/dadl/`. The CLI override wins over the
+model value and applies to both site and docs in one build.
 
 ## Limitations / next steps
 

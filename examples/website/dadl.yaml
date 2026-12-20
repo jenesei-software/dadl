@@ -7,6 +7,7 @@ plugins:
 site:
   title: DADL
   lang: en
+  # base_path: /dadl # optional deployment URL prefix for subpath hosting (overridden by --base-path)
   head:
     meta:
       - name: viewport
@@ -188,15 +189,18 @@ site:
             decoded = pathname;
           }
           const normalized = decoded.replace(/\/+$/, "") || "/";
-          if (normalized.startsWith("/docs/ru-RU/")) {
-            const slug = normalized.slice("/docs/ru-RU/".length);
-            title.textContent = "Документ не найден";
-            message.textContent = `Страница документации «${slug}» не существует.`;
-          } else if (normalized.startsWith("/docs/ru-RU")) {
-            title.textContent = "Документ не найден";
-            message.textContent = "Страница документации не существует.";
-          } else if (normalized.startsWith("/docs/")) {
-            const slug = normalized.slice("/docs/".length);
+          const ruMatch = /(?:^|\/)docs\/ru-RU(?:\/(.*))?$/.exec(normalized);
+          const enMatch = /(?:^|\/)docs\/(.+)$/.exec(normalized);
+          if (ruMatch) {
+            if (ruMatch[1]) {
+              title.textContent = "Документ не найден";
+              message.textContent = `Страница документации «${ruMatch[1]}» не существует.`;
+            } else {
+              title.textContent = "Документ не найден";
+              message.textContent = "Страница документации не существует.";
+            }
+          } else if (enMatch) {
+            const slug = enMatch[1];
             title.textContent = "Document not found";
             message.textContent = `The documentation page \`${slug}\` does not exist.`;
           } else {

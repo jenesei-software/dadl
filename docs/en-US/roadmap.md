@@ -5,8 +5,9 @@ hardening (TLS, shared rate limiting, OIDC login redirect, policy metrics, coord
 audit pruning), Studio migration UI, Studio multi-file workspace/save/autocomplete/
 breakpoint debugger (X-01), web runtime themes/custom components/nested
 layouts/permission hints (X-03), website docs experience (search, Mermaid, route
-metadata), and bilingual English/Russian structured docs portal with grouped
-navigation/language switch in the docs plugin and website. Remaining backlog is the
+metadata), bilingual English/Russian structured docs portal with grouped
+navigation/language switch in the docs plugin and website, and static site/docs
+`base_path`/`--base-path` subpath hosting for GitHub project Pages. Remaining backlog is the
 larger platform item P-04 (external JS/TS UI
 plugin host/process plugins/physical plugin crate split), X-01 follow-ups X-06
 (cross-file imports), X-07 (stdio JSON-RPC LSP server), X-08 (expression/workflow

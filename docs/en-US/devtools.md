@@ -49,6 +49,7 @@ Build a model using the site plugin (`@dadl/plugin-site` / `@dadl/preset-site`):
 cargo run -p dadl-cli -- build examples/site/dadl.yaml --out dist
 cargo run -p dadl-cli -- build examples/website/dadl.yaml --out dist
 cargo run -p dadl-cli -- build examples/website/dadl.yaml --out dist --format json
+cargo run -p dadl-cli -- build examples/website/dadl.yaml --out dist-site --base-path /dadl
 ```
 
 The command validates the model with plugin gating, renders site routes/pages and head/
@@ -60,8 +61,9 @@ When the site declares `not_found: <page>`, `<out>/404.html` is rendered and lis
 the merged report; `dadl-runtime --web-dir <out>` serves it with status 404 for unknown
 non-API paths. Invalid models, missing site/docs capabilities or sections, unknown
 components, invalid wordmark props, unsafe paths, and missing asset/source files exit
-`1` with diagnostics. See `docs/site.md`, `docs/docs-plugin.md`, and
-`docs/wordmark-plugin.md` for schemas.
+`1` with diagnostics. `--base-path <PATH>` prefixes root-relative site/docs URLs for
+subpath hosting without changing output paths; invalid values fail before writes. See
+`docs/site.md`, `docs/docs-plugin.md`, and `docs/wordmark-plugin.md` for schemas.
 
 ## `dadl dev` — one-command demo bootstrap
 

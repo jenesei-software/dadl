@@ -55,12 +55,12 @@ fail before any files are written.
 
 ### Requirement: Static docs rendering and link routing
 
-`dadl build` MUST generate default-locale pages at `{base_path}/index.html` and
-`{base_path}/{slug}/index.html`, and additional locale pages under `{base_path}/{code}`
-using the same mapping. Each page MUST include localized chrome/metadata, grouped
-sidebar and top-level section links, a slug-preserving language switch with overview
-fallback, Markdown/TOC/heading ids, locale-aware internal `.md` routing, external
-new-tab links, and deterministic merged build reports.
+`dadl build` MUST generate default pages at `{base_path}/index.html`/
+`{base_path}/{slug}/index.html` and other locales under `{base_path}/{code}`, with
+localized chrome/metadata, grouped navigation, slug-preserving language switch,
+Markdown/TOC, locale-aware `.md` routing, external new-tab links, and deterministic
+reports. An effective site base path MUST prefix docs URLs/assets; output paths stay
+under `docs.base_path`.
 
 #### Scenario: Docs pages render with navigation, TOC, and routing
 
@@ -71,6 +71,11 @@ new-tab links, and deterministic merged build reports.
 
 - **WHEN** a valid localized model with multiple locales and Russian/English sources is built through `dadl build`
 - **THEN** default and locale-prefixed overview/doc pages exist with localized sidebar groups/active state, same-page language-switch links (or locale overview fallback), localized labels/meta, heading anchors/TOC, rewritten locale-aware internal links, external link attrs, and deterministic report lists
+
+#### Scenario: Docs output URLs honor effective base path
+
+- **WHEN** docs are built with `site.base_path: /dadl` or a `/dadl` build override and docs `base_path: /docs`
+- **THEN** pages still write to `docs/...` and `docs/ru-RU/...`, while page CSS/JS, sidebar/topnav/language links, rewritten `.md` links, search index URLs, metadata URLs, and brand/landing links use `/dadl/docs/...` and `/dadl/`
 
 #### Scenario: Build errors leave docs pages unwritten
 

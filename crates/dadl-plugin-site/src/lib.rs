@@ -8,7 +8,9 @@ use dadl_model::Diagnostic;
 use dadl_parser::RawValue;
 use std::sync::Arc;
 
-pub use site::{SiteBuildReport, build_site, build_site_with_registry};
+pub use site::{
+    SiteBuildReport, build_site, build_site_with_registry, build_site_with_registry_and_base_path,
+};
 
 pub const HTML_PLUGIN_ID: &str = "@dadl/plugin-html";
 pub const SITE_PLUGIN_ID: &str = "@dadl/plugin-site";

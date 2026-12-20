@@ -55,6 +55,9 @@ enum Commands {
         /// Output directory for generated pages/assets
         #[arg(long)]
         out: PathBuf,
+        /// Optional public URL base path prefix (for example /dadl); overrides site.base_path
+        #[arg(long = "base-path", value_name = "PATH")]
+        base_path: Option<String>,
         /// Output format
         #[arg(long, value_enum, default_value_t = OutputFormat::Human)]
         format: OutputFormat,
@@ -1467,6 +1470,7 @@ fn print_plugin_manifest_human(manifest: &PluginManifest) {
 fn run_build(
     path: &PathBuf,
     out: &Path,
+    base_path: Option<&str>,
     format: OutputFormat,
     plugin_dirs: &[PathBuf],
 ) -> ExitCode {
@@ -1508,12 +1512,13 @@ fn run_build(
         return ExitCode::from(1);
     }
     let model_dir = path.parent();
-    let site_report = match dadl_plugin_site::build_site_with_registry(
+    let site_report = match dadl_plugin_site::build_site_with_registry_and_base_path(
         &source,
         document_format,
         model_dir,
         out,
         &registry,
+        base_path,
     ) {
         Ok(report) => report,
         Err(diagnostics) => {
@@ -1521,7 +1526,13 @@ fn run_build(
             return ExitCode::from(1);
         }
     };
-    let docs_report = match dadl_plugin_docs::build_docs(&source, document_format, model_dir, out) {
+    let docs_report = match dadl_plugin_docs::build_docs_with_base_path(
+        &source,
+        document_format,
+        model_dir,
+        out,
+        base_path,
+    ) {
         Ok(report) => report,
         Err(diagnostics) => {
             emit_invalid(&diagnostics, format);
@@ -1715,7 +1726,12 @@ fn main() -> ExitCode {
                 ExitCode::from(1)
             }
         }
-        Commands::Build { path, out, format } => run_build(&path, &out, format, &plugin_dirs),
+        Commands::Build {
+            path,
+            out,
+            base_path,
+            format,
+        } => run_build(&path, &out, base_path.as_deref(), format, &plugin_dirs),
         Commands::Inspect { path, format } => run_inspect(&path, format, &plugin_dirs),
         Commands::Graph { path, format } => run_graph(&path, format, &plugin_dirs),
         Commands::Eval {
