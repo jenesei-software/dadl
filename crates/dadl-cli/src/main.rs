@@ -189,6 +189,9 @@ enum Commands {
         /// Skip demo actor seeding
         #[arg(long)]
         no_seed: bool,
+        /// Watch the model file and hot-reload runtime schema/computed state
+        #[arg(long)]
+        watch: bool,
         #[command(flatten)]
         database_options: DatabaseOptionsArgs,
     },
@@ -1337,6 +1340,7 @@ async fn run_dev_server(
     no_docker: bool,
     seed_options: SeedOptions,
     database_options: PostgresOptions,
+    watch_model: bool,
 ) -> Result<(), String> {
     let app_id = model.application.id.clone();
     let storage =
@@ -1345,6 +1349,8 @@ async fn run_dev_server(
         Box::new(storage),
         model.clone(),
         RuntimeOptions {
+            model_watch_path: watch_model.then(|| model_path.clone()),
+            model_watch_interval_seconds: 1,
             security: SecurityOptions {
                 dev_endpoints: true,
                 dev_token: std::env::var("DADL_DEV_TOKEN")
@@ -1397,6 +1403,7 @@ fn run_dev(
     seed_name: String,
     seed_email: String,
     no_seed: bool,
+    watch: bool,
     database_options: DatabaseOptionsArgs,
     plugin_dirs: &[PathBuf],
 ) -> ExitCode {
@@ -1451,6 +1458,7 @@ fn run_dev(
         no_docker,
         seed_options,
         database_options,
+        watch,
     )) {
         Ok(()) => ExitCode::SUCCESS,
         Err(message) => {
@@ -1826,6 +1834,7 @@ fn main() -> ExitCode {
             seed_name,
             seed_email,
             no_seed,
+            watch,
             database_options,
         } => run_dev(
             model,
@@ -1839,6 +1848,7 @@ fn main() -> ExitCode {
             seed_name,
             seed_email,
             no_seed,
+            watch,
             database_options,
             &plugin_dirs,
         ),

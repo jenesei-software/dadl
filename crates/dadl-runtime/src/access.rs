@@ -44,13 +44,14 @@ pub(crate) async fn authorize(
     action: PermissionAction,
 ) -> Result<Option<Authorization>, ApiError> {
     let actor_id = resolve_actor_id(runtime, storage, headers).await?;
-    let Some(permissions) = runtime.model().permissions.as_ref() else {
+    let model = runtime.model();
+    let Some(permissions) = model.permissions.as_ref() else {
         return Ok(None);
     };
     let actor_id = actor_id.ok_or_else(|| {
         ApiError::unauthenticated("missing actor credential for permissions-enabled model")
     })?;
-    let actor = resolve_actor(storage, runtime.model(), permissions, actor_id).await?;
+    let actor = resolve_actor(storage, &model, permissions, actor_id).await?;
     let Some(policy) = permissions
         .policies
         .get(entity)
@@ -75,12 +76,11 @@ pub(crate) async fn authorize(
     }
     let condition = match &policy.condition {
         Some(expression) => {
-            let environment =
-                policy_type_environment(runtime.model(), entity).ok_or_else(|| {
-                    ApiError::from_runtime(RuntimeError::Computed(format!(
-                        "missing policy type environment for `{entity}`"
-                    )))
-                })?;
+            let environment = policy_type_environment(&model, entity).ok_or_else(|| {
+                ApiError::from_runtime(RuntimeError::Computed(format!(
+                    "missing policy type environment for `{entity}`"
+                )))
+            })?;
             let compiled =
                 ExpressionEngine::compile(expression, &environment).map_err(|error| {
                     ApiError::from_runtime(RuntimeError::Computed(format!(

@@ -62,6 +62,8 @@ Flags:
 | `--database-connect-retries <n>` | Startup connect retries, default `3` (`0..=20`; env `DADL_DATABASE_CONNECT_RETRIES`) |
 | `--database-tls-mode <mode>` | `disable` (default), `require`, or `verify-full` (env `DADL_DATABASE_TLS_MODE`) |
 | `--database-ca-cert <path>` | Optional PEM CA certificate for `verify-full` only (env `DADL_DATABASE_CA_CERT`) |
+| `--watch-model` | Watch the `--model` file and hot-reload schema/computed state on valid changes (env `DADL_WATCH_MODEL`) |
+| `--watch-model-interval-seconds <n>` | Model watcher polling interval in seconds, default `1` (env `DADL_WATCH_MODEL_INTERVAL_SECONDS`) |
 
 The runtime binary itself applies migrations at startup; use
 `dadl migrate <model>` (see `docs/devtools.md`) to preview/apply plans with
@@ -118,6 +120,22 @@ starting Docker Compose/UI builds.
 
 `Runtime::schema_state()` exposes the active model and migration history for
 operational checks and tests.
+
+### Model hot reload
+
+`Runtime::reload_model(model)` compares canonical content (ignoring version); if
+changed it locks the base storage, bumps target version to `active.version + 1`,
+plans/applies schema changes with the runtime's stored backfill/allow-destructive
+options, rebuilds computed runtimes, and atomically swaps model/computed snapshots.
+Errors leave the previous model serving.
+
+With `--watch-model` (or `dadl dev --watch`) runtime spawns a background task polling
+`--model` every `--watch-model-interval-seconds` (default `1`): unchanged content is
+ignored, invalid/partially-written files are skipped until the next change, and valid
+changes invoke `reload_model`. The task uses a weak runtime reference and stops when
+runtime state is dropped. The watcher uses the standard analyzer registry; models
+needing external `--plugin-dir` packages still start via `dadl` plugin-aware validation
+and require restart for plugin-set changes affecting custom sections.
 
 ## Authentication and permissions
 

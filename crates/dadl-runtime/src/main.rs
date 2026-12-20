@@ -31,6 +31,12 @@ struct Args {
     /// HMAC secret enabling signed bearer-token authentication (env DADL_AUTH_SECRET)
     #[arg(long)]
     token_secret: Option<String>,
+    /// Watch the model file and hot-reload schema/computed state on changes
+    #[arg(long, env = "DADL_WATCH_MODEL")]
+    watch_model: bool,
+    /// Model watcher polling interval in seconds
+    #[arg(long, env = "DADL_WATCH_MODEL_INTERVAL_SECONDS", default_value_t = 1)]
+    watch_model_interval_seconds: u64,
     /// Enable local `/api/dev/*` endpoints (disabled by default)
     #[arg(long)]
     dev_endpoints: bool,
@@ -144,6 +150,8 @@ async fn run() -> Result<(), RuntimeError> {
         RuntimeOptions {
             allow_destructive: args.allow_destructive,
             backfills: BTreeMap::new(),
+            model_watch_path: args.watch_model.then(|| args.model.clone()),
+            model_watch_interval_seconds: args.watch_model_interval_seconds,
             security: SecurityOptions {
                 token_secret: resolve_token_secret(args.token_secret),
                 dev_endpoints: args.dev_endpoints,

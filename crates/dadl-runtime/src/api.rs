@@ -91,7 +91,7 @@ async fn metrics(State(runtime): State<Runtime>) -> Response {
 }
 
 async fn model(State(runtime): State<Runtime>) -> Json<ApplicationModel> {
-    Json(runtime.model().clone())
+    Json((*runtime.model()).clone())
 }
 
 async fn refresh_token(State(runtime): State<Runtime>, body: Bytes) -> Result<Response, ApiError> {
@@ -266,7 +266,8 @@ fn read_allowed_fields(
     entity: &str,
 ) -> Option<Vec<String>> {
     let actor = authorization?.actor.as_ref()?;
-    let permissions = runtime.model().permissions.as_ref()?;
+    let model = runtime.model();
+    let permissions = model.permissions.as_ref()?;
     let policy = permissions
         .policies
         .get(entity)?
@@ -494,7 +495,7 @@ async fn create_entity(
         .ok_or_else(|| ApiError::bad_request("INVALID_BODY", "`fields` is required"))?;
     let mut fields = parse_fields(&entity_model, fields_value)?;
     check_write_fields(authorization.as_ref(), &fields)?;
-    apply_create_workflow(runtime.model(), &entity, &mut fields)?;
+    apply_create_workflow(&runtime.model(), &entity, &mut fields)?;
     let extra = body.get("extra").cloned().unwrap_or_else(|| json!({}));
     let new_record = NewRecord::new(fields).with_extra(extra);
     let record_result = insert_transaction(&mut *storage, &entity, new_record).await;
@@ -505,8 +506,8 @@ async fn create_entity(
     let record = record_result?;
     let evaluated = evaluate_record(
         &mut *storage,
-        runtime.model(),
-        &runtime.inner.computed,
+        &runtime.model(),
+        runtime.computed_runtimes().as_ref(),
         &entity,
         &record,
     )
@@ -552,8 +553,14 @@ async fn read_entity(
     let record = record_result?
         .ok_or_else(|| ApiError::not_found(format!("record `{entity}` `{id}` was not found")))?;
     if let Some(authorized) = authorization.as_ref()
-        && !evaluate_record_policy(runtime.model(), authorized, &mut *storage, &entity, &record)
-            .await?
+        && !evaluate_record_policy(
+            &runtime.model(),
+            authorized,
+            &mut *storage,
+            &entity,
+            &record,
+        )
+        .await?
     {
         return Err(ApiError::forbidden(format!(
             "record `{entity}` `{id}` is not accessible by this policy"
@@ -561,8 +568,8 @@ async fn read_entity(
     }
     let evaluated = evaluate_record(
         &mut *storage,
-        runtime.model(),
-        &runtime.inner.computed,
+        &runtime.model(),
+        runtime.computed_runtimes().as_ref(),
         &entity,
         &record,
     )
@@ -619,7 +626,7 @@ async fn update_entity(
     }
     let record_result = update_transaction(
         &mut *storage,
-        runtime.model(),
+        &runtime.model(),
         authorization.as_ref(),
         &entity,
         id,
@@ -634,8 +641,8 @@ async fn update_entity(
     let record = record_result?;
     let evaluated = evaluate_record(
         &mut *storage,
-        runtime.model(),
-        &runtime.inner.computed,
+        &runtime.model(),
+        runtime.computed_runtimes().as_ref(),
         &entity,
         &record,
     )
@@ -671,7 +678,7 @@ async fn delete_entity(
     .await?;
     let delete_result = delete_transaction(
         &mut *storage,
-        runtime.model(),
+        &runtime.model(),
         authorization.as_ref(),
         &entity,
         id,
@@ -712,8 +719,14 @@ async fn history_entity(
         .ok_or_else(|| ApiError::not_found(format!("record `{entity}` `{id}` was not found")))?;
     if let Some(authorized) = &authorization
         && authorized.condition.is_some()
-        && !evaluate_record_policy(runtime.model(), authorized, &mut *storage, &entity, &record)
-            .await?
+        && !evaluate_record_policy(
+            &runtime.model(),
+            authorized,
+            &mut *storage,
+            &entity,
+            &record,
+        )
+        .await?
     {
         return Err(ApiError::forbidden(format!(
             "record `{entity}` `{id}` is not accessible by this policy"
@@ -882,8 +895,8 @@ async fn execute_query(
     for record in &page.items {
         let evaluated = evaluate_record(
             &mut *storage,
-            runtime.model(),
-            &runtime.inner.computed,
+            &runtime.model(),
+            runtime.computed_runtimes().as_ref(),
             entity,
             record,
         )

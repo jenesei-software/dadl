@@ -24,7 +24,9 @@ cargo run -p dadl-cli -- dev --ui studio --bind 127.0.0.1:3101
 
 `dadl dev --ui studio` builds `apps/studio/dist` when missing, starts the runtime/dev
 API (and PostgreSQL via `compose.yaml` when needed), and serves Studio at the printed
-URL. The development commands below describe the underlying pieces.
+URL. Add `--watch` to hot-reload runtime schema/computed state when the model file
+changes (`docs/runtime.md`). The development commands below describe the underlying
+pieces.
 
 ## Commands
 

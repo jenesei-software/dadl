@@ -7,8 +7,8 @@ use dadl_data::{ApplyOptions, DataValue, SchemaPlanner, SchemaState, StoragePort
 use dadl_model::ApplicationModel;
 use dadl_parser::DocumentFormat;
 use std::collections::{BTreeMap, BTreeSet};
-use std::path::Path;
-use std::sync::{Arc, Mutex as StdMutex};
+use std::path::{Path, PathBuf};
+use std::sync::{Arc, Mutex as StdMutex, RwLock};
 use tokio::sync::{Mutex, MutexGuard};
 
 /// Options controlling runtime schema synchronization and HTTP security.
@@ -17,6 +17,10 @@ pub struct RuntimeOptions {
     pub allow_destructive: bool,
     pub backfills: BTreeMap<String, DataValue>,
     pub security: SecurityOptions,
+    /// Optional model file path watched for hot reloads.
+    pub model_watch_path: Option<PathBuf>,
+    /// Polling interval in seconds for model hot reload (0 disables watcher).
+    pub model_watch_interval_seconds: u64,
 }
 
 /// HTTP Runtime state shared by API handlers.
@@ -27,8 +31,10 @@ pub struct Runtime {
 
 pub(crate) struct RuntimeInner {
     pub(crate) storage: Mutex<Box<dyn StoragePort>>,
-    pub(crate) model: ApplicationModel,
-    pub(crate) computed: BTreeMap<String, EntityComputed>,
+    pub(crate) model: RwLock<Arc<ApplicationModel>>,
+    pub(crate) computed: RwLock<Arc<BTreeMap<String, EntityComputed>>>,
+    pub(crate) allow_destructive: bool,
+    pub(crate) backfills: BTreeMap<String, DataValue>,
     pub(crate) security: SecurityOptions,
     pub(crate) oidc: crate::oidc::OidcState,
     pub(crate) revoked_tokens: StdMutex<BTreeSet<String>>,
@@ -151,12 +157,18 @@ impl Runtime {
         }
         let retention_days = options.security.audit_retention_days;
         let retention_interval_seconds = options.security.audit_retention_interval_seconds;
+        let model_watch_path = options.model_watch_path.clone();
+        let model_watch_interval_seconds = options.model_watch_interval_seconds;
+        let allow_destructive = options.allow_destructive;
+        let backfills = options.backfills.clone();
         let computed = build_computed_runtimes(&effective_model).map_err(RuntimeError::Computed)?;
         let runtime = Self {
             inner: Arc::new(RuntimeInner {
                 storage: Mutex::new(storage),
-                model: effective_model,
-                computed,
+                model: RwLock::new(Arc::new(effective_model)),
+                computed: RwLock::new(Arc::new(computed)),
+                allow_destructive,
+                backfills,
                 security: options.security,
                 oidc: crate::oidc::OidcState::default(),
                 revoked_tokens: StdMutex::new(BTreeSet::new()),
@@ -185,11 +197,102 @@ impl Runtime {
                 }
             });
         }
+        if let Some(path) = model_watch_path
+            && model_watch_interval_seconds > 0
+            && let Ok(handle) = tokio::runtime::Handle::try_current()
+        {
+            let weak = Arc::downgrade(&runtime.inner);
+            let interval = std::time::Duration::from_secs(model_watch_interval_seconds);
+            let mut last_source = std::fs::read_to_string(&path).ok();
+            handle.spawn(async move {
+                let mut ticker = tokio::time::interval(interval);
+                ticker.set_missed_tick_behavior(tokio::time::MissedTickBehavior::Skip);
+                ticker.tick().await;
+                loop {
+                    ticker.tick().await;
+                    let Some(inner) = weak.upgrade() else {
+                        break;
+                    };
+                    let Ok(source) = std::fs::read_to_string(&path) else {
+                        continue;
+                    };
+                    if last_source.as_deref() == Some(source.as_str()) {
+                        continue;
+                    }
+                    last_source = Some(source.clone());
+                    let Some(format) = DocumentFormat::from_path(&path) else {
+                        continue;
+                    };
+                    let Ok(model) = load_model_str(&source, format) else {
+                        continue;
+                    };
+                    let runtime = Runtime { inner };
+                    let _ = runtime.reload_model(model).await;
+                }
+            });
+        }
         Ok(runtime)
     }
 
-    pub fn model(&self) -> &ApplicationModel {
-        &self.inner.model
+    pub fn model(&self) -> Arc<ApplicationModel> {
+        self.inner
+            .model
+            .read()
+            .unwrap_or_else(|poisoned| poisoned.into_inner())
+            .clone()
+    }
+
+    pub(crate) fn computed_runtimes(&self) -> Arc<BTreeMap<String, EntityComputed>> {
+        self.inner
+            .computed
+            .read()
+            .unwrap_or_else(|poisoned| poisoned.into_inner())
+            .clone()
+    }
+
+    /// Hot-reload the active model: apply schema changes and swap model/computed state.
+    /// Returns `false` when canonical content is unchanged; errors leave prior state.
+    pub async fn reload_model(&self, model: ApplicationModel) -> Result<bool, RuntimeError> {
+        let current = self.model();
+        if canonical_without_version(&current) == canonical_without_version(&model) {
+            return Ok(false);
+        }
+        let mut storage = self.inner.storage.lock().await;
+        let state = storage
+            .schema_state()
+            .await
+            .map_err(RuntimeError::Storage)?;
+        let active = state.active_model;
+        let mut target = model;
+        if let Some(active_model) = &active {
+            target.version = active_model
+                .version
+                .checked_add(1)
+                .ok_or_else(|| RuntimeError::Computed("model version overflow".to_string()))?;
+        }
+        let plan =
+            SchemaPlanner::plan_with_backfills(active.as_ref(), &target, &self.inner.backfills);
+        storage
+            .apply_schema_plan(
+                plan,
+                ApplyOptions {
+                    allow_destructive: self.inner.allow_destructive,
+                },
+            )
+            .await
+            .map_err(RuntimeError::Storage)?;
+        let computed = build_computed_runtimes(&target).map_err(RuntimeError::Computed)?;
+        *self
+            .inner
+            .model
+            .write()
+            .unwrap_or_else(|poisoned| poisoned.into_inner()) = Arc::new(target);
+        *self
+            .inner
+            .computed
+            .write()
+            .unwrap_or_else(|poisoned| poisoned.into_inner()) = Arc::new(computed);
+        Ok(true)
     }
 
     pub(crate) async fn storage_lease(&self) -> StorageLease<'_> {
@@ -485,8 +588,10 @@ mod tests {
         Runtime {
             inner: Arc::new(RuntimeInner {
                 storage: Mutex::new(storage),
-                model,
-                computed: BTreeMap::new(),
+                model: RwLock::new(Arc::new(model)),
+                computed: RwLock::new(Arc::new(BTreeMap::new())),
+                allow_destructive: false,
+                backfills: BTreeMap::new(),
                 security: SecurityOptions::default(),
                 oidc: crate::oidc::OidcState::default(),
                 revoked_tokens: StdMutex::new(BTreeSet::new()),

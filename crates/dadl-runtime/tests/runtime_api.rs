@@ -2037,6 +2037,143 @@ entities:
     );
 }
 
+#[tokio::test]
+async fn runtime_hot_reloads_model_and_computed_fields() {
+    let source_v1 = r#"
+version: 1
+plugins:
+  - "@dadl/preset-app"
+application:
+  id: hot-reload
+  name: Hot Reload
+entities:
+  note:
+    fields:
+      title:
+        type: string
+        required: true
+      summary:
+        type: string
+        computed: 'title'
+"#;
+    let source_v2 = source_v1.replace("computed: 'title'", "computed: 'concat(title, \"!\")'");
+    let runtime = Runtime::new(
+        Box::new(InMemoryStorage::new()),
+        load_model_str(source_v1, DocumentFormat::Yaml).unwrap(),
+        RuntimeOptions::default(),
+    )
+    .await
+    .unwrap();
+    let app = runtime.router();
+    let (status, note) = call(
+        &app,
+        Method::POST,
+        "/api/entities/note",
+        Some(json!({"fields": {"title": "One"}})),
+    )
+    .await;
+    assert_eq!(status, StatusCode::CREATED);
+    assert_eq!(note["computed"]["summary"], "One");
+    let note_uri = format!("/api/entities/note/{}", note["id"].as_str().unwrap());
+
+    let model_v2 = load_model_str(&source_v2, DocumentFormat::Yaml).unwrap();
+    assert!(runtime.reload_model(model_v2).await.unwrap());
+    assert_eq!(runtime.model().version, 2);
+    let (status, model) = call(&app, Method::GET, "/api/model", None).await;
+    assert_eq!(status, StatusCode::OK);
+    assert_eq!(model["version"], 2);
+    let (status, reloaded) = call(&app, Method::GET, &note_uri, None).await;
+    assert_eq!(status, StatusCode::OK);
+    assert_eq!(reloaded["computed"]["summary"], "One!");
+
+    let same_v2 = load_model_str(&source_v2, DocumentFormat::Yaml).unwrap();
+    assert!(!runtime.reload_model(same_v2).await.unwrap());
+
+    let mut invalid_schema = load_model_str(&source_v2, DocumentFormat::Yaml).unwrap();
+    let note_model = invalid_schema.entities.get_mut("note").unwrap();
+    note_model.fields.remove("summary");
+    note_model.fields.remove("title");
+    let error = runtime.reload_model(invalid_schema).await.unwrap_err();
+    assert!(
+        error.to_string().contains("destructive"),
+        "unexpected error: {error}"
+    );
+    assert_eq!(runtime.model().version, 2);
+    let (status, still) = call(&app, Method::GET, &note_uri, None).await;
+    assert_eq!(status, StatusCode::OK);
+    assert_eq!(still["computed"]["summary"], "One!");
+}
+
+#[tokio::test]
+async fn runtime_watcher_hot_reloads_changed_model_file() {
+    let source_v1 = r#"
+version: 1
+plugins:
+  - "@dadl/preset-app"
+application:
+  id: watched-model
+  name: Watched Model
+entities:
+  note:
+    fields:
+      title:
+        type: string
+        required: true
+      summary:
+        type: string
+        computed: 'title'
+"#;
+    let source_v2 = source_v1.replace("computed: 'title'", "computed: 'concat(title, \"!\")'");
+    let nanos = std::time::SystemTime::now()
+        .duration_since(std::time::UNIX_EPOCH)
+        .unwrap()
+        .as_nanos();
+    let path = std::env::temp_dir().join(format!("dadl-watch-{}-{nanos}.yaml", std::process::id()));
+    std::fs::write(&path, source_v1).unwrap();
+    let model = load_model_str(source_v1, DocumentFormat::Yaml).unwrap();
+    let runtime = Runtime::new(
+        Box::new(InMemoryStorage::new()),
+        model,
+        RuntimeOptions {
+            model_watch_path: Some(path.clone()),
+            model_watch_interval_seconds: 1,
+            ..Default::default()
+        },
+    )
+    .await
+    .unwrap();
+    let app = runtime.router();
+    let (status, note) = call(
+        &app,
+        Method::POST,
+        "/api/entities/note",
+        Some(json!({"fields": {"title": "Watch"}})),
+    )
+    .await;
+    assert_eq!(status, StatusCode::CREATED);
+    assert_eq!(note["computed"]["summary"], "Watch");
+    let note_uri = format!("/api/entities/note/{}", note["id"].as_str().unwrap());
+
+    std::fs::write(&path, source_v2).unwrap();
+    let deadline = std::time::Instant::now() + std::time::Duration::from_secs(5);
+    loop {
+        tokio::time::sleep(std::time::Duration::from_millis(150)).await;
+        let (status, model) = call(&app, Method::GET, "/api/model", None).await;
+        let (_, record) = call(&app, Method::GET, &note_uri, None).await;
+        if status == StatusCode::OK
+            && model["version"] == 2
+            && record["computed"]["summary"] == "Watch!"
+        {
+            break;
+        }
+        assert!(
+            std::time::Instant::now() < deadline,
+            "watcher did not reload model: model={model} record={record}"
+        );
+    }
+    let _ = std::fs::remove_file(path);
+}
+
 #[derive(Clone)]
 struct SharedStorage {
     inner: Arc<Mutex<InMemoryStorage>>,
