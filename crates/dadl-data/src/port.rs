@@ -49,6 +49,14 @@ pub trait StoragePort: Send {
         None
     }
 
+    /// Optional transaction-scoped maintenance coordination lock. `Ok(false)` means
+    /// another transaction/session holds the named lock. Adapters without shared
+    /// coordination return `Ok(true)` by default.
+    async fn try_acquire_maintenance_lock(&mut self, lock_name: &str) -> Result<bool, DataError> {
+        let _ = lock_name;
+        Ok(true)
+    }
+
     async fn schema_state(&self) -> Result<SchemaState, DataError>;
 
     async fn apply_schema_plan(

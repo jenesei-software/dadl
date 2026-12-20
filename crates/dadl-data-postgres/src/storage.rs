@@ -1633,6 +1633,19 @@ impl StoragePort for PostgresStorage {
             .await
     }
 
+    async fn try_acquire_maintenance_lock(&mut self, lock_name: &str) -> Result<bool, DataError> {
+        self.require_transaction()?;
+        let client = self.transaction_client()?;
+        let row = client
+            .query_one(
+                "SELECT pg_try_advisory_xact_lock(hashtext($1), hashtext($2))",
+                &[&self.app_id, &lock_name],
+            )
+            .await
+            .map_err(map_pg_error)?;
+        row.try_get(0).map_err(map_pg_error)
+    }
+
     async fn prune_workflow_audit(&mut self, older_than_days: u32) -> Result<usize, DataError> {
         self.require_transaction()?;
         let client = self.transaction_client()?;

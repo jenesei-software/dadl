@@ -2021,3 +2021,78 @@ async fn postgres_audit_retention_prunes_by_cutoff() {
         0
     );
 }
+
+#[tokio::test]
+async fn postgres_maintenance_lock_is_exclusive_until_transaction_ends() {
+    let url = match std::env::var("DADL_TEST_DATABASE_URL") {
+        Ok(value) if !value.trim().is_empty() => value,
+        _ => {
+            eprintln!("skipping postgres maintenance lock test: DADL_TEST_DATABASE_URL is not set");
+            return;
+        }
+    };
+    let app_id = format!("ml-{}", Uuid::new_v4().simple());
+    let other_app = format!("ml-{}", Uuid::new_v4().simple());
+    let mut first = PostgresStorage::connect(&url, &app_id).await.unwrap();
+    let mut second = PostgresStorage::connect(&url, &app_id).await.unwrap();
+    let mut other = PostgresStorage::connect(&url, &other_app).await.unwrap();
+
+    first.begin_transaction().await.unwrap();
+    second.begin_transaction().await.unwrap();
+    other.begin_transaction().await.unwrap();
+    assert!(
+        first
+            .try_acquire_maintenance_lock("workflow-audit-prune")
+            .await
+            .unwrap()
+    );
+    assert!(
+        !second
+            .try_acquire_maintenance_lock("workflow-audit-prune")
+            .await
+            .unwrap()
+    );
+    assert!(
+        other
+            .try_acquire_maintenance_lock("workflow-audit-prune")
+            .await
+            .unwrap()
+    );
+    assert!(
+        first
+            .try_acquire_maintenance_lock("another-maintenance")
+            .await
+            .unwrap()
+    );
+    assert!(
+        !second
+            .try_acquire_maintenance_lock("another-maintenance")
+            .await
+            .unwrap()
+    );
+    assert!(
+        second
+            .try_acquire_maintenance_lock("third-maintenance")
+            .await
+            .unwrap()
+    );
+    first.rollback_transaction().await.unwrap();
+    assert!(
+        second
+            .try_acquire_maintenance_lock("workflow-audit-prune")
+            .await
+            .unwrap()
+    );
+    second.rollback_transaction().await.unwrap();
+    other.rollback_transaction().await.unwrap();
+
+    let mut after = PostgresStorage::connect(&url, &app_id).await.unwrap();
+    after.begin_transaction().await.unwrap();
+    assert!(
+        after
+            .try_acquire_maintenance_lock("workflow-audit-prune")
+            .await
+            .unwrap()
+    );
+    after.rollback_transaction().await.unwrap();
+}

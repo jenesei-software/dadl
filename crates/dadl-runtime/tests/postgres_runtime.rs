@@ -2,7 +2,8 @@ use axum::Router;
 use axum::body::Body;
 use axum::http::{Method, Request, StatusCode};
 use dadl_data::{
-    ApplyOptions, ConstraintKind, DataError, DataValue, NewRecord, SchemaPlanner, StoragePort,
+    ApplyOptions, ConstraintKind, DataError, DataValue, NewRecord, NewWorkflowAuditEntry,
+    SchemaPlanner, StoragePort,
 };
 use dadl_data_postgres::PostgresStorage;
 use dadl_parser::DocumentFormat;
@@ -414,4 +415,112 @@ entities:
     tokio::time::sleep(std::time::Duration::from_millis(1100)).await;
     let (status, _) = call_as(&app2, None, Method::GET, "/health", None).await;
     assert_eq!(status, StatusCode::OK);
+}
+
+#[tokio::test]
+async fn runtime_audit_retention_skips_when_maintenance_lock_is_held() {
+    let url = match std::env::var("DADL_TEST_DATABASE_URL") {
+        Ok(value) if !value.trim().is_empty() => value,
+        _ => {
+            eprintln!("skipping postgres audit lock test: DADL_TEST_DATABASE_URL is not set");
+            return;
+        }
+    };
+    let app_id = format!("al-{}", Uuid::new_v4().simple());
+    let source = format!(
+        r#"version: 1
+plugins:
+  - "@dadl/preset-app"
+application:
+  id: {app_id}
+  name: Audit Lock Test
+entities:
+  note:
+    fields:
+      title:
+        type: string
+        required: true
+"#
+    );
+    let model = load_model_str(&source, DocumentFormat::Yaml).unwrap();
+    let mut setup = PostgresStorage::connect(&url, &app_id).await.unwrap();
+    setup
+        .apply_schema_plan(SchemaPlanner::plan(None, &model), ApplyOptions::default())
+        .await
+        .unwrap();
+    setup.begin_transaction().await.unwrap();
+    let note = setup
+        .insert(
+            "note",
+            NewRecord::new(BTreeMap::from([(
+                "title".to_string(),
+                DataValue::String("One".to_string()),
+            )])),
+        )
+        .await
+        .unwrap();
+    setup
+        .append_workflow_audit(NewWorkflowAuditEntry {
+            entity: "note".to_string(),
+            record_id: note.id,
+            from_state: "open".to_string(),
+            to_state: "done".to_string(),
+            actor_id: None,
+            actor_role: None,
+        })
+        .await
+        .unwrap();
+    setup.commit_transaction().await.unwrap();
+    drop(setup);
+
+    let mut blocker = PostgresStorage::connect(&url, &app_id).await.unwrap();
+    blocker.begin_transaction().await.unwrap();
+    assert!(
+        blocker
+            .try_acquire_maintenance_lock("workflow-audit-prune")
+            .await
+            .unwrap()
+    );
+
+    let skipped_storage = PostgresStorage::connect(&url, &app_id).await.unwrap();
+    let skipped = Runtime::new(
+        Box::new(skipped_storage),
+        model.clone(),
+        RuntimeOptions {
+            security: SecurityOptions {
+                audit_retention_days: Some(0),
+                ..Default::default()
+            },
+            ..Default::default()
+        },
+    )
+    .await
+    .expect("runtime starts despite held prune lock");
+    let app = skipped.router();
+    let history_uri = format!("/api/entities/note/{}/history", note.id);
+    let (status, history) = call_as(&app, None, Method::GET, &history_uri, None).await;
+    assert_eq!(status, StatusCode::OK);
+    assert_eq!(history["total"], 1, "{history}");
+
+    blocker.rollback_transaction().await.unwrap();
+    drop(blocker);
+
+    let pruned_storage = PostgresStorage::connect(&url, &app_id).await.unwrap();
+    let pruned = Runtime::new(
+        Box::new(pruned_storage),
+        model,
+        RuntimeOptions {
+            security: SecurityOptions {
+                audit_retention_days: Some(0),
+                ..Default::default()
+            },
+            ..Default::default()
+        },
+    )
+    .await
+    .expect("runtime prunes after lock release");
+    let app = pruned.router();
+    let (status, history) = call_as(&app, None, Method::GET, &history_uri, None).await;
+    assert_eq!(status, StatusCode::OK);
+    assert_eq!(history["total"], 0, "{history}");
 }

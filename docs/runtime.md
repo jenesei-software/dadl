@@ -422,14 +422,18 @@ Responses use:
   `id,entity,record_id,from,to,actor_id,actor_role,occurred_at`. `format` accepts
   `json` (default) or `csv`; other values return `400 INVALID_QUERY`.
 - Audit retention: when `--audit-retention-days` / `DADL_AUDIT_RETENTION_DAYS` is
-  set, runtime startup opens a transaction and calls
+  set, runtime startup opens a transaction, acquires the
+  `workflow-audit-prune` maintenance lock (`StoragePort::try_acquire_maintenance_lock`;
+  PostgreSQL uses transaction advisory locks keyed by app id + lock name), and calls
   `StoragePort::prune_workflow_audit(days)` to delete older `_dadl.workflow_audit`
-  rows (in-memory and PostgreSQL adapters implement it) before serving; errors roll
-  back and fail startup. When `--audit-retention-interval-seconds` is non-zero
-  (default `3600`; `0` disables), runtime also spawns a background tokio task that
-  runs the same transactional prune on each interval, ignores per-tick errors and
-  retries next tick, and stops when runtime state is dropped. Unset retention days
-  leaves audit rows untouched.
+  rows (in-memory and PostgreSQL adapters implement it) before serving; when another
+  replica holds the lock the transaction rolls back and pruning is skipped cleanly,
+  while prune errors roll back and fail startup. When
+  `--audit-retention-interval-seconds` is non-zero (default `3600`; `0` disables),
+  runtime also spawns a background tokio task that runs the same transactional
+  coordinated prune on each interval, ignores per-tick errors and retries next tick,
+  and stops when runtime state is dropped. Unset retention days leaves audit rows
+  untouched.
 
 ### Typed query body
 
@@ -580,8 +584,8 @@ CLI parity/inspect, and PostgreSQL schema validation tests.
   (Postgres SQL/in-memory); field `fields` allowlists remain runtime masking/checks.
 - Workflows support static transitions, role restrictions, literal/non-literal `set`
   actions, boolean transition guards, durable transition audit history,
-  retention/pruning, CSV export, and card History/Export CSV UI; multi-replica prune
-  coordination remains an optional deployment concern.
+  retention/pruning with PostgreSQL transaction-advisory coordination across
+  replicas, CSV export, and card History/Export CSV UI.
 - Computed query filter/sort pushdown and materialized computed field storage are
   implemented for both adapters (virtual fields remain the default).
 - PostgreSQL requests use independent per-request storage sessions over the connection

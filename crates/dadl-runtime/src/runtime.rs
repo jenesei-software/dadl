@@ -160,22 +160,7 @@ impl Runtime {
             }
         };
         if let Some(retention_days) = options.security.audit_retention_days {
-            storage
-                .begin_transaction()
-                .await
-                .map_err(RuntimeError::Storage)?;
-            match storage.prune_workflow_audit(retention_days).await {
-                Ok(_) => {
-                    storage
-                        .commit_transaction()
-                        .await
-                        .map_err(RuntimeError::Storage)?;
-                }
-                Err(error) => {
-                    let _ = storage.rollback_transaction().await;
-                    return Err(RuntimeError::Storage(error));
-                }
-            }
+            prune_audit_with_storage(storage.as_mut(), retention_days).await?;
         }
         let retention_days = options.security.audit_retention_days;
         let retention_interval_seconds = options.security.audit_retention_interval_seconds;
@@ -488,13 +473,28 @@ pub(crate) fn required_model_plugins(
     Ok(required)
 }
 
-async fn prune_audit_once(runtime: &Runtime, days: u32) -> Result<usize, RuntimeError> {
-    let mut lease = runtime.storage_lease().await;
-    let storage = lease.as_port();
+async fn prune_audit_with_storage(
+    storage: &mut dyn StoragePort,
+    days: u32,
+) -> Result<usize, RuntimeError> {
     storage
         .begin_transaction()
         .await
         .map_err(RuntimeError::Storage)?;
+    match storage
+        .try_acquire_maintenance_lock("workflow-audit-prune")
+        .await
+    {
+        Ok(false) => {
+            let _ = storage.rollback_transaction().await;
+            return Ok(0);
+        }
+        Ok(true) => {}
+        Err(error) => {
+            let _ = storage.rollback_transaction().await;
+            return Err(RuntimeError::Storage(error));
+        }
+    }
     match storage.prune_workflow_audit(days).await {
         Ok(removed) => {
             storage
@@ -508,6 +508,11 @@ async fn prune_audit_once(runtime: &Runtime, days: u32) -> Result<usize, Runtime
             Err(RuntimeError::Storage(error))
         }
     }
+}
+
+async fn prune_audit_once(runtime: &Runtime, days: u32) -> Result<usize, RuntimeError> {
+    let mut lease = runtime.storage_lease().await;
+    prune_audit_with_storage(lease.as_port(), days).await
 }
 
 pub fn canonical_without_version(model: &ApplicationModel) -> String {

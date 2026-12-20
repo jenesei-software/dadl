@@ -627,7 +627,10 @@ A future storage adapter is conformant when it:
 - evaluates filters/sorts on computed fields and query policy conditions before
   pagination/total and never implicitly materializes computed fields;
 - refuses destructive apply without explicit opt-in and never activates a model
-  version after failed apply.
+  version after failed apply;
+- implements shared maintenance coordination (for example PostgreSQL advisory locks)
+  or returns the default `true` from `try_acquire_maintenance_lock` for single-process
+  adapters.
 
 ## 11. Spec coverage
 
