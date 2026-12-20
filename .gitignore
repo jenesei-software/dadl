@@ -6,3 +6,5 @@ node_modules/
 /examples/website/dist/
 /dist-site/
 /.postgres-tls-certs/
+/apps/web-runtime/test-results/
+/apps/web-runtime/playwright-report/

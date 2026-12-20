@@ -186,6 +186,13 @@ Then enter `33333333-3333-3333-3333-333333333333` in the Actor box (or open
   no-views state.
 - Rust tests (`crates/dadl-runtime/tests/web_hosting.rs`) verify static asset serving,
   SPA fallback, API precedence, and missing-directory startup failure.
+- Browser E2E (`e2e/web-runtime.spec.ts`) runs with Playwright:
+  `pnpm --dir apps/web-runtime e2e` builds the SPA, starts the deterministic fixture
+  server (`e2e/fixture-server.mjs` serving `dist/` plus mock model/auth/entity/history
+  endpoints), and drives real Chrome through refresh-token login/localStorage,
+  table/card navigation, History panel, CSV download, and sign-out. Playwright uses
+  the system Chrome channel by default; override with `PLAYWRIGHT_CHANNEL` (for
+  example `chromium` after installing browsers).
 - Out of scope in this slice: DADL Studio visual editor, themes/custom components,
-  nested/repeatable layouts, token/JWT login UI, record/field-level UI permission
-  hints, and browser E2E automation.
+  nested/repeatable layouts, hosted IdP login redirect, record/field-level UI
+  permission hints, and E2E against a live PostgreSQL runtime.
