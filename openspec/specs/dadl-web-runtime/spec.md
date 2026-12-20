@@ -142,3 +142,14 @@ history panel, authenticated CSV download, and sign-out clearing stored credenti
 
 - **WHEN** the Playwright suite starts the built app and the user refreshes with a valid refresh token, opens a record card, views history, exports CSV, and signs out
 - **THEN** the table/card/history render, CSV downloads with the expected filename, localStorage tokens are populated then cleared, and requests carry the refreshed bearer token
+
+### Requirement: CI browser E2E coverage
+
+Repository CI web job MUST install Playwright Chromium and run
+`pnpm --dir apps/web-runtime e2e` with `PLAYWRIGHT_CHANNEL=chromium` after building
+the SPA, exercising refresh login/history/CSV/sign-out against the fixture API.
+
+#### Scenario: CI executes browser E2E suite
+
+- **WHEN** the web CI job runs on GitHub Actions
+- **THEN** it installs Chromium, runs the Playwright suite successfully, and fails the job on E2E failures
