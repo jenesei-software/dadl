@@ -46,9 +46,16 @@ struct Args {
     /// Apply rate-limit buckets per client IP instead of globally
     #[arg(long)]
     rate_limit_per_ip: bool,
-    /// Delete workflow audit entries older than this many days on startup
+    /// Delete workflow audit entries older than this many days on startup and periodically
     #[arg(long, env = "DADL_AUDIT_RETENTION_DAYS")]
     audit_retention_days: Option<u32>,
+    /// Periodic workflow audit pruning interval in seconds (0 disables periodic runs)
+    #[arg(
+        long,
+        env = "DADL_AUDIT_RETENTION_INTERVAL_SECONDS",
+        default_value_t = 3600
+    )]
+    audit_retention_interval_seconds: u64,
     /// Access token lifetime in seconds for refresh responses
     #[arg(long, env = "DADL_TOKEN_TTL_SECONDS", default_value_t = 3600)]
     token_ttl_seconds: u64,
@@ -145,6 +152,7 @@ async fn run() -> Result<(), RuntimeError> {
                 rate_limit_rps: args.rate_limit_rps,
                 rate_limit_per_ip: args.rate_limit_per_ip,
                 audit_retention_days: args.audit_retention_days,
+                audit_retention_interval_seconds: args.audit_retention_interval_seconds,
                 token_ttl_seconds: args.token_ttl_seconds,
                 refresh_ttl_seconds: args.refresh_ttl_seconds,
                 revoked_tokens: args

@@ -1899,6 +1899,85 @@ entities:
     assert_eq!(history["total"], 0);
 }
 
+#[tokio::test]
+async fn periodic_audit_retention_prunes_new_entries() {
+    let source = r#"
+version: 1
+plugins:
+  - "@dadl/preset-app"
+application:
+  id: periodic-audit
+  name: Periodic Audit
+entities:
+  note:
+    fields:
+      title:
+        type: string
+        required: true
+      status:
+        type: enum
+        values: [open, done]
+workflows:
+  note:
+    field: status
+    initial: open
+    transitions:
+      - from: open
+        to: done
+"#;
+    let model = load_model_str(source, DocumentFormat::Yaml).unwrap();
+    let runtime = Runtime::new(
+        Box::new(InMemoryStorage::new()),
+        model,
+        RuntimeOptions {
+            security: dadl_runtime::SecurityOptions {
+                audit_retention_days: Some(0),
+                audit_retention_interval_seconds: 1,
+                ..Default::default()
+            },
+            ..Default::default()
+        },
+    )
+    .await
+    .expect("start runtime with periodic retention");
+    let app = runtime.router();
+    let (status, note) = call(
+        &app,
+        Method::POST,
+        "/api/entities/note",
+        Some(json!({"fields": {"title": "One"}})),
+    )
+    .await;
+    assert_eq!(status, StatusCode::CREATED);
+    let note_uri = format!("/api/entities/note/{}", note["id"].as_str().unwrap());
+    let (status, _) = call(
+        &app,
+        Method::PATCH,
+        &note_uri,
+        Some(json!({"version": 1, "fields": {"status": "done"}})),
+    )
+    .await;
+    assert_eq!(status, StatusCode::OK);
+    let history_uri = format!("{note_uri}/history");
+    let (status, history) = call(&app, Method::GET, &history_uri, None).await;
+    assert_eq!(status, StatusCode::OK);
+    assert_eq!(history["total"], 1);
+
+    let deadline = std::time::Instant::now() + std::time::Duration::from_secs(5);
+    loop {
+        tokio::time::sleep(std::time::Duration::from_millis(150)).await;
+        let (status, history) = call(&app, Method::GET, &history_uri, None).await;
+        assert_eq!(status, StatusCode::OK);
+        if history["total"] == 0 {
+            break;
+        }
+        assert!(
+            std::time::Instant::now() < deadline,
+            "periodic audit retention did not prune history: {history}"
+        );
+    }
+}
+
 #[derive(Clone)]
 struct SharedStorage {
     inner: Arc<Mutex<InMemoryStorage>>,

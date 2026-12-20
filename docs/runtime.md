@@ -46,7 +46,8 @@ Flags:
 | `--cors-origin <origin>` | Allowed CORS origin (repeatable; env `DADL_CORS_ORIGINS` comma list) |
 | `--rate-limit-rps <n>` | Rate limit in requests/second (`0`/unset disables) |
 | `--rate-limit-per-ip` | Use independent token buckets per client IP instead of one global bucket |
-| `--audit-retention-days <n>` | Delete workflow audit rows older than `n` days on startup (env `DADL_AUDIT_RETENTION_DAYS`; unset disables) |
+| `--audit-retention-days <n>` | Delete workflow audit rows older than `n` days on startup and periodically (env `DADL_AUDIT_RETENTION_DAYS`; unset disables) |
+| `--audit-retention-interval-seconds <n>` | Periodic audit pruning interval in seconds, default `3600`; `0` disables periodic runs (env `DADL_AUDIT_RETENTION_INTERVAL_SECONDS`) |
 | `--token-ttl-seconds <n>` | Access token lifetime returned by refresh (default `3600`; env `DADL_TOKEN_TTL_SECONDS`) |
 | `--refresh-ttl-seconds <n>` | Refresh token lifetime (default `86400`; env `DADL_REFRESH_TTL_SECONDS`) |
 | `--revoked-token <value>` | Static revoked bearer token or `jti` (repeatable; env `DADL_AUTH_REVOKED_TOKENS` comma list) |
@@ -374,8 +375,11 @@ Responses use:
   set, runtime startup opens a transaction and calls
   `StoragePort::prune_workflow_audit(days)` to delete older `_dadl.workflow_audit`
   rows (in-memory and PostgreSQL adapters implement it) before serving; errors roll
-  back and fail startup. Unset leaves audit rows untouched. External scheduling can
-  also call pruning periodically.
+  back and fail startup. When `--audit-retention-interval-seconds` is non-zero
+  (default `3600`; `0` disables), runtime also spawns a background tokio task that
+  runs the same transactional prune on each interval, ignores per-tick errors and
+  retries next tick, and stops when runtime state is dropped. Unset retention days
+  leaves audit rows untouched.
 
 ### Typed query body
 

@@ -140,8 +140,10 @@ impl Runtime {
                 }
             }
         }
+        let retention_days = options.security.audit_retention_days;
+        let retention_interval_seconds = options.security.audit_retention_interval_seconds;
         let computed = build_computed_runtimes(&effective_model).map_err(RuntimeError::Computed)?;
-        Ok(Self {
+        let runtime = Self {
             inner: Arc::new(RuntimeInner {
                 storage: Mutex::new(storage),
                 model: effective_model,
@@ -152,7 +154,29 @@ impl Runtime {
                 rate_limiter,
                 metrics: Metrics::default(),
             }),
-        })
+        };
+        if let Some(days) = retention_days
+            && retention_interval_seconds > 0
+            && let Ok(handle) = tokio::runtime::Handle::try_current()
+        {
+            let weak = Arc::downgrade(&runtime.inner);
+            let interval = std::time::Duration::from_secs(retention_interval_seconds);
+            handle.spawn(async move {
+                let mut ticker = tokio::time::interval(interval);
+                ticker.set_missed_tick_behavior(tokio::time::MissedTickBehavior::Skip);
+                // Consume the immediate interval tick: startup pruning already ran.
+                ticker.tick().await;
+                loop {
+                    ticker.tick().await;
+                    let Some(inner) = weak.upgrade() else {
+                        break;
+                    };
+                    let runtime = Runtime { inner };
+                    let _ = prune_audit_once(&runtime, days).await;
+                }
+            });
+        }
+        Ok(runtime)
     }
 
     pub fn model(&self) -> &ApplicationModel {
@@ -215,6 +239,28 @@ pub async fn serve(
     )
     .await
     .map_err(|error| RuntimeError::Bind(error.to_string()))
+}
+
+async fn prune_audit_once(runtime: &Runtime, days: u32) -> Result<usize, RuntimeError> {
+    let mut lease = runtime.storage_lease().await;
+    let storage = lease.as_port();
+    storage
+        .begin_transaction()
+        .await
+        .map_err(RuntimeError::Storage)?;
+    match storage.prune_workflow_audit(days).await {
+        Ok(removed) => {
+            storage
+                .commit_transaction()
+                .await
+                .map_err(RuntimeError::Storage)?;
+            Ok(removed)
+        }
+        Err(error) => {
+            let _ = storage.rollback_transaction().await;
+            Err(RuntimeError::Storage(error))
+        }
+    }
 }
 
 pub fn canonical_without_version(model: &ApplicationModel) -> String {

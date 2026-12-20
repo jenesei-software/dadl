@@ -27,6 +27,9 @@ pub struct SecurityOptions {
     pub rate_limit_per_ip: bool,
     /// Delete workflow audit entries older than this many days on runtime startup.
     pub audit_retention_days: Option<u32>,
+    /// Periodic audit pruning interval in seconds when retention days are configured
+    /// (0 keeps startup-only pruning).
+    pub audit_retention_interval_seconds: u64,
     /// Access token lifetime in seconds (0 uses the 3600s default).
     pub token_ttl_seconds: u64,
     /// Refresh token lifetime in seconds (0 uses the 86400s default).

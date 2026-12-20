@@ -22,7 +22,7 @@ native-tls.workspace = true
 serde.workspace = true
 serde_json.workspace = true
 sha2.workspace = true
-tokio = { workspace = true, features = ["rt-multi-thread", "net", "macros", "sync"] }
+tokio = { workspace = true, features = ["rt-multi-thread", "net", "macros", "sync", "time"] }
 tower-http.workspace = true
 uuid.workspace = true
 
