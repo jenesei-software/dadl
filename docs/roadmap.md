@@ -1,9 +1,13 @@
 # Roadmap and Remaining Tasks
 
-Status snapshot after the latest website experience work (runtime hardening, workflow
-guards/audit, schema/query/computed pushdown, plugin architecture, and runtime/security
-items are implemented). This file is the working backlog; behavior changes still start
-as OpenSpec `sdd-loop` changes before implementation.
+Status snapshot after completing the data/query/schema follow-ups, runtime/security
+hardening (TLS, shared rate limiting, OIDC login redirect, policy metrics, coordinated
+audit pruning), Studio migration UI, and website docs experience (search, Mermaid,
+route metadata). Remaining backlog is the larger frontend/platform items: Studio
+multi-file/LSP/debugger workspace (X-01), web runtime themes/custom components/nested
+layouts/permission hints (X-03), external JS/TS UI plugin host and plugin crate split
+(P-04), optional pixel screenshot diff (Q-02), plus optional follow-ups noted in rows.
+Behavior changes still start as OpenSpec `sdd-loop` changes before implementation.
 
 ## Declarative landing task (new north-star slice)
 
@@ -106,17 +110,18 @@ manifests, resolving to a static `dist/` that matches the current site one-to-on
 | ID | Task | Notes |
 |---|---|---|
 | Q-01 | Keep roadmap/plugin docs linked from README and website docs browser | This file + `docs/plugins.md` |
-| Q-02 | Add visual regression/parity harness for landing once plugin-built | Done via `pnpm website:parity` DOM/docs/CSS parity harness (`add-website-parity-harness`); optional pixel screenshot diff remains |
+| Q-02 | Add visual regression/parity harness for landing once plugin-built | Done via `pnpm website:parity` DOM/docs/CSS parity harness (`add-website-parity-harness`); optional pixel screenshot diff remains (should align declarative docs plugin with website search/Mermaid/metadata first) |
 
 ## Recommended next step
 
-`add-plugin-kernel` (P-01/P-02), `extract-standard-plugins` (P-03), the static HTML/site
-foundation (P-04), the docs plugin (P-05), the wordmark component plugin, declarative
-website example, full repository docs bundle, static 404 hosting, and the DOM/docs/CSS
-parity harness (P-06/Q-02), external manifests/integrity and the sandboxed WASM plugin
-host (P-07), and plugin author scaffolding/docs (P-08) are implemented; next are the
-remaining backlog items (Data Engine/PostgreSQL, runtime/security, frontend/Studio,
-optional pixel screenshot diff, external JS/TS UI plugins/network host imports, and
-other follow-ups). The landing model is the acceptance test for the plugin
-architecture: if it cannot describe the current site without kernel special cases, the
-plugin boundaries are wrong.
+All P-01–P-03/P-05–P-08, D-01–D-06, R-01–R-05, X-02, X-04, and X-05 items are
+implemented, including name-derived schema adoption, query projection pushdown,
+targeted Postgres materialized evaluation, Studio schema migrations, hosted OIDC
+redirect/exchange, website metadata/search/Mermaid, and policy metrics. Remaining
+larger items are X-01 (Studio multi-file workspace/save-to-disk/LSP/autocomplete/
+breakpoint debugger), X-03 (web runtime themes/custom components/nested layouts/token
+UI/permission hints), P-04 (external JS/TS UI plugin host/process plugins/physical
+runtime plugin crate split), and optional Q-02 pixel screenshot diff (after aligning
+declarative site features with the React website). The landing model remains the
+acceptance test for plugin boundaries: if it cannot describe the current site without
+kernel special cases, the plugin boundaries are wrong.
