@@ -130,7 +130,7 @@ pub fn create_table_sql(schema: &str, entity_name: &str, entity: &EntityModel) -
     ];
     let mut indexes = Vec::new();
     for (name, field) in &entity.fields {
-        if field.is_computed() {
+        if !field.has_physical_column() {
             continue;
         }
         columns.push(column_definition(name, field));

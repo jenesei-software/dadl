@@ -1587,3 +1587,237 @@ async fn postgres_backfill_transformations() {
         2
     );
 }
+
+#[tokio::test]
+async fn postgres_materialized_computed_fields_recompute_and_backfill() {
+    let url = match std::env::var("DADL_TEST_DATABASE_URL") {
+        Ok(value) if !value.trim().is_empty() => value,
+        _ => {
+            eprintln!(
+                "skipping postgres materialized computed fields test: DADL_TEST_DATABASE_URL is not set"
+            );
+            return;
+        }
+    };
+    let app_id = format!("pm-{}", Uuid::new_v4().simple());
+    let mut user_name = field("field:user.name", FieldType::String);
+    user_name.required = true;
+    let mut task_title = field("field:task.title", FieldType::String);
+    task_title.required = true;
+    let mut task_owner = field("field:task.owner", FieldType::Reference);
+    task_owner.target = Some("user".to_string());
+    let mut owner_name = field("field:task.owner_name", FieldType::String);
+    owner_name.computed = Some("coalesce(owner.name, \"Nobody\")".to_string());
+    let mut label = field("field:task.label", FieldType::String);
+    label.computed = Some("concat(title, \" / \", owner_name)".to_string());
+
+    let make_model = |version: u32, materialized: bool| -> ApplicationModel {
+        let mut owner_name = owner_name.clone();
+        owner_name.materialized = materialized;
+        let mut label = label.clone();
+        label.materialized = materialized;
+        ApplicationModel {
+            version,
+            application: ApplicationMeta {
+                id: app_id.clone(),
+                name: "Postgres Materialized".to_string(),
+            },
+            entities: BTreeMap::from([
+                (
+                    "user".to_string(),
+                    entity("user", vec![("name", user_name.clone())]),
+                ),
+                (
+                    "task".to_string(),
+                    entity(
+                        "task",
+                        vec![
+                            ("title", task_title.clone()),
+                            ("owner", task_owner.clone()),
+                            ("owner_name", owner_name),
+                            ("label", label),
+                        ],
+                    ),
+                ),
+            ]),
+            permissions: None,
+            workflows: BTreeMap::new(),
+            views: None,
+        }
+    };
+
+    let virtual_model = make_model(1, false);
+    let mut storage = PostgresStorage::connect(&url, &app_id).await.unwrap();
+    storage
+        .apply_schema_plan(
+            SchemaPlanner::plan(None, &virtual_model),
+            ApplyOptions::default(),
+        )
+        .await
+        .unwrap();
+    storage.begin_transaction().await.unwrap();
+    let alice = storage
+        .insert(
+            "user",
+            NewRecord::new(fields(vec![(
+                "name",
+                DataValue::String("Alice".to_string()),
+            )])),
+        )
+        .await
+        .unwrap();
+    let task = storage
+        .insert(
+            "task",
+            NewRecord::new(fields(vec![
+                ("title", DataValue::String("Ship".to_string())),
+                ("owner", DataValue::Uuid(alice.id)),
+            ])),
+        )
+        .await
+        .unwrap();
+    storage.commit_transaction().await.unwrap();
+
+    let materialized_model = make_model(2, true);
+    let plan = SchemaPlanner::plan(Some(&virtual_model), &materialized_model);
+    assert!(plan.changes.iter().any(|change| matches!(
+        (&change.kind, change.class),
+        (
+            SchemaChangeKind::AddField { entity, field },
+            ChangeClass::Backfill
+        ) if entity == "task" && field == "owner_name"
+    )));
+    storage
+        .apply_schema_plan(plan, ApplyOptions::default())
+        .await
+        .unwrap();
+    let stored = storage.get("task", task.id).await.unwrap().unwrap();
+    assert_eq!(
+        stored.fields.get("owner_name"),
+        Some(&DataValue::String("Alice".to_string()))
+    );
+    assert_eq!(
+        stored.fields.get("label"),
+        Some(&DataValue::String("Ship / Alice".to_string()))
+    );
+
+    let client = raw_client(&url).await;
+    let schema: String = client
+        .query_one(
+            "SELECT schema_name FROM _dadl.applications WHERE app_id = $1",
+            &[&app_id],
+        )
+        .await
+        .unwrap()
+        .get(0);
+    let column_count: i64 = client
+        .query_one(
+            "SELECT COUNT(*) FROM information_schema.columns \
+             WHERE table_schema = $1 AND table_name = 'task' AND column_name IN ('owner_name', 'label')",
+            &[&schema],
+        )
+        .await
+        .unwrap()
+        .get(0);
+    assert_eq!(column_count, 2);
+    let mapping_count: i64 = client
+        .query_one(
+            "SELECT COUNT(*) FROM _dadl.schema_objects \
+             WHERE app_id = $1 AND logical_id IN ('field:task.owner_name', 'field:task.label') \
+               AND dropped_version IS NULL",
+            &[&app_id],
+        )
+        .await
+        .unwrap()
+        .get(0);
+    assert_eq!(mapping_count, 2);
+
+    storage.begin_transaction().await.unwrap();
+    let write_computed = storage
+        .insert(
+            "task",
+            NewRecord::new(fields(vec![
+                ("title", DataValue::String("Bad".to_string())),
+                ("owner_name", DataValue::String("Injected".to_string())),
+            ])),
+        )
+        .await
+        .unwrap_err();
+    assert!(matches!(write_computed, DataError::SchemaConflict { .. }));
+    storage.rollback_transaction().await.unwrap();
+
+    storage.begin_transaction().await.unwrap();
+    storage
+        .update(
+            "task",
+            task.id,
+            1,
+            RecordPatch::new(fields(vec![(
+                "title",
+                DataValue::String("Launch".to_string()),
+            )])),
+        )
+        .await
+        .unwrap();
+    storage.commit_transaction().await.unwrap();
+
+    storage.begin_transaction().await.unwrap();
+    storage
+        .update(
+            "user",
+            alice.id,
+            1,
+            RecordPatch::new(fields(vec![("name", DataValue::String("Bob".to_string()))])),
+        )
+        .await
+        .unwrap();
+    storage.commit_transaction().await.unwrap();
+    let stored = storage.get("task", task.id).await.unwrap().unwrap();
+    assert_eq!(
+        stored.fields.get("owner_name"),
+        Some(&DataValue::String("Bob".to_string()))
+    );
+    assert_eq!(
+        stored.fields.get("label"),
+        Some(&DataValue::String("Launch / Bob".to_string()))
+    );
+
+    // Disabling materialization is destructive and drops columns/metadata.
+    let restored = make_model(3, false);
+    let plan = SchemaPlanner::plan(Some(&materialized_model), &restored);
+    let blocked = storage
+        .apply_schema_plan(plan.clone(), ApplyOptions::default())
+        .await
+        .unwrap_err();
+    assert!(matches!(blocked, DataError::MigrationRequired { .. }));
+    storage
+        .apply_schema_plan(
+            plan,
+            ApplyOptions {
+                allow_destructive: true,
+            },
+        )
+        .await
+        .unwrap();
+    let column_count: i64 = client
+        .query_one(
+            "SELECT COUNT(*) FROM information_schema.columns \
+             WHERE table_schema = $1 AND table_name = 'task' AND column_name IN ('owner_name', 'label')",
+            &[&schema],
+        )
+        .await
+        .unwrap()
+        .get(0);
+    assert_eq!(column_count, 0);
+    let dropped_count: i64 = client
+        .query_one(
+            "SELECT COUNT(*) FROM _dadl.schema_objects \
+             WHERE app_id = $1 AND logical_id IN ('field:task.owner_name', 'field:task.label') \
+               AND dropped_version IS NOT NULL",
+            &[&app_id],
+        )
+        .await
+        .unwrap()
+        .get(0);
+    assert_eq!(dropped_count, 2);
+}

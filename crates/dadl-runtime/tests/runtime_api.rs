@@ -1740,6 +1740,99 @@ entities:
     assert_eq!(read["computed"]["label"], "A");
 }
 
+#[tokio::test]
+async fn materialized_computed_fields_stay_out_of_api_fields_and_refresh() {
+    let source = r#"
+version: 1
+plugins:
+  - "@dadl/preset-app"
+application:
+  id: materialized-api
+  name: Materialized Api
+entities:
+  user:
+    fields:
+      name:
+        type: string
+        required: true
+  task:
+    fields:
+      title:
+        type: string
+        required: true
+      owner:
+        type: reference
+        target: user
+      owner_name:
+        type: string
+        computed: 'coalesce(owner.name, "Nobody")'
+        materialized: true
+      label:
+        type: string
+        computed: 'concat(title, " / ", owner_name)'
+        materialized: true
+"#;
+    let model = load_model_str(source, DocumentFormat::Yaml).expect("valid materialized model");
+    let runtime = Runtime::new(
+        Box::new(InMemoryStorage::new()),
+        model,
+        RuntimeOptions::default(),
+    )
+    .await
+    .expect("start runtime");
+    let app = runtime.router();
+
+    let (_, user) = call(
+        &app,
+        Method::POST,
+        "/api/entities/user",
+        Some(json!({"fields": {"name": "Alice"}})),
+    )
+    .await;
+    let user_id = user["id"].as_str().unwrap().to_string();
+    let user_uri = format!("/api/entities/user/{user_id}");
+
+    let (status, task) = call(
+        &app,
+        Method::POST,
+        "/api/entities/task",
+        Some(json!({"fields": {"title": "Ship", "owner": user_id}})),
+    )
+    .await;
+    assert_eq!(status, StatusCode::CREATED);
+    assert_eq!(task["computed"]["owner_name"], "Alice");
+    assert_eq!(task["computed"]["label"], "Ship / Alice");
+    assert!(task["fields"].get("owner_name").is_none());
+    assert!(task["fields"].get("label").is_none());
+    let task_id = task["id"].as_str().unwrap().to_string();
+    let task_uri = format!("/api/entities/task/{task_id}");
+
+    let (status, write_computed) = call(
+        &app,
+        Method::POST,
+        "/api/entities/task",
+        Some(json!({"fields": {"title": "Bad", "owner_name": "Injected"}})),
+    )
+    .await;
+    assert_eq!(status, StatusCode::BAD_REQUEST);
+    assert_eq!(write_computed["error"]["code"], "SCHEMA_CONFLICT");
+
+    let (status, _) = call(
+        &app,
+        Method::PATCH,
+        &user_uri,
+        Some(json!({"version": 1, "fields": {"name": "Bob"}})),
+    )
+    .await;
+    assert_eq!(status, StatusCode::OK);
+    let (status, refreshed) = call(&app, Method::GET, &task_uri, None).await;
+    assert_eq!(status, StatusCode::OK);
+    assert_eq!(refreshed["computed"]["owner_name"], "Bob");
+    assert_eq!(refreshed["computed"]["label"], "Ship / Bob");
+    assert!(refreshed["fields"].get("owner_name").is_none());
+    assert!(refreshed["fields"].get("label").is_none());
+}
+
 #[derive(Clone)]
 struct SharedStorage {
     inner: Arc<Mutex<InMemoryStorage>>,

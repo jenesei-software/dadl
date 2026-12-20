@@ -2,7 +2,7 @@ use crate::capabilities::{ChangeClass, FilterOperator, IsolationLevel, StorageCa
 use crate::error::{ConstraintKind, DataError};
 use crate::expression::{
     build_computed_runtimes, compile_policy_condition, computed_values_for_record,
-    evaluate_policy_condition,
+    evaluate_materialized_fields, evaluate_policy_condition,
 };
 use crate::port::StoragePort;
 use crate::query::{ComparisonOperator, Filter, Page, PageRequest, Query, SortDirection};
@@ -80,6 +80,7 @@ impl StoragePort for InMemoryStorage {
             pagination: true,
             optimistic_concurrency: true,
             schema_change_classes,
+            materialized_computed_fields: true,
         }
     }
 
@@ -100,6 +101,8 @@ impl StoragePort for InMemoryStorage {
                 "schema cannot change while a transaction is open",
             ));
         }
+        self.capabilities()
+            .require_materialized_computed_fields(&plan.target_model)?;
 
         match apply_plan_inner(&self.committed, &plan, options) {
             Ok((next_state, record)) => {
@@ -159,11 +162,12 @@ impl StoragePort for InMemoryStorage {
 
         let mut fields = BTreeMap::new();
         for (name, field_model) in &entity_model.fields {
-            if field_model.is_computed() {
+            if !field_model.has_physical_column() {
                 continue;
             }
             let value = match record.fields.get(name) {
                 Some(value) => value.clone(),
+                None if field_model.is_materialized_computed() => DataValue::Null,
                 None => {
                     default_value_for_field(entity, name, field_model)?.unwrap_or(DataValue::Null)
                 }
@@ -185,8 +189,14 @@ impl StoragePort for InMemoryStorage {
             .tables
             .get_mut(entity)
             .ok_or_else(|| DataError::schema_conflict(format!("missing table for `{entity}`")))?;
-        table.insert(id, stored.clone());
-        Ok(stored)
+        table.insert(id, stored);
+        refresh_materialized_fields(&model, &mut state.tables)?;
+        state
+            .tables
+            .get(entity)
+            .and_then(|table| table.get(&id))
+            .cloned()
+            .ok_or_else(|| DataError::adapter_failure("inserted record disappeared"))
     }
 
     async fn get(&mut self, entity: &str, id: RecordId) -> Result<Option<Record>, DataError> {
@@ -248,7 +258,7 @@ impl StoragePort for InMemoryStorage {
             fields.insert(name, value);
         }
         for (name, field_model) in &entity_model.fields {
-            if !field_model.is_computed() {
+            if field_model.has_physical_column() {
                 fields.entry(name.clone()).or_insert(DataValue::Null);
             }
         }
@@ -266,8 +276,14 @@ impl StoragePort for InMemoryStorage {
             .tables
             .get_mut(entity)
             .ok_or_else(|| DataError::schema_conflict(format!("missing table for `{entity}`")))?;
-        table.insert(id, updated.clone());
-        Ok(updated)
+        table.insert(id, updated);
+        refresh_materialized_fields(&model, &mut state.tables)?;
+        state
+            .tables
+            .get(entity)
+            .and_then(|table| table.get(&id))
+            .cloned()
+            .ok_or_else(|| DataError::adapter_failure("updated record disappeared"))
     }
 
     async fn delete(
@@ -311,6 +327,7 @@ impl StoragePort for InMemoryStorage {
             .get_mut(entity)
             .ok_or_else(|| DataError::schema_conflict(format!("missing table for `{entity}`")))?;
         table.remove(&id);
+        refresh_materialized_fields(&model, &mut state.tables)?;
         Ok(())
     }
 
@@ -478,6 +495,28 @@ fn active_model(state: &State) -> Result<ApplicationModel, DataError> {
         .ok_or_else(|| DataError::schema_conflict("no active schema"))
 }
 
+fn refresh_materialized_fields(
+    model: &ApplicationModel,
+    tables: &mut BTreeMap<String, BTreeMap<Uuid, Record>>,
+) -> Result<(), DataError> {
+    let computed = evaluate_materialized_fields(model, tables)?;
+    for ((entity, id), values) in computed {
+        let Some(entity_model) = model.entities.get(&entity) else {
+            continue;
+        };
+        let Some(record) = tables.get_mut(&entity).and_then(|table| table.get_mut(&id)) else {
+            continue;
+        };
+        for (name, value) in values {
+            if let Some(field_model) = entity_model.fields.get(&name) {
+                validate_field_value(&entity, &name, field_model, &value)?;
+            }
+            record.fields.insert(name, value);
+        }
+    }
+    Ok(())
+}
+
 fn failed_migration(plan: &SchemaPlan, message: String) -> MigrationRecord {
     MigrationRecord {
         from_version: plan.from_version,
@@ -550,7 +589,7 @@ fn apply_plan_inner(
                             "target model does not declare field `{entity}.{field}`"
                         ))
                     })?;
-                if field_model.is_computed() {
+                if !field_model.has_physical_column() {
                     return Err(DataError::schema_conflict(format!(
                         "computed field `{entity}.{field}` has no physical column"
                     )));
@@ -656,7 +695,7 @@ fn apply_plan_inner(
                             "target model does not declare field `{entity}.{to}`"
                         )));
                     }
-                    Some(field) if field.is_computed() => {
+                    Some(field) if !field.has_physical_column() => {
                         return Err(DataError::schema_conflict(format!(
                             "computed field `{entity}.{to}` has no physical column"
                         )));
@@ -690,7 +729,7 @@ fn apply_plan_inner(
                             "target model does not declare field `{entity}.{field}`"
                         ))
                     })?;
-                if field_model.is_computed() {
+                if !field_model.has_physical_column() {
                     return Err(DataError::schema_conflict(format!(
                         "computed field `{entity}.{field}` has no physical column"
                     )));
@@ -702,7 +741,16 @@ fn apply_plan_inner(
                         to: false,
                     } => {}
                     FieldChange::Type { from, to } => {
-                        if change.class == ChangeClass::Destructive {
+                        if field_model.is_materialized_computed() {
+                            let table = next.tables.get_mut(entity).ok_or_else(|| {
+                                DataError::schema_conflict(format!(
+                                    "missing table for entity `{entity}`"
+                                ))
+                            })?;
+                            for record in table.values_mut() {
+                                record.fields.insert(field.clone(), DataValue::Null);
+                            }
+                        } else if change.class == ChangeClass::Destructive {
                             let table = next.tables.get_mut(entity).ok_or_else(|| {
                                 DataError::schema_conflict(format!(
                                     "missing table for entity `{entity}`"
@@ -811,6 +859,7 @@ fn apply_plan_inner(
         }
     }
 
+    refresh_materialized_fields(&plan.target_model, &mut next.tables)?;
     next.model = Some(plan.target_model.clone());
     let record = MigrationRecord {
         from_version: plan.from_version,

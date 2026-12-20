@@ -102,6 +102,8 @@ Every field is a mapping with a required `type` and optional `id`:
 
 - `id` (optional rename-stable identifier; see Stable identifiers)
 - `computed` (optional expression string; see Computed fields)
+- `materialized` (optional boolean, default `false`; only allowed on `computed`
+  fields)
 - `required` (optional boolean, default `false`)
 - `unique` (optional boolean, default `false`)
 - `values` (required on `enum`; non-empty list of unique non-empty strings; rejected on
@@ -154,12 +156,17 @@ Rules:
 - the expression result type MUST match the declared field type (`email`/`text` map to
   expression `String`, `date` to `Date`, `datetime` to `DateTime`);
 - dependency cycles between computed fields in one entity are rejected;
-- computed fields are **virtual**: schema planner/adapters create no physical columns or
-  `_dadl.schema_objects` entries for them and writes are rejected; records contain
-  stored fields only. Filters and sorts by computed fields are allowed in queries and
-  evaluated by the storage adapter (PostgreSQL SQL translation or in-memory parity)
-  using the declared field type before pagination/total; storage materialization
-  remains a follow-up.
+- computed fields are **virtual by default**: schema planner/adapters create no physical
+  columns or `_dadl.schema_objects` entries for them and writes are rejected; records
+  contain stored fields only. Filters and sorts by computed fields are allowed in
+  queries and evaluated by the storage adapter (PostgreSQL SQL translation or
+  in-memory parity) using the declared field type before pagination/total.
+- a computed field MAY declare `materialized: true` to opt into physical storage:
+  adapters with the `materialized_computed_fields` capability create/backfill a
+  physical column, recompute values on writes/migrations, and keep them out of
+  client-writable/API `fields`; enabling materialization is a backfill migration and
+  disabling is destructive. Setting `materialized` on a non-computed field is rejected
+  (`DADL_INVALID_CONSTRAINT`); the property is omitted from canonical JSON when false.
 
 ## Permissions
 
@@ -433,7 +440,8 @@ The CLI normalizes a valid document into a typed model:
 - `type` names are lowercase strings;
 - defaults are serialized as their typed values (booleans, integers, strings);
 - computed fields include their `computed` expression string in canonical JSON; stored
-  fields omit `computed`;
+  fields omit `computed`; materialized computed fields also include
+  `"materialized": true`, omitted when false;
 - optional `permissions` is serialized with `user_entity`, `role_field`,
   `role_name_field`, and normalized `policies` action role lists;
 - optional `workflows` is serialized by entity with `field`, `initial`, ordered

@@ -420,6 +420,12 @@ pub struct FieldModel {
     pub default: Option<DefaultValue>,
     #[serde(skip_serializing_if = "Option::is_none", default)]
     pub computed: Option<String>,
+    #[serde(default, skip_serializing_if = "is_false")]
+    pub materialized: bool,
+}
+
+fn is_false(value: &bool) -> bool {
+    !*value
 }
 
 impl FieldModel {
@@ -434,12 +440,23 @@ impl FieldModel {
             target: None,
             default: None,
             computed: None,
+            materialized: false,
         }
     }
 
-    /// Return true when this field is computed and has no physical storage column.
+    /// Return true when this field is computed (virtual or materialized).
     pub fn is_computed(&self) -> bool {
         self.computed.is_some()
+    }
+
+    /// Return true when this computed field explicitly opts into physical storage.
+    pub fn is_materialized_computed(&self) -> bool {
+        self.is_computed() && self.materialized
+    }
+
+    /// Return true when the field has a physical storage column.
+    pub fn has_physical_column(&self) -> bool {
+        !self.is_computed() || self.materialized
     }
 }
 
@@ -603,6 +620,32 @@ mod tests {
         assert_eq!(field_names, vec!["a", "z"]);
         assert_eq!(json["entities"]["issue"]["fields"]["a"]["required"], false);
         assert_eq!(json["entities"]["issue"]["fields"]["a"]["unique"], false);
+        assert!(
+            json["entities"]["issue"]["fields"]["a"]
+                .get("materialized")
+                .is_none()
+        );
+    }
+
+    #[test]
+    fn materialized_flag_serializes_only_when_true() {
+        let mut field = FieldModel::new("field:issue.display", FieldType::String);
+        field.computed = Some("title".to_string());
+        assert!(!field.is_materialized_computed());
+        assert!(!field.has_physical_column());
+        assert!(
+            !serde_json::to_string(&field)
+                .unwrap()
+                .contains("materialized")
+        );
+        field.materialized = true;
+        assert!(field.is_materialized_computed());
+        assert!(field.has_physical_column());
+        assert!(
+            serde_json::to_string(&field)
+                .unwrap()
+                .contains("\"materialized\":true")
+        );
     }
 
     #[test]

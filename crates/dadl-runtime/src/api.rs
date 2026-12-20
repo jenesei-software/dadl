@@ -415,6 +415,7 @@ async fn create_entity(
         StatusCode::CREATED,
         Json(record_to_json_filtered(
             &record,
+            &entity_model,
             &evaluated.computed,
             allowed.as_deref(),
         )),
@@ -427,7 +428,7 @@ async fn read_entity(
     Path((entity, id)): Path<(String, String)>,
     headers: HeaderMap,
 ) -> Result<Response, ApiError> {
-    let _ = entity_model(&runtime, &entity)?;
+    let entity_model = entity_model(&runtime, &entity)?;
     let id = parse_id(&id)?;
     let mut lease = runtime.storage_lease().await;
     let storage = lease.as_port();
@@ -465,6 +466,7 @@ async fn read_entity(
         .and_then(Authorization::allowed_fields);
     Ok(Json(record_to_json_filtered(
         &record,
+        &entity_model,
         &evaluated.computed,
         allowed,
     ))
@@ -530,6 +532,7 @@ async fn update_entity(
     let allowed = read_allowed_fields(&runtime, authorization.as_ref(), &entity);
     Ok(Json(record_to_json_filtered(
         &record,
+        &entity_model,
         &evaluated.computed,
         allowed.as_deref(),
     ))
@@ -706,7 +709,7 @@ async fn query_entity(
 async fn execute_query(
     runtime: &Runtime,
     entity: &str,
-    _entity_model: &EntityModel,
+    entity_model: &EntityModel,
     query: &Query,
     headers: &HeaderMap,
 ) -> Result<Response, ApiError> {
@@ -765,6 +768,7 @@ async fn execute_query(
         .await?;
         items.push(record_to_json_filtered(
             record,
+            entity_model,
             &evaluated.computed,
             allowed_fields.as_deref(),
         ));

@@ -380,7 +380,7 @@ impl Analyzer {
             let type_path = child_path(&field_path, "type");
             if field_value.get("computed").is_some() {
                 for (key, _) in field_entries {
-                    if !matches!(key.as_str(), "id" | "type" | "computed") {
+                    if !matches!(key.as_str(), "id" | "type" | "computed" | "materialized") {
                         self.error(
                             "DADL_INVALID_COMPUTED_FIELD",
                             child_path(&field_path, key),
@@ -388,6 +388,11 @@ impl Analyzer {
                         );
                     }
                 }
+                let materialized = self.validate_bool_property(
+                    field_value.get("materialized"),
+                    &child_path(&field_path, "materialized"),
+                    "materialized",
+                );
                 let field_type = self.validate_field_type(field_value.get("type"), &type_path);
                 if matches!(field_type, Some(FieldType::Enum | FieldType::Reference)) {
                     self.error(
@@ -421,8 +426,17 @@ impl Analyzer {
                 let effective_type = field_type.unwrap_or(FieldType::String);
                 let mut model = FieldModel::new(normalized_id, effective_type);
                 model.computed = expression;
+                model.materialized = materialized;
                 models.insert(field_name.clone(), model);
                 continue;
+            }
+
+            if field_value.get("materialized").is_some() {
+                self.error(
+                    "DADL_INVALID_CONSTRAINT",
+                    child_path(&field_path, "materialized"),
+                    "`materialized` is only allowed on computed fields",
+                );
             }
 
             for (key, _) in field_entries {
@@ -430,6 +444,9 @@ impl Analyzer {
                     key.as_str(),
                     "id" | "type" | "required" | "unique" | "values" | "target" | "default"
                 ) {
+                    if key == "materialized" {
+                        continue;
+                    }
                     self.error(
                         "DADL_UNKNOWN_PROPERTY",
                         child_path(&field_path, key),
@@ -4086,6 +4103,7 @@ entities:
         id: order_subtotal
         type: decimal
         computed: "price * quantity"
+        materialized: true
       doubled:
         type: decimal
         computed: "subtotal * 2"
@@ -4103,6 +4121,8 @@ entities:
             fields["subtotal"].computed.as_deref(),
             Some("price * quantity")
         );
+        assert!(fields["subtotal"].materialized);
+        assert!(!fields["doubled"].materialized);
         assert_eq!(fields["doubled"].computed.as_deref(), Some("subtotal * 2"));
         assert_eq!(
             fields["greeting"].computed.as_deref(),
@@ -4110,6 +4130,8 @@ entities:
         );
         let json = model.to_canonical_json();
         assert!(json.contains("\"computed\":\"price * quantity\""));
+        assert!(json.contains("\"materialized\":true"));
+        assert_eq!(json.matches("\"materialized\"").count(), 1);
     }
 
     #[test]
@@ -4156,6 +4178,11 @@ entities:
     fields:
       price:
         type: decimal
+        materialized: true
+      bad_materialized:
+        type: decimal
+        computed: "price * 2"
+        materialized: "yes"
       bad_enum:
         type: enum
         computed: "price * 2"
@@ -4175,6 +4202,16 @@ entities:
         unique: true
 "#;
         let diagnostics = diagnostics(source);
+        assert!(has(
+            &diagnostics,
+            "DADL_INVALID_CONSTRAINT",
+            "entities.issue.fields.price.materialized"
+        ));
+        assert!(has(
+            &diagnostics,
+            "DADL_INVALID_TYPE",
+            "entities.issue.fields.bad_materialized.materialized"
+        ));
         assert!(has(
             &diagnostics,
             "DADL_INVALID_COMPUTED_FIELD",

@@ -350,8 +350,9 @@ computed fields. A standalone typed Expression Engine is implemented in
 implemented in `crates/dadl-dependencies` (see `docs/dependencies.md`). Evaluating
 computed fields on runtime API read responses is implemented in `crates/dadl-runtime`
 (see `docs/runtime.md`); computed query filter/sort pushdown and policy query pushdown
-are implemented in both storage adapters (`add-query-pushdown`), while storage
-materialization remains a follow-up.
+are implemented in both storage adapters (`add-query-pushdown`), and explicit
+computed-field materialization is implemented in `add-materialized-computed-fields`
+(see §8.4).
 
 ### 8.2 Computed query filter/sort pushdown
 
@@ -371,15 +372,13 @@ stored/materialized computed field requires:
 2. a physical column and explicit migration;
 3. dependency-driven invalidation rules from the Dependency Engine.
 
-Until then, any request or model implication to materialize a computed field returns
-`UnsupportedCapability`.
+Adapters that do not advertise `materialized_computed_fields` reject plans containing
+materialized fields with `UnsupportedCapability`.
 
 ### 8.4 Materialized computed-field design (D-02)
 
-This section specifies the accepted design for explicit materialization. It is a
-design contract for the follow-up implementation; non-materialized computed fields
-remain virtual by default and the current engine rejects `materialized: true` (not yet
-implemented).
+This section specifies the accepted design and implemented behavior for explicit
+materialization. Non-materialized computed fields remain virtual by default.
 
 #### 8.4.1 Explicit declaration
 
@@ -457,13 +456,17 @@ Rules:
   flag; adapters without it reject plans declaring materialized fields with
   `UnsupportedCapability` rather than silently using virtual columns.
 
-#### 8.4.5 Test contract for the follow-up implementation
+#### 8.4.5 Implementation and test contract
 
-Implementation tests MUST cover: declaration validation/conflicts, canonical JSON
-compatibility for virtual fields, planner add/enable/drop/type-change plans, memory and
-PostgreSQL stored columns/read results, same-record invalidation, cross-record
-reference invalidation, transaction rollback on recomputation failure, query
-filter/sort behavior, and unsupported-capability rejection.
+The implementation is covered by model/analyzer/planner tests, memory conformance
+tests (`crates/dadl-data/tests/materialized_fields.rs`), PostgreSQL conformance test
+`postgres_materialized_computed_fields_recompute_and_backfill`, and runtime API test
+`materialized_computed_fields_stay_out_of_api_fields_and_refresh`. Adapters currently
+keep invalidation correct by recomputing all materialized fields across active-model
+tables inside the mutation/migration transaction (deterministic, handles reference
+chains/deletes and rollback); incremental dependency-driven recompute is a future
+performance optimization. Runtime record JSON omits materialized computed columns
+from `fields` and returns them under `computed`.
 
 ## 9. Follow-up changes and implementation status
 
@@ -508,8 +511,8 @@ Planned/remaining follow-ups:
    **`add-computed-fields`** — computed-field syntax/validation and virtual storage
    policy implemented; **`implement-runtime-api`** — record-level computed evaluation
    on API reads implemented in `crates/dadl-runtime`; computed filter/sort query
-   pushdown implemented in both adapters (`add-query-pushdown`), storage
-   materialization remains a follow-up.
+   pushdown implemented in both adapters (`add-query-pushdown`), explicit storage
+   materialization implemented in `add-materialized-computed-fields`.
 5. **`add-permissions`** — role-based entity/action policies implemented in the model,
    analyzer, and runtime HTTP endpoints (`docs/language.md`, `docs/runtime.md`);
    record/field-level filtering is implemented via policy where/fields rules; list/query where conditions are pushed to storage (PostgreSQL SQL/in-memory parity), while field allowlists remain runtime checks and token/session authentication OIDC/revocation remains follow-up.

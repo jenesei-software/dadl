@@ -98,7 +98,7 @@ pub fn select_columns(entity_model: &EntityModel) -> String {
         format!("{}::text", quote_ident("_extra")),
     ];
     for (name, field) in &entity_model.fields {
-        if field.is_computed() {
+        if !field.has_physical_column() {
             continue;
         }
         columns.push(format!("{}::text", quote_ident(name)));

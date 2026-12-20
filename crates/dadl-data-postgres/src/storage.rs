@@ -358,7 +358,7 @@ impl PostgresStorage {
                                 "target model does not declare field `{entity}.{field}`"
                             ),
                         })?;
-                    if field_model.is_computed() {
+                    if !field_model.has_physical_column() {
                         return Err(DataError::SchemaConflict {
                             message: format!(
                                 "computed field `{entity}.{field}` has no physical column"
@@ -448,7 +448,7 @@ impl PostgresStorage {
                         .entities
                         .get(entity)
                         .and_then(|entity_model| entity_model.fields.get(to))
-                        .is_some_and(|field| field.is_computed())
+                        .is_some_and(|field| !field.has_physical_column())
                     {
                         return Err(DataError::SchemaConflict {
                             message: format!(
@@ -480,7 +480,7 @@ impl PostgresStorage {
                                 "target model does not declare field `{entity}.{field}`"
                             ),
                         })?;
-                    if field_model.is_computed() {
+                    if !field_model.has_physical_column() {
                         return Err(DataError::SchemaConflict {
                             message: format!(
                                 "computed field `{entity}.{field}` has no physical column"
@@ -663,6 +663,8 @@ impl PostgresStorage {
                 client.batch_execute(&sql).await.map_err(map_pg_error)?;
             }
         }
+        self.refresh_materialized_fields(client, &plan.target_model)
+            .await?;
 
         let model_json = plan.target_model.to_canonical_json();
         let model_hash = hex_sha256(model_json.as_bytes());
@@ -703,7 +705,7 @@ impl PostgresStorage {
             )
             .await?;
             for (field_name, field_model) in &entity_model.fields {
-                if field_model.is_computed() {
+                if !field_model.has_physical_column() {
                     continue;
                 }
                 target_ids.insert(field_model.id.clone());
@@ -896,6 +898,72 @@ impl PostgresStorage {
             })
     }
 
+    async fn load_all_tables(
+        &self,
+        client: &tokio_postgres::Client,
+        model: &ApplicationModel,
+    ) -> Result<BTreeMap<String, BTreeMap<Uuid, Record>>, DataError> {
+        let mut tables = BTreeMap::new();
+        for (entity_name, entity_model) in &model.entities {
+            let sql = format!(
+                "SELECT {} FROM {}.{}",
+                select_columns(entity_model),
+                quote_ident(&self.schema_name),
+                quote_ident(entity_name)
+            );
+            let rows = client.query(&sql, &[]).await.map_err(map_pg_error)?;
+            let mut table = BTreeMap::new();
+            for row in &rows {
+                let record = row_to_record(row, entity_model)?;
+                table.insert(record.id, record);
+            }
+            tables.insert(entity_name.clone(), table);
+        }
+        Ok(tables)
+    }
+
+    async fn refresh_materialized_fields(
+        &self,
+        client: &tokio_postgres::Client,
+        model: &ApplicationModel,
+    ) -> Result<(), DataError> {
+        let has_materialized = model.entities.values().any(|entity| {
+            entity
+                .fields
+                .values()
+                .any(FieldModel::is_materialized_computed)
+        });
+        if !has_materialized {
+            return Ok(());
+        }
+        let tables = self.load_all_tables(client, model).await?;
+        let computed = dadl_data::evaluate_materialized_fields(model, &tables)?;
+        for ((entity, record_id), values) in computed {
+            let Some(entity_model) = model.entities.get(&entity) else {
+                continue;
+            };
+            for (field_name, value) in values {
+                let Some(field_model) = entity_model.fields.get(&field_name) else {
+                    continue;
+                };
+                validate_field_value(&entity, &field_name, field_model, &value)?;
+                let sql = format!(
+                    "UPDATE {}.{} SET {} = $1::text::{} WHERE {} = $2::text::uuid",
+                    quote_ident(&self.schema_name),
+                    quote_ident(&entity),
+                    quote_ident(&field_name),
+                    crate::sql::pg_cast(field_model.field_type),
+                    quote_ident("_id")
+                );
+                let encoded = encode_parameter(&value);
+                let id_text = record_id.to_string();
+                let params: [&(dyn ToSql + Sync); 2] = [&encoded, &id_text];
+                client.execute(&sql, &params).await.map_err(map_pg_error)?;
+            }
+        }
+        Ok(())
+    }
+
     async fn get_existing(
         &self,
         client: &tokio_postgres::Client,
@@ -1018,6 +1086,7 @@ impl StoragePort for PostgresStorage {
             pagination: true,
             optimistic_concurrency: true,
             schema_change_classes,
+            materialized_computed_fields: true,
         }
     }
 
@@ -1044,6 +1113,8 @@ impl StoragePort for PostgresStorage {
         }
         let client = self.checkout().await?;
         let client: &tokio_postgres::Client = &client;
+        self.capabilities()
+            .require_materialized_computed_fields(&plan.target_model)?;
         if plan.target_model.application.id != self.app_id {
             let error = DataError::SchemaConflict {
                 message: format!(
@@ -1114,11 +1185,12 @@ impl StoragePort for PostgresStorage {
         reject_unknown_fields(entity, &entity_model, &record.fields)?;
         let mut fields = BTreeMap::new();
         for (name, field_model) in &entity_model.fields {
-            if field_model.is_computed() {
+            if !field_model.has_physical_column() {
                 continue;
             }
             let value = match record.fields.get(name) {
                 Some(value) => value.clone(),
+                None if field_model.is_materialized_computed() => DataValue::Null,
                 None => {
                     default_value_for_field(entity, name, field_model)?.unwrap_or(DataValue::Null)
                 }
@@ -1147,7 +1219,7 @@ impl StoragePort for PostgresStorage {
             Some(extra.to_string()),
         ];
         for (name, field_model) in &entity_model.fields {
-            if field_model.is_computed() {
+            if !field_model.has_physical_column() {
                 continue;
             }
             let index = params.len() + 1;
@@ -1175,13 +1247,16 @@ impl StoragePort for PostgresStorage {
             .execute(&sql, &param_refs)
             .await
             .map_err(map_pg_error)?;
-
-        Ok(Record {
-            id,
-            version,
-            extra,
-            fields,
-        })
+        if let Some(model) = self.active_model.as_ref() {
+            self.refresh_materialized_fields(client, model).await?;
+        }
+        let stored = self
+            .get_existing(client, entity, &entity_model, id)
+            .await?
+            .ok_or_else(|| DataError::AdapterFailure {
+                message: "inserted record disappeared".to_string(),
+            })?;
+        Ok(stored)
     }
 
     async fn get(&mut self, entity: &str, id: RecordId) -> Result<Option<Record>, DataError> {
@@ -1227,7 +1302,7 @@ impl StoragePort for PostgresStorage {
             fields.insert(name, value);
         }
         for (name, field_model) in &entity_model.fields {
-            if !field_model.is_computed() {
+            if field_model.has_physical_column() {
                 fields.entry(name.clone()).or_insert(DataValue::Null);
             }
         }
@@ -1237,7 +1312,7 @@ impl StoragePort for PostgresStorage {
         let mut set_clauses = Vec::new();
         let mut params: Vec<Option<String>> = Vec::new();
         for (name, field_model) in &entity_model.fields {
-            if field_model.is_computed() {
+            if !field_model.has_physical_column() {
                 continue;
             }
             params.push(encode_parameter(
@@ -1290,12 +1365,16 @@ impl StoragePort for PostgresStorage {
                 actual_version: None,
             });
         }
-        Ok(Record {
-            id,
-            version: existing.version + 1,
-            extra,
-            fields,
-        })
+        if let Some(model) = self.active_model.as_ref() {
+            self.refresh_materialized_fields(client, model).await?;
+        }
+        let stored = self
+            .get_existing(client, entity, &entity_model, id)
+            .await?
+            .ok_or_else(|| DataError::AdapterFailure {
+                message: "updated record disappeared".to_string(),
+            })?;
+        Ok(stored)
     }
 
     async fn delete(
@@ -1342,6 +1421,9 @@ impl StoragePort for PostgresStorage {
                 expected_version,
                 actual_version: None,
             });
+        }
+        if let Some(model) = self.active_model.as_ref() {
+            self.refresh_materialized_fields(client, model).await?;
         }
         Ok(())
     }
@@ -1726,7 +1808,7 @@ fn row_to_record(row: &Row, entity_model: &EntityModel) -> Result<Record, DataEr
     let mut fields = BTreeMap::new();
     let mut index = 3;
     for (name, field_model) in entity_model.fields.iter() {
-        if field_model.is_computed() {
+        if !field_model.has_physical_column() {
             continue;
         }
         let text: Option<String> = row.try_get(index).map_err(map_pg_error)?;

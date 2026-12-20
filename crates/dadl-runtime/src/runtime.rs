@@ -257,6 +257,7 @@ mod tests {
                 pagination: false,
                 optimistic_concurrency: false,
                 schema_change_classes: Default::default(),
+                materialized_computed_fields: false,
             }
         }
 

@@ -359,6 +359,54 @@ fn null_policy_object_inner(
     ExprValue::Object(fields)
 }
 
+/// Recomputable values for materialized computed fields keyed by `(entity, record_id)`.
+pub type MaterializedFieldValues = BTreeMap<(String, Uuid), BTreeMap<String, DataValue>>;
+
+/// Evaluate all explicitly materialized computed fields for every record in the
+/// active model's tables. The result maps `(entity, record_id)` to computed field
+/// values that adapters persist in physical columns.
+pub fn evaluate_materialized_fields(
+    model: &ApplicationModel,
+    tables: &BTreeMap<String, BTreeMap<Uuid, Record>>,
+) -> Result<MaterializedFieldValues, DataError> {
+    let has_materialized = model.entities.values().any(|entity| {
+        entity
+            .fields
+            .values()
+            .any(FieldModel::is_materialized_computed)
+    });
+    if !has_materialized {
+        return Ok(BTreeMap::new());
+    }
+    let runtimes = build_computed_runtimes(model)?;
+    let mut result = BTreeMap::new();
+    for (entity_name, entity_model) in &model.entities {
+        let materialized_names: Vec<&String> = entity_model
+            .fields
+            .iter()
+            .filter(|(_, field)| field.is_materialized_computed())
+            .map(|(name, _)| name)
+            .collect();
+        if materialized_names.is_empty() {
+            continue;
+        }
+        let Some(table) = tables.get(entity_name) else {
+            continue;
+        };
+        for (record_id, record) in table {
+            let values = computed_values_for_record(model, tables, &runtimes, entity_name, record)?;
+            let mut selected = BTreeMap::new();
+            for name in &materialized_names {
+                if let Some(value) = values.get(*name) {
+                    selected.insert((*name).clone(), value.clone());
+                }
+            }
+            result.insert((entity_name.clone(), *record_id), selected);
+        }
+    }
+    Ok(result)
+}
+
 pub(crate) fn computed_values_for_record(
     model: &ApplicationModel,
     tables: &BTreeMap<String, BTreeMap<Uuid, Record>>,

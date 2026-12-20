@@ -26,6 +26,7 @@ pub(crate) fn data_value_to_json(value: &DataValue) -> Value {
 
 pub(crate) fn record_to_json_filtered(
     record: &Record,
+    entity_model: &EntityModel,
     computed: &BTreeMap<String, ExprValue>,
     allowed_fields: Option<&[String]>,
 ) -> Value {
@@ -36,7 +37,13 @@ pub(crate) fn record_to_json_filtered(
     let fields: Map<String, Value> = record
         .fields
         .iter()
-        .filter(|(name, _)| allowed(name))
+        .filter(|(name, _)| {
+            allowed(name)
+                && entity_model
+                    .fields
+                    .get(*name)
+                    .is_none_or(|field| !field.is_computed())
+        })
         .map(|(name, value)| (name.clone(), data_value_to_json(value)))
         .collect();
     let computed: Map<String, Value> = computed

@@ -160,7 +160,7 @@ fn fields_by_id(entity: &EntityModel) -> BTreeMap<String, (&String, &FieldModel)
     entity
         .fields
         .iter()
-        .filter(|(_, field)| !field.is_computed())
+        .filter(|(_, field)| field.has_physical_column())
         .map(|(name, field)| (field.id.clone(), (name, field)))
         .collect()
 }
@@ -178,7 +178,7 @@ fn plan_entity_fields(
     let mut target_field_names: Vec<&String> = target_entity
         .fields
         .iter()
-        .filter(|(_, field)| !field.is_computed())
+        .filter(|(_, field)| field.has_physical_column())
         .map(|(name, _)| name)
         .collect();
     target_field_names.sort();
@@ -209,6 +209,14 @@ fn plan_entity_fields(
                 }
                 changes.push(schema_change);
             }
+        } else if target_field.is_materialized_computed() {
+            changes.push(SchemaChange::backfill(
+                SchemaChangeKind::AddField {
+                    entity: target_entity_name.to_string(),
+                    field: target_field_name.clone(),
+                },
+                BackfillTransformation::FillNulls,
+            ));
         } else if !target_field.required || target_field.default.is_some() {
             changes.push(SchemaChange::new(
                 ChangeClass::Additive,
@@ -236,7 +244,7 @@ fn plan_entity_fields(
     let mut dropped_field_names: Vec<&String> = current_entity
         .fields
         .iter()
-        .filter(|(_, field)| !field.is_computed() && !target_fields.contains_key(&field.id))
+        .filter(|(_, field)| field.has_physical_column() && !target_fields.contains_key(&field.id))
         .map(|(name, _)| name)
         .collect();
     dropped_field_names.sort();

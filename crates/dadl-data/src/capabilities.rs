@@ -1,3 +1,5 @@
+use crate::error::DataError;
+use dadl_model::ApplicationModel;
 use std::collections::BTreeSet;
 
 /// Transaction isolation levels an adapter can advertise.
@@ -41,4 +43,27 @@ pub struct StorageCapabilities {
     pub pagination: bool,
     pub optimistic_concurrency: bool,
     pub schema_change_classes: BTreeSet<ChangeClass>,
+    /// Whether the adapter stores explicitly materialized computed fields physically.
+    pub materialized_computed_fields: bool,
+}
+
+impl StorageCapabilities {
+    /// Reject a model requiring materialized computed fields when unsupported.
+    pub fn require_materialized_computed_fields(
+        &self,
+        model: &ApplicationModel,
+    ) -> Result<(), DataError> {
+        let needs_materialization = model.entities.values().any(|entity| {
+            entity
+                .fields
+                .values()
+                .any(|field| field.is_materialized_computed())
+        });
+        if needs_materialization && !self.materialized_computed_fields {
+            return Err(DataError::UnsupportedCapability {
+                capability: "materialized computed fields".to_string(),
+            });
+        }
+        Ok(())
+    }
 }
