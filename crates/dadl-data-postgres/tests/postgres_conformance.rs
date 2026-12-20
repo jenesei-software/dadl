@@ -1747,6 +1747,34 @@ async fn postgres_materialized_computed_fields_recompute_and_backfill() {
     storage.rollback_transaction().await.unwrap();
 
     storage.begin_transaction().await.unwrap();
+    let unrelated = storage
+        .insert(
+            "task",
+            NewRecord::new(fields(vec![(
+                "title",
+                DataValue::String("Unrelated".to_string()),
+            )])),
+        )
+        .await
+        .unwrap();
+    storage.commit_transaction().await.unwrap();
+    assert_eq!(
+        unrelated.fields.get("label"),
+        Some(&DataValue::String("Unrelated / Nobody".to_string()))
+    );
+    client
+        .execute(
+            &format!(
+                "UPDATE {}.task SET owner_name = 'STALE', label = 'STALE' \
+                 WHERE _id = $1::text::uuid",
+                schema
+            ),
+            &[&unrelated.id.to_string()],
+        )
+        .await
+        .unwrap();
+
+    storage.begin_transaction().await.unwrap();
     storage
         .update(
             "task",
@@ -1781,6 +1809,47 @@ async fn postgres_materialized_computed_fields_recompute_and_backfill() {
         stored.fields.get("label"),
         Some(&DataValue::String("Launch / Bob".to_string()))
     );
+    // Unrelated rows are not rewritten by targeted invalidation.
+    let unrelated_row = client
+        .query_one(
+            &format!(
+                "SELECT owner_name::text, label::text FROM {}.task WHERE _id = $1::text::uuid",
+                schema
+            ),
+            &[&unrelated.id.to_string()],
+        )
+        .await
+        .unwrap();
+    let unrelated_owner: Option<String> = unrelated_row.get(0);
+    let unrelated_label: Option<String> = unrelated_row.get(1);
+    assert_eq!(unrelated_owner.as_deref(), Some("STALE"));
+    assert_eq!(unrelated_label.as_deref(), Some("STALE"));
+
+    // Materialized fields are queried through their stored physical columns.
+    let filtered = storage
+        .query(
+            "task",
+            &Query::new(PageRequest::new(10, 0))
+                .with_filter(Filter::Compare {
+                    field: "label".to_string(),
+                    operator: ComparisonOperator::Eq,
+                    value: DataValue::String("Launch / Bob".to_string()),
+                })
+                .with_sort(vec![Sort::asc("owner_name")]),
+        )
+        .await
+        .unwrap();
+    assert_eq!(filtered.total, 1);
+    assert_eq!(filtered.items[0].id, task.id);
+    let sorted = storage
+        .query(
+            "task",
+            &Query::new(PageRequest::new(10, 0)).with_sort(vec![Sort::asc("label")]),
+        )
+        .await
+        .unwrap();
+    assert_eq!(sorted.total, 2);
+    assert_eq!(sorted.items[0].id, task.id);
 
     // Disabling materialization is destructive and drops columns/metadata.
     let restored = make_model(3, false);

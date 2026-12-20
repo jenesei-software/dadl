@@ -432,15 +432,20 @@ Rules:
   materialized values are recomputed inside the same transaction when its dependency
   closure includes a changed field/reference; failed recomputation rolls back the
   write and records no partial values (consistent with computed/guard failures).
-- Cross-record invalidation uses the existing reference reverse edges discovered from
-  the active model; PostgreSQL updates affected rows by indexed reference columns
-  (reference indexes from D-03) or issues set-based SQL expressions where possible.
+- Cross-record invalidation traverses reference reverse edges discovered from the
+  active model (including intermediate entities without materialized fields for nested
+  chains): mutations seed the changed record, compute the transitive affected set, and
+  persist only affected rows inside the transaction (migrations still backfill all
+  rows). PostgreSQL currently loads a table snapshot for expression resolution while
+  updating only affected rows; eliminating the snapshot read is a future performance
+  optimization.
 - Deletes/reference target changes recompute or null affected dependent records before
-  commit; no stale materialized field is observable after commit.
-- Query filter/sort pushdown on materialized computed fields MAY read the physical
-  column instead of recomputing SQL expressions; adapters MUST still enforce the same
+  commit; no stale materialized field is observable after commit (deleting referenced
+  records remains blocked by storage FK/restrict checks).
+- Query filter/sort pushdown on materialized computed fields in PostgreSQL reads the
+  physical column instead of re-expanding SQL expressions, while preserving the same
   null/type semantics and deterministic ordering. Virtual (non-materialized) computed
-  fields keep current evaluator/pushdown behavior.
+  fields keep expression translation.
 
 #### 8.4.4 Read semantics and error handling
 
@@ -461,12 +466,13 @@ Rules:
 The implementation is covered by model/analyzer/planner tests, memory conformance
 tests (`crates/dadl-data/tests/materialized_fields.rs`), PostgreSQL conformance test
 `postgres_materialized_computed_fields_recompute_and_backfill`, and runtime API test
-`materialized_computed_fields_stay_out_of_api_fields_and_refresh`. Adapters currently
-keep invalidation correct by recomputing all materialized fields across active-model
-tables inside the mutation/migration transaction (deterministic, handles reference
-chains/deletes and rollback); incremental dependency-driven recompute is a future
-performance optimization. Runtime record JSON omits materialized computed columns
-from `fields` and returns them under `computed`.
+`materialized_computed_fields_stay_out_of_api_fields_and_refresh`. Mutations use
+targeted reverse-reference invalidation (`evaluate_materialized_fields_for_records`)
+so unrelated rows are not rewritten (verified by an untouched sentinel row test),
+nested reference chains invalidate downstream dependents, and PostgreSQL materialized
+filter/sort pushdown reads the stored physical column. Migrations still recompute all
+rows for backfill. Runtime record JSON omits materialized computed columns from
+`fields` and returns them under `computed`.
 
 ## 9. Follow-up changes and implementation status
 

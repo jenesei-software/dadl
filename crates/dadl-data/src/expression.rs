@@ -6,7 +6,7 @@ use dadl_expressions::{
     Decimal, EvaluationContext, ExprValue, ExpressionEngine, TypeEnvironment, ValueType,
 };
 use dadl_model::{ApplicationModel, EntityModel, FieldModel, FieldType};
-use std::collections::{BTreeMap, BTreeSet};
+use std::collections::{BTreeMap, BTreeSet, VecDeque};
 use std::str::FromStr;
 use uuid::Uuid;
 
@@ -405,6 +405,105 @@ pub fn evaluate_materialized_fields(
         }
     }
     Ok(result)
+}
+
+/// Evaluate materialized computed fields only for `seeds` plus records that
+/// transitively reference them through reference-field edges. Intermediate entities
+/// without materialized fields are still traversed so nested dependency chains are
+/// invalidated.
+pub fn evaluate_materialized_fields_for_records(
+    model: &ApplicationModel,
+    tables: &BTreeMap<String, BTreeMap<Uuid, Record>>,
+    seeds: &BTreeSet<(String, Uuid)>,
+) -> Result<MaterializedFieldValues, DataError> {
+    if seeds.is_empty() {
+        return Ok(BTreeMap::new());
+    }
+    let has_materialized = model.entities.values().any(|entity| {
+        entity
+            .fields
+            .values()
+            .any(FieldModel::is_materialized_computed)
+    });
+    if !has_materialized {
+        return Ok(BTreeMap::new());
+    }
+    let affected = affected_records_through_references(model, tables, seeds);
+    let runtimes = build_computed_runtimes(model)?;
+    let mut result = BTreeMap::new();
+    for (entity_name, record_id) in &affected {
+        let Some(entity_model) = model.entities.get(entity_name) else {
+            continue;
+        };
+        let materialized_names: Vec<&String> = entity_model
+            .fields
+            .iter()
+            .filter(|(_, field)| field.is_materialized_computed())
+            .map(|(name, _)| name)
+            .collect();
+        if materialized_names.is_empty() {
+            continue;
+        }
+        let Some(record) = tables
+            .get(entity_name)
+            .and_then(|table| table.get(record_id))
+        else {
+            continue;
+        };
+        let values = computed_values_for_record(model, tables, &runtimes, entity_name, record)?;
+        let mut selected = BTreeMap::new();
+        for name in &materialized_names {
+            if let Some(value) = values.get(*name) {
+                selected.insert((*name).clone(), value.clone());
+            }
+        }
+        result.insert((entity_name.clone(), *record_id), selected);
+    }
+    Ok(result)
+}
+
+fn affected_records_through_references(
+    model: &ApplicationModel,
+    tables: &BTreeMap<String, BTreeMap<Uuid, Record>>,
+    seeds: &BTreeSet<(String, Uuid)>,
+) -> BTreeSet<(String, Uuid)> {
+    let mut reverse_edges: BTreeMap<String, Vec<(String, String)>> = BTreeMap::new();
+    for (entity_name, entity_model) in &model.entities {
+        for (field_name, field) in &entity_model.fields {
+            if field.is_computed() || field.field_type != FieldType::Reference {
+                continue;
+            }
+            if let Some(target) = &field.target {
+                reverse_edges
+                    .entry(target.clone())
+                    .or_default()
+                    .push((entity_name.clone(), field_name.clone()));
+            }
+        }
+    }
+    let mut affected = seeds.clone();
+    let mut queue: VecDeque<(String, Uuid)> = seeds.iter().cloned().collect();
+    while let Some((entity_name, record_id)) = queue.pop_front() {
+        let Some(edges) = reverse_edges.get(&entity_name) else {
+            continue;
+        };
+        for (child_entity, field_name) in edges {
+            let Some(table) = tables.get(child_entity) else {
+                continue;
+            };
+            for (child_id, record) in table {
+                let key = (child_entity.clone(), *child_id);
+                if affected.contains(&key) {
+                    continue;
+                }
+                if record.fields.get(field_name) == Some(&DataValue::Uuid(record_id)) {
+                    affected.insert(key);
+                    queue.push_back((child_entity.clone(), *child_id));
+                }
+            }
+        }
+    }
+    affected
 }
 
 pub(crate) fn computed_values_for_record(

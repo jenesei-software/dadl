@@ -224,6 +224,9 @@ impl<'a> SqlTranslator<'a> {
                     "cannot access nested field on computed field `{root}`"
                 )));
             }
+            if field.is_materialized_computed() {
+                return Ok(self.column(alias, root));
+            }
             return self.translate_computed(entity, root, alias);
         }
         if field.field_type != FieldType::Reference {
@@ -279,6 +282,9 @@ impl<'a> SqlTranslator<'a> {
             .and_then(|entity_model| entity_model.fields.get(field))
             .cloned()
             .ok_or_else(|| Self::invalid(format!("unknown computed field `{entity}.{field}`")))?;
+        if field_model.is_materialized_computed() {
+            return Ok(self.column(alias, field));
+        }
         let source = field_model
             .computed
             .as_deref()

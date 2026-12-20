@@ -922,22 +922,12 @@ impl PostgresStorage {
         Ok(tables)
     }
 
-    async fn refresh_materialized_fields(
+    async fn apply_materialized_values(
         &self,
         client: &tokio_postgres::Client,
         model: &ApplicationModel,
+        computed: dadl_data::MaterializedFieldValues,
     ) -> Result<(), DataError> {
-        let has_materialized = model.entities.values().any(|entity| {
-            entity
-                .fields
-                .values()
-                .any(FieldModel::is_materialized_computed)
-        });
-        if !has_materialized {
-            return Ok(());
-        }
-        let tables = self.load_all_tables(client, model).await?;
-        let computed = dadl_data::evaluate_materialized_fields(model, &tables)?;
         for ((entity, record_id), values) in computed {
             let Some(entity_model) = model.entities.get(&entity) else {
                 continue;
@@ -962,6 +952,47 @@ impl PostgresStorage {
             }
         }
         Ok(())
+    }
+
+    async fn refresh_materialized_fields(
+        &self,
+        client: &tokio_postgres::Client,
+        model: &ApplicationModel,
+    ) -> Result<(), DataError> {
+        let has_materialized = model.entities.values().any(|entity| {
+            entity
+                .fields
+                .values()
+                .any(FieldModel::is_materialized_computed)
+        });
+        if !has_materialized {
+            return Ok(());
+        }
+        let tables = self.load_all_tables(client, model).await?;
+        let computed = dadl_data::evaluate_materialized_fields(model, &tables)?;
+        self.apply_materialized_values(client, model, computed)
+            .await
+    }
+
+    async fn refresh_materialized_fields_for(
+        &self,
+        client: &tokio_postgres::Client,
+        model: &ApplicationModel,
+        seeds: &BTreeSet<(String, Uuid)>,
+    ) -> Result<(), DataError> {
+        let has_materialized = model.entities.values().any(|entity| {
+            entity
+                .fields
+                .values()
+                .any(FieldModel::is_materialized_computed)
+        });
+        if !has_materialized || seeds.is_empty() {
+            return Ok(());
+        }
+        let tables = self.load_all_tables(client, model).await?;
+        let computed = dadl_data::evaluate_materialized_fields_for_records(model, &tables, seeds)?;
+        self.apply_materialized_values(client, model, computed)
+            .await
     }
 
     async fn get_existing(
@@ -1248,7 +1279,12 @@ impl StoragePort for PostgresStorage {
             .await
             .map_err(map_pg_error)?;
         if let Some(model) = self.active_model.as_ref() {
-            self.refresh_materialized_fields(client, model).await?;
+            self.refresh_materialized_fields_for(
+                client,
+                model,
+                &BTreeSet::from([(entity.to_string(), id)]),
+            )
+            .await?;
         }
         let stored = self
             .get_existing(client, entity, &entity_model, id)
@@ -1366,7 +1402,12 @@ impl StoragePort for PostgresStorage {
             });
         }
         if let Some(model) = self.active_model.as_ref() {
-            self.refresh_materialized_fields(client, model).await?;
+            self.refresh_materialized_fields_for(
+                client,
+                model,
+                &BTreeSet::from([(entity.to_string(), id)]),
+            )
+            .await?;
         }
         let stored = self
             .get_existing(client, entity, &entity_model, id)
@@ -1421,9 +1462,6 @@ impl StoragePort for PostgresStorage {
                 expected_version,
                 actual_version: None,
             });
-        }
-        if let Some(model) = self.active_model.as_ref() {
-            self.refresh_materialized_fields(client, model).await?;
         }
         Ok(())
     }

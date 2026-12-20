@@ -162,7 +162,7 @@ pub fn build_query(
             SortDirection::Asc => "ASC NULLS FIRST",
             SortDirection::Desc => "DESC NULLS LAST",
         };
-        if field_model.is_computed() {
+        if field_model.is_computed() && !field_model.is_materialized_computed() {
             let expression =
                 translate_computed_field(model, schema, entity, &sort.field, &mut page_params)?;
             order.push(format!("({expression}) {direction}"));
@@ -207,7 +207,7 @@ fn field_sql(
         .ok_or_else(|| DataError::InvalidQuery {
             message: format!("unknown query field `{field}`"),
         })?;
-    if field_model.is_computed() {
+    if field_model.is_computed() && !field_model.is_materialized_computed() {
         let expression = translate_computed_field(model, schema, entity, field, params)?;
         Ok((format!("({expression})"), field_model.field_type))
     } else {

@@ -13,7 +13,10 @@ mod workflow;
 
 pub use capabilities::{ChangeClass, FilterOperator, IsolationLevel, StorageCapabilities};
 pub use error::{ConstraintKind, DataError};
-pub use expression::{computed_environment, evaluate_materialized_fields, policy_environment};
+pub use expression::{
+    MaterializedFieldValues, computed_environment, evaluate_materialized_fields,
+    evaluate_materialized_fields_for_records, policy_environment,
+};
 pub use memory::InMemoryStorage;
 pub use port::StoragePort;
 pub use query::{

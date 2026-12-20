@@ -1,8 +1,9 @@
 use crate::capabilities::{ChangeClass, FilterOperator, IsolationLevel, StorageCapabilities};
 use crate::error::{ConstraintKind, DataError};
 use crate::expression::{
-    build_computed_runtimes, compile_policy_condition, computed_values_for_record,
-    evaluate_materialized_fields, evaluate_policy_condition,
+    MaterializedFieldValues, build_computed_runtimes, compile_policy_condition,
+    computed_values_for_record, evaluate_materialized_fields,
+    evaluate_materialized_fields_for_records, evaluate_policy_condition,
 };
 use crate::port::StoragePort;
 use crate::query::{ComparisonOperator, Filter, Page, PageRequest, Query, SortDirection};
@@ -190,7 +191,11 @@ impl StoragePort for InMemoryStorage {
             .get_mut(entity)
             .ok_or_else(|| DataError::schema_conflict(format!("missing table for `{entity}`")))?;
         table.insert(id, stored);
-        refresh_materialized_fields(&model, &mut state.tables)?;
+        refresh_materialized_fields_for(
+            &model,
+            &mut state.tables,
+            &BTreeSet::from([(entity.to_string(), id)]),
+        )?;
         state
             .tables
             .get(entity)
@@ -277,7 +282,11 @@ impl StoragePort for InMemoryStorage {
             .get_mut(entity)
             .ok_or_else(|| DataError::schema_conflict(format!("missing table for `{entity}`")))?;
         table.insert(id, updated);
-        refresh_materialized_fields(&model, &mut state.tables)?;
+        refresh_materialized_fields_for(
+            &model,
+            &mut state.tables,
+            &BTreeSet::from([(entity.to_string(), id)]),
+        )?;
         state
             .tables
             .get(entity)
@@ -327,7 +336,6 @@ impl StoragePort for InMemoryStorage {
             .get_mut(entity)
             .ok_or_else(|| DataError::schema_conflict(format!("missing table for `{entity}`")))?;
         table.remove(&id);
-        refresh_materialized_fields(&model, &mut state.tables)?;
         Ok(())
     }
 
@@ -512,6 +520,23 @@ fn refresh_materialized_fields(
     tables: &mut BTreeMap<String, BTreeMap<Uuid, Record>>,
 ) -> Result<(), DataError> {
     let computed = evaluate_materialized_fields(model, tables)?;
+    apply_materialized_values(model, tables, computed)
+}
+
+fn refresh_materialized_fields_for(
+    model: &ApplicationModel,
+    tables: &mut BTreeMap<String, BTreeMap<Uuid, Record>>,
+    seeds: &BTreeSet<(String, Uuid)>,
+) -> Result<(), DataError> {
+    let computed = evaluate_materialized_fields_for_records(model, tables, seeds)?;
+    apply_materialized_values(model, tables, computed)
+}
+
+fn apply_materialized_values(
+    model: &ApplicationModel,
+    tables: &mut BTreeMap<String, BTreeMap<Uuid, Record>>,
+    computed: MaterializedFieldValues,
+) -> Result<(), DataError> {
     for ((entity, id), values) in computed {
         let Some(entity_model) = model.entities.get(&entity) else {
             continue;

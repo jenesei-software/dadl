@@ -193,6 +193,126 @@ fn materialized_fields_store_recompute_and_invalidate() {
 }
 
 #[test]
+fn nested_reference_chain_invalidates_downstream_materialized_fields() {
+    pollster::block_on(async {
+        let mut team_name = field("field:team.name", FieldType::String);
+        team_name.required = true;
+        let mut user_name = field("field:user.name", FieldType::String);
+        user_name.required = true;
+        let mut user_team = field("field:user.team", FieldType::Reference);
+        user_team.target = Some("team".to_string());
+        let mut task_title = field("field:task.title", FieldType::String);
+        task_title.required = true;
+        let mut task_owner = field("field:task.owner", FieldType::Reference);
+        task_owner.target = Some("user".to_string());
+        let mut team_label = field("field:task.team_label", FieldType::String);
+        team_label.computed = Some("coalesce(owner.team.name, \"No team\")".to_string());
+        team_label.materialized = true;
+        let model = ApplicationModel {
+            version: 1,
+            application: ApplicationMeta {
+                id: "nested-materialized".to_string(),
+                name: "Nested Materialized".to_string(),
+            },
+            entities: BTreeMap::from([
+                (
+                    "team".to_string(),
+                    EntityModel {
+                        id: "entity:team".to_string(),
+                        fields: BTreeMap::from([("name".to_string(), team_name)]),
+                    },
+                ),
+                (
+                    "user".to_string(),
+                    EntityModel {
+                        id: "entity:user".to_string(),
+                        fields: BTreeMap::from([
+                            ("name".to_string(), user_name),
+                            ("team".to_string(), user_team),
+                        ]),
+                    },
+                ),
+                (
+                    "task".to_string(),
+                    EntityModel {
+                        id: "entity:task".to_string(),
+                        fields: BTreeMap::from([
+                            ("title".to_string(), task_title),
+                            ("owner".to_string(), task_owner),
+                            ("team_label".to_string(), team_label),
+                        ]),
+                    },
+                ),
+            ]),
+            permissions: None,
+            workflows: BTreeMap::new(),
+            views: None,
+        };
+        let mut storage = InMemoryStorage::new();
+        storage
+            .apply_schema_plan(SchemaPlanner::plan(None, &model), ApplyOptions::default())
+            .await
+            .unwrap();
+        storage.begin_transaction().await.unwrap();
+        let team = storage
+            .insert(
+                "team",
+                NewRecord::new(BTreeMap::from([(
+                    "name".to_string(),
+                    DataValue::String("Core".to_string()),
+                )])),
+            )
+            .await
+            .unwrap();
+        let user = storage
+            .insert(
+                "user",
+                NewRecord::new(BTreeMap::from([
+                    ("name".to_string(), DataValue::String("Alice".to_string())),
+                    ("team".to_string(), DataValue::Uuid(team.id)),
+                ])),
+            )
+            .await
+            .unwrap();
+        let task = storage
+            .insert(
+                "task",
+                NewRecord::new(BTreeMap::from([
+                    ("title".to_string(), DataValue::String("Ship".to_string())),
+                    ("owner".to_string(), DataValue::Uuid(user.id)),
+                ])),
+            )
+            .await
+            .unwrap();
+        assert_eq!(
+            task.fields.get("team_label"),
+            Some(&DataValue::String("Core".to_string()))
+        );
+        storage.commit_transaction().await.unwrap();
+
+        storage.begin_transaction().await.unwrap();
+        storage
+            .update(
+                "team",
+                team.id,
+                1,
+                RecordPatch::new(BTreeMap::from([(
+                    "name".to_string(),
+                    DataValue::String("Platform".to_string()),
+                )])),
+            )
+            .await
+            .unwrap();
+        storage.commit_transaction().await.unwrap();
+        let refreshed = storage.get("task", task.id).await.unwrap().unwrap();
+        assert_eq!(
+            refreshed.fields.get("team_label"),
+            Some(&DataValue::String("Platform".to_string()))
+        );
+    });
+}
+
+#[test]
 fn unsupported_adapter_capability_is_rejected() {
     let model = task_model(1, true);
     let mut capabilities = InMemoryStorage::new().capabilities();
