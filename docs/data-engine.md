@@ -492,7 +492,8 @@ The logical port and adapters implemented so far:
   PostgreSQL DDL mapping also creates deterministic idempotent indexes on non-computed
   reference-field columns (`idx_<entity>_<field>`) for initial tables, added fields,
   and reference alterations (`add-reference-indexes`); field-level `fields` masking
-  pushdown into SELECT lists remains optional/done at runtime.
+  query/list pushdown selects only projected stored columns (projection includes
+  computed dependency roots; id/version/extra retained).
 - **`crates/dadl-runtime`** — `Runtime` startup schema synchronization, computed-field
   evaluation on API reads (dependency chains and nested reference paths with
   null-object/cycle/depth guards), axum CRUD/list/query endpoints with transactional
@@ -523,7 +524,7 @@ Planned/remaining follow-ups:
    materialization implemented in `add-materialized-computed-fields`.
 5. **`add-permissions`** — role-based entity/action policies implemented in the model,
    analyzer, and runtime HTTP endpoints (`docs/language.md`, `docs/runtime.md`);
-   record/field-level filtering is implemented via policy where/fields rules; list/query where conditions are pushed to storage (PostgreSQL SQL/in-memory parity), while field allowlists remain runtime checks and token/session authentication OIDC/revocation remains follow-up.
+   record/field-level filtering is implemented via policy where/fields rules; list/query where conditions are pushed to storage (PostgreSQL SQL/in-memory parity) and field allowlists push stored-field projections into adapters (PostgreSQL SELECT lists) with response masking, while single-record reads remain runtime-masked.
 6. **Runtime API / Issue Tracker vertical slice / Stage 7** — implemented in
    `crates/dadl-runtime`: bootstrap, computed evaluation, CRUD/query, role-based
    permissions, and state-machine workflows with transition roles/actions

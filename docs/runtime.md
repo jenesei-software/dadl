@@ -190,7 +190,11 @@ enforces role-based policies:
 
 - On `read` (including list/query responses), `fields` masks both stored `fields` and
   `computed` maps to the listed names; `id`, `version`, and `extra` remain. Filters and
-  sorts on non-listed fields return `403 FORBIDDEN`.
+  sorts on non-listed fields return `403 FORBIDDEN`. List/query also pass a storage
+  `Query` projection containing allowed stored fields plus root stored fields referenced
+  by computed expressions, so adapters (PostgreSQL SELECT lists) omit unrelated hidden
+  columns while computed values still evaluate correctly; single-record reads keep
+  full-record fetch plus response masking for policy evaluation.
 - On `create`/`update`, client-supplied fields outside `fields` return `403 FORBIDDEN`
   before mutation; workflow `set` assignments still apply afterwards. Create/update
   responses are masked by the entity's read `fields` list for the actor role when one is
@@ -601,7 +605,8 @@ CLI parity/inspect, and PostgreSQL schema validation tests.
   token secret or OIDC JWKS is configured, otherwise `X-DADL-Actor`. The React web
   runtime lives in `apps/web-runtime`
   (`docs/web-runtime.md`). Record `where` conditions are pushed into storage queries
-  (Postgres SQL/in-memory); field `fields` allowlists remain runtime masking/checks.
+  (Postgres SQL/in-memory); list/query `fields` allowlist projections are pushed into
+  storage SELECTs and responses are always masked.
 - Workflows support static transitions, role restrictions, literal/non-literal `set`
   actions, boolean transition guards, durable transition audit history,
   retention/pruning with PostgreSQL transaction-advisory coordination across

@@ -2260,3 +2260,95 @@ async fn postgres_materialized_nested_chain_targeted_refresh() {
     let unrelated_label: Option<String> = unrelated_row.get(0);
     assert_eq!(unrelated_label.as_deref(), Some("STALE"));
 }
+
+#[tokio::test]
+async fn postgres_query_projection_selects_only_requested_columns() {
+    let url = match std::env::var("DADL_TEST_DATABASE_URL") {
+        Ok(value) if !value.trim().is_empty() => value,
+        _ => {
+            eprintln!("skipping postgres projection test: DADL_TEST_DATABASE_URL is not set");
+            return;
+        }
+    };
+    let app_id = format!("qp-{}", Uuid::new_v4().simple());
+    let mut title = field("field:note.title", FieldType::String);
+    title.required = true;
+    let mut secret = field("field:note.secret", FieldType::String);
+    secret.required = true;
+    let mut summary = field("field:note.summary", FieldType::String);
+    summary.computed = Some("title".to_string());
+    let model = ApplicationModel {
+        version: 1,
+        application: ApplicationMeta {
+            id: app_id.clone(),
+            name: "Postgres Projection".to_string(),
+        },
+        entities: BTreeMap::from([(
+            "note".to_string(),
+            entity(
+                "note",
+                vec![("title", title), ("secret", secret), ("summary", summary)],
+            ),
+        )]),
+        permissions: None,
+        workflows: BTreeMap::new(),
+        views: None,
+
+        plugins: Vec::new(),
+        plugin_lock: None,
+    };
+    let mut storage = PostgresStorage::connect(&url, &app_id).await.unwrap();
+    storage
+        .apply_schema_plan(SchemaPlanner::plan(None, &model), ApplyOptions::default())
+        .await
+        .unwrap();
+    storage.begin_transaction().await.unwrap();
+    storage
+        .insert(
+            "note",
+            NewRecord::new(fields(vec![
+                ("title", DataValue::String("One".to_string())),
+                ("secret", DataValue::String("Hidden".to_string())),
+            ])),
+        )
+        .await
+        .unwrap();
+    storage.commit_transaction().await.unwrap();
+
+    let page = storage
+        .query(
+            "note",
+            &Query::new(PageRequest::new(10, 0)).with_projection(vec!["title".to_string()]),
+        )
+        .await
+        .unwrap();
+    assert_eq!(page.total, 1);
+    assert!(page.items[0].fields.contains_key("title"));
+    assert!(!page.items[0].fields.contains_key("secret"));
+    assert!(!page.items[0].fields.contains_key("summary"));
+
+    let full = storage
+        .query("note", &Query::new(PageRequest::new(10, 0)))
+        .await
+        .unwrap();
+    assert!(full.items[0].fields.contains_key("title"));
+    assert!(full.items[0].fields.contains_key("secret"));
+
+    let unknown = storage
+        .query(
+            "note",
+            &Query::new(PageRequest::new(10, 0)).with_projection(vec!["missing".to_string()]),
+        )
+        .await
+        .unwrap_err();
+    assert!(matches!(unknown, DataError::InvalidQuery { .. }));
+
+    let computed = storage
+        .query(
+            "note",
+            &Query::new(PageRequest::new(10, 0)).with_projection(vec!["summary".to_string()]),
+        )
+        .await
+        .unwrap_err();
+    assert!(matches!(computed, DataError::InvalidQuery { .. }));
+}

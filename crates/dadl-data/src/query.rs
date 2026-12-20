@@ -111,6 +111,8 @@ pub struct Query {
     pub sort: Vec<Sort>,
     pub page: PageRequest,
     pub policy: Option<QueryPolicy>,
+    /// Optional stored-field projection; `None` returns all stored fields.
+    pub projection: Option<Vec<String>>,
 }
 
 impl Query {
@@ -120,6 +122,7 @@ impl Query {
             sort: Vec::new(),
             page,
             policy: None,
+            projection: None,
         }
     }
 
@@ -135,6 +138,11 @@ impl Query {
 
     pub fn with_policy(mut self, policy: QueryPolicy) -> Self {
         self.policy = Some(policy);
+        self
+    }
+
+    pub fn with_projection(mut self, projection: Vec<String>) -> Self {
+        self.projection = Some(projection);
         self
     }
 }

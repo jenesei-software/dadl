@@ -1994,7 +1994,7 @@ impl PostgresStorage {
             .map_err(map_pg_error)?;
         let items = rows
             .iter()
-            .map(|row| row_to_record(row, entity_model))
+            .map(|row| row_to_record_projected(row, entity_model, query.projection.as_deref()))
             .collect::<Result<Vec<_>, _>>()?;
         Ok(Page {
             items,
@@ -2132,6 +2132,14 @@ fn map_pg_error(error: tokio_postgres::Error) -> DataError {
 }
 
 fn row_to_record(row: &Row, entity_model: &EntityModel) -> Result<Record, DataError> {
+    row_to_record_projected(row, entity_model, None)
+}
+
+fn row_to_record_projected(
+    row: &Row,
+    entity_model: &EntityModel,
+    projection: Option<&[String]>,
+) -> Result<Record, DataError> {
     let id_text: String = row.try_get(0).map_err(map_pg_error)?;
     let version_text: String = row.try_get(1).map_err(map_pg_error)?;
     let extra_text: String = row.try_get(2).map_err(map_pg_error)?;
@@ -2149,8 +2157,15 @@ fn row_to_record(row: &Row, entity_model: &EntityModel) -> Result<Record, DataEr
         })?;
     let mut fields = BTreeMap::new();
     let mut index = 3;
+    let projected: Option<BTreeSet<&str>> =
+        projection.map(|fields| fields.iter().map(String::as_str).collect());
     for (name, field_model) in entity_model.fields.iter() {
         if !field_model.has_physical_column() {
+            continue;
+        }
+        if let Some(projected) = &projected
+            && !projected.contains(name.as_str())
+        {
             continue;
         }
         let text: Option<String> = row.try_get(index).map_err(map_pg_error)?;

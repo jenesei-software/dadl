@@ -963,3 +963,77 @@ impl DataValueTestExt for DataValue {
         matches!(self, DataValue::Null)
     }
 }
+
+#[test]
+fn memory_query_projection_returns_only_stored_fields() {
+    pollster::block_on(async {
+        let mut title = field("field:note.title", FieldType::String);
+        title.required = true;
+        let mut summary = field("field:note.summary", FieldType::String);
+        summary.computed = Some("title".to_string());
+        let model = ApplicationModel {
+            version: 1,
+            application: ApplicationMeta {
+                id: "projection".to_string(),
+                name: "Projection".to_string(),
+            },
+            entities: BTreeMap::from([(
+                "note".to_string(),
+                entity("note", vec![("title", title), ("summary", summary)]),
+            )]),
+            permissions: None,
+            workflows: BTreeMap::new(),
+            views: None,
+
+            plugins: Vec::new(),
+            plugin_lock: None,
+        };
+        let mut storage = InMemoryStorage::new();
+        storage
+            .apply_schema_plan(SchemaPlan::initial(model), ApplyOptions::default())
+            .await
+            .unwrap();
+        storage.begin_transaction().await.unwrap();
+        storage
+            .insert(
+                "note",
+                NewRecord::new(fields(vec![(
+                    "title",
+                    DataValue::String("One".to_string()),
+                )])),
+            )
+            .await
+            .unwrap();
+        storage.commit_transaction().await.unwrap();
+
+        let page = storage
+            .query(
+                "note",
+                &Query::new(PageRequest::new(10, 0)).with_projection(vec!["title".to_string()]),
+            )
+            .await
+            .unwrap();
+        assert_eq!(page.total, 1);
+        assert!(page.items[0].fields.contains_key("title"));
+        assert!(!page.items[0].fields.contains_key("summary"));
+        assert_eq!(page.items[0].version, 1);
+
+        let unknown = storage
+            .query(
+                "note",
+                &Query::new(PageRequest::new(10, 0)).with_projection(vec!["missing".to_string()]),
+            )
+            .await
+            .unwrap_err();
+        assert!(matches!(unknown, DataError::InvalidQuery { .. }));
+
+        let computed = storage
+            .query(
+                "note",
+                &Query::new(PageRequest::new(10, 0)).with_projection(vec!["summary".to_string()]),
+            )
+            .await
+            .unwrap_err();
+        assert!(matches!(computed, DataError::InvalidQuery { .. }));
+    });
+}

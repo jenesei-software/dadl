@@ -106,6 +106,41 @@ pub fn select_columns(entity_model: &EntityModel) -> String {
     columns.join(", ")
 }
 
+pub fn select_columns_projected(
+    entity_model: &EntityModel,
+    projection: Option<&[String]>,
+) -> Result<String, DataError> {
+    let Some(projection) = projection else {
+        return Ok(select_columns(entity_model));
+    };
+    let mut selected = std::collections::BTreeSet::new();
+    for field in projection {
+        let Some(field_model) = entity_model.fields.get(field) else {
+            return Err(DataError::InvalidQuery {
+                message: format!("unknown projection field `{field}`"),
+            });
+        };
+        if !field_model.has_physical_column() {
+            return Err(DataError::InvalidQuery {
+                message: format!("projection field `{field}` is computed and has no stored column"),
+            });
+        }
+        selected.insert(field.as_str());
+    }
+    let mut columns = vec![
+        format!("{}::text", quote_ident("_id")),
+        format!("{}::text", quote_ident("_version")),
+        format!("{}::text", quote_ident("_extra")),
+    ];
+    for (name, field) in &entity_model.fields {
+        if !field.has_physical_column() || !selected.contains(name.as_str()) {
+            continue;
+        }
+        columns.push(format!("{}::text", quote_ident(name)));
+    }
+    Ok(columns.join(", "))
+}
+
 pub fn build_query(
     schema: &str,
     entity: &str,
@@ -145,7 +180,7 @@ pub fn build_query(
         quote_ident(entity),
         quote_ident(base_alias())
     );
-    let columns = select_columns(entity_model);
+    let columns = select_columns_projected(entity_model, query.projection.as_deref())?;
     let count_sql = format!("SELECT COUNT(*)::text FROM {table}{where_clause}");
     let count_params = params.clone();
     let mut page_params = params;

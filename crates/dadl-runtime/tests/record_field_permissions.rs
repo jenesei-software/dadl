@@ -81,12 +81,14 @@ permissions:
 #[derive(Clone)]
 struct SharedStorage {
     inner: Arc<Mutex<InMemoryStorage>>,
+    query_projections: Arc<Mutex<Vec<Option<Vec<String>>>>>,
 }
 
 impl SharedStorage {
     fn new() -> Self {
         Self {
             inner: Arc::new(Mutex::new(InMemoryStorage::new())),
+            query_projections: Arc::new(Mutex::new(Vec::new())),
         }
     }
 }
@@ -165,6 +167,10 @@ impl StoragePort for SharedStorage {
         entity: &str,
         query: &dadl_data::Query,
     ) -> Result<dadl_data::Page<Record>, DataError> {
+        self.query_projections
+            .lock()
+            .await
+            .push(query.projection.clone());
         self.inner.lock().await.query(entity, query).await
     }
 
@@ -189,7 +195,7 @@ impl StoragePort for SharedStorage {
     }
 }
 
-async fn setup() -> (Router, String, String) {
+async fn setup() -> (Router, String, String, SharedStorage) {
     let model = load_model_str(MODEL_SOURCE, DocumentFormat::Yaml).unwrap();
     let storage = SharedStorage::new();
     let (admin_id, member_id) = {
@@ -250,10 +256,10 @@ async fn setup() -> (Router, String, String) {
         inner.commit_transaction().await.unwrap();
         (admin.id.to_string(), member.id.to_string())
     };
-    let runtime = Runtime::new(Box::new(storage), model, RuntimeOptions::default())
+    let runtime = Runtime::new(Box::new(storage.clone()), model, RuntimeOptions::default())
         .await
         .unwrap();
-    (runtime.router(), admin_id, member_id)
+    (runtime.router(), admin_id, member_id, storage)
 }
 
 async fn send(
@@ -293,7 +299,7 @@ async fn send(
 
 #[tokio::test]
 async fn record_conditions_and_field_masking_apply() {
-    let (app, admin, member) = setup().await;
+    let (app, admin, member, storage) = setup().await;
 
     let create = |title: &str, owner: Option<&str>, status: &str| {
         let mut fields = serde_json::Map::new();
@@ -379,6 +385,14 @@ async fn record_conditions_and_field_masking_apply() {
         assert!(item["fields"].get("secret").is_none());
         assert!(item["computed"].get("hidden_label").is_none());
     }
+    {
+        let projections = storage.query_projections.lock().await;
+        let projection = projections
+            .last()
+            .and_then(|projection| projection.as_ref())
+            .expect("list query pushes a projection");
+        assert_eq!(projection, &vec!["owner".to_string(), "title".to_string()]);
+    }
 
     let (status, admin_list) = send(
         &app,
@@ -443,6 +457,14 @@ async fn record_conditions_and_field_masking_apply() {
     assert_eq!(page["total"], 2);
     assert_eq!(page["items"].as_array().unwrap().len(), 1);
     assert_eq!(page["items"][0]["id"], note4_id);
+    {
+        let projections = storage.query_projections.lock().await;
+        let projection = projections
+            .last()
+            .and_then(|projection| projection.as_ref())
+            .expect("typed query pushes a projection");
+        assert_eq!(projection, &vec!["owner".to_string(), "title".to_string()]);
+    }
 
     let (status, body) = send(
         &app,

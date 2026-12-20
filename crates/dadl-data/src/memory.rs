@@ -408,7 +408,15 @@ impl StoragePort for InMemoryStorage {
         let end = start.saturating_add(query.page.limit as usize).min(total);
         let items = records[start..end]
             .iter()
-            .map(|(record, _)| record.clone())
+            .map(|(record, _)| {
+                let mut record = record.clone();
+                if let Some(projection) = &query.projection {
+                    record
+                        .fields
+                        .retain(|name, _| projection.iter().any(|field| field == name));
+                }
+                record
+            })
             .collect();
         Ok(Page {
             items,
@@ -1347,6 +1355,16 @@ fn validate_query(
     }
     for sort in &query.sort {
         query_field_model(entity_model, &sort.field)?;
+    }
+    if let Some(projection) = &query.projection {
+        for field in projection {
+            let field_model = query_field_model(entity_model, field)?;
+            if field_model.is_computed() {
+                return Err(DataError::invalid_query(format!(
+                    "projection field `{field}` is computed and has no stored column"
+                )));
+            }
+        }
     }
     Ok(())
 }

@@ -20,7 +20,7 @@ use dadl_data::{
 };
 use dadl_model::{ApplicationModel, EntityModel, PermissionAction};
 use serde_json::{Value, json};
-use std::collections::HashMap;
+use std::collections::{BTreeSet, HashMap};
 use uuid::Uuid;
 
 pub fn router(runtime: Runtime) -> Router {
@@ -332,6 +332,39 @@ fn read_allowed_fields(
         return Some(Vec::new());
     }
     policy.fields.clone()
+}
+
+fn query_projection(
+    runtime: &Runtime,
+    entity: &str,
+    entity_model: &EntityModel,
+    allowed_fields: Option<&[String]>,
+) -> Option<Vec<String>> {
+    let allowed = allowed_fields?;
+    let mut selected = BTreeSet::new();
+    for name in allowed {
+        if entity_model
+            .fields
+            .get(name)
+            .is_some_and(|field| !field.is_computed())
+        {
+            selected.insert(name.clone());
+        }
+    }
+    let computed = runtime.computed_runtimes();
+    if let Some(entity_computed) = computed.get(entity) {
+        for input in entity_computed.graph.external_inputs() {
+            let root = input.split('.').next().unwrap_or(input);
+            if entity_model
+                .fields
+                .get(root)
+                .is_some_and(|field| !field.is_computed())
+            {
+                selected.insert(root.to_string());
+            }
+        }
+    }
+    Some(selected.into_iter().collect())
 }
 
 fn collect_filter_fields(filter: &Filter, fields: &mut Vec<String>) {
@@ -910,7 +943,7 @@ async fn execute_query(
         .as_ref()
         .and_then(Authorization::allowed_fields)
         .map(<[String]>::to_vec);
-    let storage_query = match authorization
+    let mut storage_query = match authorization
         .as_ref()
         .and_then(|authorized| {
             authorized
@@ -934,6 +967,11 @@ async fn execute_query(
         }
         None => query.clone(),
     };
+    if let Some(projection) =
+        query_projection(runtime, entity, entity_model, allowed_fields.as_deref())
+    {
+        storage_query = storage_query.with_projection(projection);
+    }
     let page_result = storage
         .query(entity, &storage_query)
         .await
