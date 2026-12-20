@@ -670,6 +670,8 @@ mod tests {
             "id": "@acme/plugin-wasm",
             "version": "0.1.0",
             "dadl": "^0.1",
+          "manifest_version": 1,
+          "abi": "^1.0",
             "description": "WASM test plugin",
             "sections": ["extra"],
             "components": ["extra_widget"],
@@ -711,6 +713,8 @@ mod tests {
             "id": "@acme/plugin-render",
             "version": "0.1.0",
             "dadl": "^0.1",
+          "manifest_version": 1,
+          "abi": "^1.0",
             "description": "WASM render plugin",
             "sections": [],
             "components": ["extra_widget"],
@@ -743,6 +747,8 @@ mod tests {
             "id": "@acme/plugin-bad",
             "version": "0.1.0",
             "dadl": "^0.1",
+          "manifest_version": 1,
+          "abi": "^1.0",
             "description": "Bad module",
             "sections": ["extra"],
             "entry": "plugin.wasm",
@@ -765,6 +771,8 @@ mod tests {
             "id": "@acme/plugin-loop",
             "version": "0.1.0",
             "dadl": "^0.1",
+          "manifest_version": 1,
+          "abi": "^1.0",
             "description": "Loop module",
             "sections": ["extra"],
             "entry": "plugin.wasm",
@@ -787,6 +795,8 @@ mod tests {
             "id": "@acme/plugin-memory",
             "version": "0.1.0",
             "dadl": "^0.1",
+          "manifest_version": 1,
+          "abi": "^1.0",
             "description": "Memory module",
             "sections": ["extra"],
             "entry": "plugin.wasm",
@@ -841,15 +851,17 @@ mod tests {
         let wasm = wat::parse_str(wat).expect("valid wat");
         let make = |permissions: Value| {
             let manifest = serde_json::json!({
-                "id": "@acme/plugin-permissions",
-                "version": "0.1.0",
-                "dadl": "^0.1",
-                "description": "Permission module",
-                "sections": ["extra"],
-                "permissions": permissions,
-                "entry": "plugin.wasm",
-                "integrity": sha256_integrity(&wasm)
-            });
+                  "id": "@acme/plugin-permissions",
+                  "version": "0.1.0",
+                  "dadl": "^0.1",
+            "manifest_version": 1,
+            "abi": "^1.0",
+                  "description": "Permission module",
+                  "sections": ["extra"],
+                  "permissions": permissions,
+                  "entry": "plugin.wasm",
+                  "integrity": sha256_integrity(&wasm)
+              });
             WasmPlugin::new(package(manifest, wasm.clone(), dir.clone())).expect("compile")
         };
         let root = parse_document("value: 1\n", DocumentFormat::Yaml).expect("parse");
@@ -941,16 +953,18 @@ mod tests {
         let wasm = wat::parse_str(wat).expect("valid wat");
         let make = |permissions: Value| {
             let manifest = serde_json::json!({
-                "id": "@acme/plugin-http",
-                "version": "0.1.0",
-                "dadl": "^0.1",
-                "description": "HTTP test plugin",
-                "sections": [],
-                "components": ["extra_widget"],
-                "permissions": permissions,
-                "entry": "plugin.wasm",
-                "integrity": sha256_integrity(&wasm)
-            });
+                  "id": "@acme/plugin-http",
+                  "version": "0.1.0",
+                  "dadl": "^0.1",
+            "manifest_version": 1,
+            "abi": "^1.0",
+                  "description": "HTTP test plugin",
+                  "sections": [],
+                  "components": ["extra_widget"],
+                  "permissions": permissions,
+                  "entry": "plugin.wasm",
+                  "integrity": sha256_integrity(&wasm)
+              });
             WasmPlugin::new(package(manifest, wasm.clone(), temp_dir("http"))).expect("compile")
         };
 

@@ -11,14 +11,12 @@ pub const WORDMARK_COMPONENT: &str = "particle_wordmark";
 const DEFAULT_COLORS: [&str; 5] = ["#F3F2EE", "#7CC2F5", "#0C8CE9", "#9747FF", "#FFD66B"];
 
 pub fn wordmark_manifest() -> PluginManifest {
-    let mut manifest = PluginManifest::new(
+    let mut manifest = PluginManifest::standard(
         WORDMARK_PLUGIN_ID,
-        "0.1.0",
-        "^0.1",
         "Interactive canvas particle wordmark component",
         &["site"],
     )
-    .with_requires(&["@dadl/plugin-html", "@dadl/plugin-site"]);
+    .with_platform_requires(&["@dadl/plugin-html", "@dadl/plugin-site"]);
     manifest.capabilities.components = vec![WORDMARK_COMPONENT.to_string()];
     manifest
 }
@@ -395,7 +393,11 @@ site:
         assert_eq!(manifest.id, WORDMARK_PLUGIN_ID);
         assert_eq!(manifest.capabilities.components, vec![WORDMARK_COMPONENT]);
         assert_eq!(
-            manifest.requires,
+            manifest
+                .requires
+                .iter()
+                .map(|dependency| dependency.id.as_str())
+                .collect::<Vec<_>>(),
             vec!["@dadl/plugin-html", "@dadl/plugin-site"]
         );
         let mut registry = PluginRegistry::new();

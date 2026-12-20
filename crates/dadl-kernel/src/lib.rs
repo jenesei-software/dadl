@@ -7,7 +7,8 @@ use dadl_model::{
 };
 use dadl_parser::RawValue;
 use semver::{Version, VersionReq};
-use serde::{Deserialize, Serialize};
+use serde::ser::SerializeMap;
+use serde::{Deserialize, Deserializer, Serialize, Serializer};
 use serde_json::{Map, Value};
 use sha2::{Digest, Sha256};
 use std::collections::{BTreeMap, BTreeSet};
@@ -19,7 +20,37 @@ pub use external::{
     sha256_integrity,
 };
 
-pub const KERNEL_VERSION: &str = "0.1.0";
+/// DADL platform/kernel release version (single source of truth from the crate version).
+pub const PLATFORM_VERSION: &str = env!("CARGO_PKG_VERSION");
+/// Backward-compatible alias for the kernel version checked against manifest `dadl` ranges.
+pub const KERNEL_VERSION: &str = PLATFORM_VERSION;
+/// Supported external manifest schema version.
+pub const MANIFEST_SCHEMA_VERSION: u32 = 1;
+/// Host plugin ABI version checked against manifest `abi` ranges.
+pub const HOST_ABI_VERSION: &str = "1.0.0";
+
+fn caret_requirement(version: &str) -> String {
+    let parsed = Version::parse(version).expect("platform/ABI version is valid semver");
+    format!("^{}.{}", parsed.major, parsed.minor)
+}
+
+/// Semver requirement matching the current platform/kernel minor line.
+pub fn platform_requirement() -> String {
+    caret_requirement(PLATFORM_VERSION)
+}
+
+/// Semver requirement matching the current host plugin ABI major line.
+pub fn host_abi_requirement() -> String {
+    caret_requirement(HOST_ABI_VERSION)
+}
+
+fn default_manifest_version() -> u32 {
+    MANIFEST_SCHEMA_VERSION
+}
+
+fn default_abi_requirement() -> String {
+    host_abi_requirement()
+}
 
 /// Capability descriptor for a plugin manifest.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
@@ -78,19 +109,94 @@ impl PluginCapabilities {
     }
 }
 
+/// Plugin dependency reference with an optional semver requirement.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct PluginDependency {
+    pub id: String,
+    pub version: Option<String>,
+}
+
+impl PluginDependency {
+    pub fn new(id: impl Into<String>) -> Self {
+        Self {
+            id: id.into(),
+            version: None,
+        }
+    }
+
+    pub fn with_version(id: impl Into<String>, version: impl Into<String>) -> Self {
+        Self {
+            id: id.into(),
+            version: Some(version.into()),
+        }
+    }
+
+    pub fn label(&self) -> String {
+        match &self.version {
+            Some(version) => format!("{}@{}", self.id, version),
+            None => self.id.clone(),
+        }
+    }
+}
+
+impl Serialize for PluginDependency {
+    fn serialize<S: Serializer>(&self, serializer: S) -> Result<S::Ok, S::Error> {
+        match &self.version {
+            None => serializer.serialize_str(&self.id),
+            Some(version) => {
+                let mut map = serializer.serialize_map(Some(2))?;
+                map.serialize_entry("id", &self.id)?;
+                map.serialize_entry("version", version)?;
+                map.end()
+            }
+        }
+    }
+}
+
+#[derive(Deserialize)]
+#[serde(deny_unknown_fields)]
+struct DetailedPluginDependency {
+    id: String,
+    #[serde(default)]
+    version: Option<String>,
+}
+
+#[derive(Deserialize)]
+#[serde(untagged)]
+enum PluginDependencyRepr {
+    Id(String),
+    Detailed(DetailedPluginDependency),
+}
+
+impl<'de> Deserialize<'de> for PluginDependency {
+    fn deserialize<D: Deserializer<'de>>(deserializer: D) -> Result<Self, D::Error> {
+        match PluginDependencyRepr::deserialize(deserializer)? {
+            PluginDependencyRepr::Id(id) => Ok(Self::new(id)),
+            PluginDependencyRepr::Detailed(detailed) => Ok(Self {
+                id: detailed.id,
+                version: detailed.version,
+            }),
+        }
+    }
+}
+
 /// Static plugin manifest registered in the kernel.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 pub struct PluginManifest {
     pub id: String,
     pub version: String,
     pub dadl: String,
+    #[serde(default = "default_manifest_version")]
+    pub manifest_version: u32,
+    #[serde(default = "default_abi_requirement")]
+    pub abi: String,
     pub description: String,
     #[serde(flatten)]
     pub capabilities: PluginCapabilities,
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
-    pub includes: Vec<String>,
+    pub includes: Vec<PluginDependency>,
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
-    pub requires: Vec<String>,
+    pub requires: Vec<PluginDependency>,
     #[serde(default, skip_serializing_if = "PluginPermissions::is_empty")]
     pub permissions: PluginPermissions,
     #[serde(default, skip_serializing_if = "Option::is_none")]
@@ -111,6 +217,8 @@ impl PluginManifest {
             id: id.into(),
             version: version.into(),
             dadl: dadl.into(),
+            manifest_version: MANIFEST_SCHEMA_VERSION,
+            abi: host_abi_requirement(),
             description: description.into(),
             capabilities: PluginCapabilities::sections(sections),
             includes: Vec::new(),
@@ -121,13 +229,67 @@ impl PluginManifest {
         }
     }
 
+    pub fn standard(
+        id: impl Into<String>,
+        description: impl Into<String>,
+        sections: &[&str],
+    ) -> Self {
+        Self::new(
+            id,
+            PLATFORM_VERSION,
+            platform_requirement(),
+            description,
+            sections,
+        )
+    }
+
     pub fn with_includes(mut self, includes: &[&str]) -> Self {
-        self.includes = includes.iter().map(|id| id.to_string()).collect();
+        self.includes = includes
+            .iter()
+            .map(|id| PluginDependency::new(*id))
+            .collect();
         self
     }
 
     pub fn with_requires(mut self, requires: &[&str]) -> Self {
-        self.requires = requires.iter().map(|id| id.to_string()).collect();
+        self.requires = requires
+            .iter()
+            .map(|id| PluginDependency::new(*id))
+            .collect();
+        self
+    }
+
+    pub fn with_versioned_includes(mut self, includes: &[(&str, &str)]) -> Self {
+        self.includes = includes
+            .iter()
+            .map(|(id, version)| PluginDependency::with_version(*id, *version))
+            .collect();
+        self
+    }
+
+    pub fn with_versioned_requires(mut self, requires: &[(&str, &str)]) -> Self {
+        self.requires = requires
+            .iter()
+            .map(|(id, version)| PluginDependency::with_version(*id, *version))
+            .collect();
+        self
+    }
+
+    pub fn with_platform_includes(mut self, includes: &[&str]) -> Self {
+        let requirement = platform_requirement();
+        self.includes = includes
+            .iter()
+            .map(|id| PluginDependency::with_version(*id, requirement.clone()))
+            .collect();
+        self
+    }
+
+    pub fn with_platform_requires(mut self, requires: &[&str]) -> Self {
+        let requirement = platform_requirement();
+        self.requires = requires
+            .iter()
+            .map(|id| PluginDependency::with_version(*id, requirement.clone()))
+            .collect();
         self
     }
 
@@ -154,9 +316,9 @@ pub struct ResolvedPlugin {
     #[serde(flatten)]
     pub capabilities: PluginCapabilities,
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
-    pub includes: Vec<String>,
+    pub includes: Vec<PluginDependency>,
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
-    pub requires: Vec<String>,
+    pub requires: Vec<PluginDependency>,
     #[serde(default, skip_serializing_if = "PluginPermissions::is_empty")]
     pub permissions: PluginPermissions,
     #[serde(default, skip_serializing_if = "Option::is_none")]
@@ -336,6 +498,41 @@ impl PluginRegistry {
                 manifest.id, manifest.dadl, KERNEL_VERSION
             ));
         }
+        if manifest.manifest_version != MANIFEST_SCHEMA_VERSION {
+            return Err(format!(
+                "plugin `{}` uses unsupported manifest_version {} (supported {})",
+                manifest.id, manifest.manifest_version, MANIFEST_SCHEMA_VERSION
+            ));
+        }
+        let abi_req = VersionReq::parse(&manifest.abi).map_err(|error| {
+            format!(
+                "plugin `{}` has invalid host ABI requirement: {error}",
+                manifest.id
+            )
+        })?;
+        let host_abi = Version::parse(HOST_ABI_VERSION).expect("host ABI version is valid semver");
+        if !abi_req.matches(&host_abi) {
+            return Err(format!(
+                "plugin `{}` requires host ABI `{}` which does not match host ABI {}",
+                manifest.id, manifest.abi, HOST_ABI_VERSION
+            ));
+        }
+        for dependency in manifest.includes.iter().chain(manifest.requires.iter()) {
+            if dependency.id.trim().is_empty() {
+                return Err(format!(
+                    "plugin `{}` dependency id must not be empty",
+                    manifest.id
+                ));
+            }
+            if let Some(requirement) = &dependency.version {
+                VersionReq::parse(requirement).map_err(|error| {
+                    format!(
+                        "plugin `{}` dependency `{}` has invalid version requirement `{requirement}`: {error}",
+                        manifest.id, dependency.id
+                    )
+                })?;
+            }
+        }
         if self.manifests.contains_key(&manifest.id) {
             return Err(format!("plugin `{}` is already registered", manifest.id));
         }
@@ -393,7 +590,7 @@ impl PluginRegistry {
             if manifest
                 .includes
                 .iter()
-                .any(|include| provider_ids.contains(include.as_str()))
+                .any(|include| provider_ids.contains(include.id.as_str()))
             {
                 suggestions.push(manifest.id.clone());
             }
@@ -565,7 +762,25 @@ impl PluginRegistry {
         state.visiting.push(id.to_string());
         let mut deps_ok = true;
         for dependency in manifest.includes.iter().chain(manifest.requires.iter()) {
-            if !self.resolve_one(dependency, None, None, path, state, diagnostics) {
+            let version_req = match &dependency.version {
+                Some(raw) => match VersionReq::parse(raw) {
+                    Ok(requirement) => Some(requirement),
+                    Err(error) => {
+                        diagnostics.push(Diagnostic::error(
+                            "DADL_INVALID_PLUGIN",
+                            path,
+                            format!(
+                                "plugin `{}` dependency `{}` has invalid version requirement `{raw}`: {error}",
+                                manifest.id, dependency.id
+                            ),
+                        ));
+                        deps_ok = false;
+                        continue;
+                    }
+                },
+                None => None,
+            };
+            if !self.resolve_one(&dependency.id, version_req, None, path, state, diagnostics) {
                 deps_ok = false;
             }
         }
@@ -986,6 +1201,76 @@ mod tests {
                 .register(PluginManifest::new("bad-dadl", "0.1.0", "^9.0", "Bad", &[],))
                 .is_err()
         );
+        let mut bad_schema = PluginManifest::new("bad-schema", "0.1.0", "^0.1", "Bad", &[]);
+        bad_schema.manifest_version = MANIFEST_SCHEMA_VERSION + 1;
+        assert!(registry.register(bad_schema).is_err());
+        let mut bad_abi = PluginManifest::new("bad-abi", "0.1.0", "^0.1", "Bad", &[]);
+        bad_abi.abi = "^2.0".to_string();
+        assert!(registry.register(bad_abi).is_err());
+        let mut bad_dependency = PluginManifest::new("bad-dep", "0.1.0", "^0.1", "Bad", &[])
+            .with_requires(&["plugin-a"]);
+        bad_dependency.requires[0].version = Some("not-semver".to_string());
+        assert!(registry.register(bad_dependency).is_err());
+        assert_eq!(PLATFORM_VERSION, KERNEL_VERSION);
+        assert_eq!(platform_requirement(), "^0.1");
+        assert_eq!(host_abi_requirement(), "^1.0");
+    }
+
+    #[test]
+    fn resolves_versioned_dependency_constraints_and_rejects_conflicts() {
+        let mut registry = PluginRegistry::new();
+        registry
+            .register(PluginManifest::new(
+                "test/data",
+                "0.1.0",
+                "^0.1",
+                "Data",
+                &["entities"],
+            ))
+            .unwrap();
+        registry
+            .register(
+                PluginManifest::new("test/ok-dep", "0.1.0", "^0.1", "Ok", &[])
+                    .with_versioned_requires(&[("test/data", "^0.1")]),
+            )
+            .unwrap();
+        registry
+            .register(
+                PluginManifest::new("test/bad-dep", "0.1.0", "^0.1", "Bad", &[])
+                    .with_versioned_requires(&[("test/data", "^0.2")]),
+            )
+            .unwrap();
+        registry
+            .register(
+                PluginManifest::new("test/parent", "0.1.0", "^0.1", "Parent", &[])
+                    .with_versioned_includes(&[("test/ok-dep", "^0.1")]),
+            )
+            .unwrap();
+
+        let ok_root = parse_document(
+            "version: 1\nplugins:\n  - test/parent\n",
+            DocumentFormat::Yaml,
+        )
+        .expect("parse");
+        let ok = registry.resolve_raw(&ok_root);
+        assert!(ok.valid(), "{:?}", ok.diagnostics);
+        assert_eq!(
+            ok.resolved.ids(),
+            vec!["test/data", "test/ok-dep", "test/parent"]
+        );
+
+        let bad_root = parse_document(
+            "version: 1\nplugins:\n  - test/bad-dep\n",
+            DocumentFormat::Yaml,
+        )
+        .expect("parse");
+        let bad = registry.resolve_raw(&bad_root);
+        assert!(!bad.valid());
+        assert!(bad.diagnostics.iter().any(|diagnostic| {
+            diagnostic.code == "DADL_INVALID_PLUGIN"
+                && diagnostic.path == "plugins.0"
+                && diagnostic.message.contains("requires version `^0.2`")
+        }));
     }
 
     struct TestComponentPlugin;

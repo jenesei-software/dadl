@@ -1,6 +1,9 @@
 //! Plugin author scaffolding: external WASM plugin templates and WAT rebuild helper.
 
-use dadl_kernel::sha256_integrity;
+use dadl_kernel::{
+    MANIFEST_SCHEMA_VERSION, PLATFORM_VERSION, host_abi_requirement, platform_requirement,
+    sha256_integrity,
+};
 use serde_json::Value;
 use std::fs;
 use std::path::{Path, PathBuf};
@@ -97,8 +100,10 @@ pub fn plugin_scaffold_files(id: &str) -> Result<Vec<ScaffoldFile>, String> {
     let integrity = sha256_integrity(&wasm);
     let manifest = serde_json::json!({
         "id": id,
-        "version": "0.1.0",
-        "dadl": "^0.1",
+        "version": PLATFORM_VERSION,
+        "dadl": platform_requirement(),
+        "manifest_version": MANIFEST_SCHEMA_VERSION,
+        "abi": host_abi_requirement(),
         "description": "Example external DADL wasm plugin",
         "sections": ["example"],
         "components": ["example_widget"],
@@ -321,6 +326,10 @@ mod tests {
         )
         .unwrap();
         assert_eq!(manifest["id"], "@acme/demo");
+        assert_eq!(manifest["version"], PLATFORM_VERSION);
+        assert_eq!(manifest["dadl"], platform_requirement());
+        assert_eq!(manifest["manifest_version"], MANIFEST_SCHEMA_VERSION);
+        assert_eq!(manifest["abi"], host_abi_requirement());
         assert_eq!(manifest["entry"], "plugin.wasm");
         assert_eq!(manifest["integrity"], sha256_integrity(&wasm.bytes));
         assert_eq!(manifest["sections"][0], "example");

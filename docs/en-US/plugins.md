@@ -52,8 +52,12 @@ nothing is implicitly available.
 Implemented kernel slice (`crates/dadl-kernel`, `crates/dadl-standard-plugins`,
 `dadl plugins` CLI):
 
-- manifests: id, semver version, `dadl` kernel compatibility, description, capability
-  sections/components/commands, `includes` (presets), `requires` (dependencies);
+- manifests: id, semver version, `manifest_version` (schema `1`), `dadl` platform/kernel
+  compatibility requirement, `abi` host ABI requirement (`^1.0`), description, capability
+  sections/components/commands, `includes` (presets), `requires` (dependencies) with
+  optional semver constraints (`{id, version}` or legacy string id). Platform/kernel/ABI
+  versions and requirement helpers are single-sourced from the kernel crate/workspace
+  version, and standard manifests use them instead of duplicated literals;
 - bare kernel (`dadl-kernel`) ships an empty registry and resolves only explicitly
   registered manifests; standard descriptors live in `dadl-standard-plugins`
   (`standard_manifests()`, `standard_registry()`), used by analyzer/CLI:
@@ -92,19 +96,22 @@ Implemented kernel slice (`crates/dadl-kernel`, `crates/dadl-standard-plugins`,
   reads and HTTP failures return `0`;
 - external plugin packages can be loaded from repeatable global
   `--plugin-dir <dir>` flags (JSON manifest + `.wasm` artifact, next to standard
-  plugins). Manifest shape matches the flattened listing (`id`, `version`, `dadl`,
+  plugins). Manifest shape includes flattened metadata (`id`, `version`, `dadl`,
+  required `manifest_version: 1`, required `abi` host ABI requirement such as `^1.0`,
   `description`, `sections`, `components`, `commands`, `includes`, `requires`) plus
   optional `permissions` (`filesystem`: `read:<safe-rel|*>`/`write:<safe-rel|*>`,
   `network`: `http:<host|*>`, `environment`: env name/`*`), required safe relative
   `entry` (`*.wasm`), and required `integrity` (`sha256:<64 lowercase hex>` matching
-  artifact bytes). Unknown fields, invalid permissions, unsafe/missing entries, and
-  digest mismatches report `DADL_INVALID_PLUGIN` at `external.<manifest>...` paths;
+  artifact bytes). Unknown fields, invalid permissions, unsafe/missing entries, missing
+  or unsupported `manifest_version`/`abi`, invalid dependency requirements, and digest
+  mismatches report `DADL_INVALID_PLUGIN` at `external.<manifest>...` paths;
 - declarations accept string ids or `{id, version?, config?}` mappings; unknown,
-  malformed, duplicate, cyclic, and version-incompatible plugins report path-scoped
-  diagnostics (`DADL_UNKNOWN_PLUGIN`/`DADL_INVALID_PLUGIN`);
-- resolution expands includes/requires with dependencies before dependents and emits a
-  deterministic `sha256:` lock hash over ordered id/version/config/permissions/integrity
-  lines;
+  malformed, duplicate, cyclic, schema/ABI-incompatible, and version-incompatible
+  plugins report path-scoped diagnostics (`DADL_UNKNOWN_PLUGIN`/`DADL_INVALID_PLUGIN`);
+- resolution expands includes/requires with dependencies before dependents, checks
+  versioned dependency constraints transitively against the active manifest (reporting
+  conflicts as `DADL_INVALID_PLUGIN`), and emits a deterministic `sha256:` lock hash over
+  ordered id/version/config/permissions/integrity lines;
 - model validation is capability-gated: a bare `version`+`application` envelope is
   valid, feature sections without enabled providers fail with
   `DADL_MISSING_CAPABILITY` naming provider/preset plugins, and existing section
@@ -142,7 +149,8 @@ additional UI components beyond the particle wordmark.
 
 Each plugin package declares:
 
-- `id`, `version`, compatible `dadl` range, dependencies;
+- `id`, `version`, `manifest_version`, compatible `dadl` platform range, compatible
+  `abi` host ABI range, dependencies (optionally version-constrained);
 - contributed capabilities and extension slots;
 - configuration schema;
 - optional trust requirements (filesystem/network/env access);
@@ -155,6 +163,9 @@ Illustrative manifest shape:
   "id": "@dadl/plugin-html",
   "version": "0.1.0",
   "dadl": "^0.1",
+  "manifest_version": 1,
+  "abi": "^1.0",
+  "requires": [{ "id": "@dadl/plugin-site", "version": "^0.1" }],
   "capabilities": {
     "sections": ["site.pages"],
     "components": ["html.element", "html.asset"],

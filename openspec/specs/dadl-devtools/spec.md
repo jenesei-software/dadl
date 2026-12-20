@@ -66,10 +66,9 @@ existing target file; filesystem/existing-target errors MUST exit `1`.
 ### Requirement: Plugin scaffolding and authoring commands
 
 The CLI SHALL provide `dadl plugin init <dir> [--id <id>]` and `dadl plugin build <dir>`.
-Init MUST write a complete external WASM plugin scaffold (`manifest.json`, `plugin.wat`,
-compiled `plugin.wasm`, `model.yaml`, `README.md`) with matching integrity and refuse
-overwriting existing files. Build MUST compile `plugin.wat`, write the artifact, and
-refresh manifest `integrity`; missing/invalid inputs MUST exit non-zero.
+Init MUST write a complete external WASM scaffold with compatible platform/ABI contract
+fields and matching integrity, refusing overwrites. Build MUST compile `plugin.wat`,
+write the artifact, refresh manifest `integrity`, and fail non-zero on invalid inputs.
 
 #### Scenario: Scaffold initializes a working external plugin
 
@@ -90,6 +89,11 @@ refresh manifest `integrity`; missing/invalid inputs MUST exit non-zero.
 
 - **WHEN** init targets existing scaffold files or build has missing/invalid `plugin.wat`/manifest
 - **THEN** the command exits non-zero without overwriting existing files or leaving a mismatched manifest
+
+#### Scenario: Scaffold manifest uses platform version contracts
+
+- **WHEN** `dadl plugin init` writes `manifest.json`
+- **THEN** `version`, `dadl`, `manifest_version`, and `abi` come from the centralized platform/kernel/ABI constants and match the current host compatibility
 
 ### Requirement: Schema migration preview and apply CLI
 

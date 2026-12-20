@@ -20,10 +20,8 @@ pub mod data_core {
     pub const ID: &str = "@dadl/plugin-data-core";
 
     pub fn manifest() -> PluginManifest {
-        PluginManifest::new(
+        PluginManifest::standard(
             ID,
-            "0.1.0",
-            "^0.1",
             "Entity, field, computed expression, and dependency model",
             &["entities"],
         )
@@ -78,14 +76,12 @@ pub mod permissions {
     pub const ID: &str = "@dadl/plugin-permissions";
 
     pub fn manifest() -> PluginManifest {
-        PluginManifest::new(
+        PluginManifest::standard(
             ID,
-            "0.1.0",
-            "^0.1",
             "Role, record, and field permission policies",
             &["permissions"],
         )
-        .with_requires(&["@dadl/plugin-data-core"])
+        .with_platform_requires(&["@dadl/plugin-data-core"])
     }
 
     pub struct PermissionsPlugin;
@@ -124,14 +120,12 @@ pub mod workflows {
     pub const ID: &str = "@dadl/plugin-workflows";
 
     pub fn manifest() -> PluginManifest {
-        PluginManifest::new(
+        PluginManifest::standard(
             ID,
-            "0.1.0",
-            "^0.1",
             "State-machine workflows, guards, and transition audit",
             &["workflows"],
         )
-        .with_requires(&["@dadl/plugin-data-core"])
+        .with_platform_requires(&["@dadl/plugin-data-core"])
     }
 
     pub struct WorkflowsPlugin;
@@ -173,14 +167,8 @@ pub mod views {
     pub const ID: &str = "@dadl/plugin-views";
 
     pub fn manifest() -> PluginManifest {
-        PluginManifest::new(
-            ID,
-            "0.1.0",
-            "^0.1",
-            "Declarative table, form, and card UI views",
-            &["views"],
-        )
-        .with_requires(&["@dadl/plugin-data-core"])
+        PluginManifest::standard(ID, "Declarative table, form, and card UI views", &["views"])
+            .with_platform_requires(&["@dadl/plugin-data-core"])
     }
 
     pub struct ViewsPlugin;
@@ -215,14 +203,8 @@ pub mod storage_memory {
     pub const ID: &str = "@dadl/plugin-storage-memory";
 
     pub fn manifest() -> PluginManifest {
-        PluginManifest::new(
-            ID,
-            "0.1.0",
-            "^0.1",
-            "In-memory transactional storage adapter",
-            &[],
-        )
-        .with_providers(&["storage:memory"])
+        PluginManifest::standard(ID, "In-memory transactional storage adapter", &[])
+            .with_providers(&["storage:memory"])
     }
 }
 
@@ -233,15 +215,9 @@ pub mod storage_postgres {
     pub const ID: &str = "@dadl/plugin-storage-postgres";
 
     pub fn manifest() -> PluginManifest {
-        PluginManifest::new(
-            ID,
-            "0.1.0",
-            "^0.1",
-            "PostgreSQL transactional storage adapter",
-            &[],
-        )
-        .with_providers(&["storage:postgres"])
-        .with_requires(&["@dadl/plugin-data-core"])
+        PluginManifest::standard(ID, "PostgreSQL transactional storage adapter", &[])
+            .with_providers(&["storage:postgres"])
+            .with_platform_requires(&["@dadl/plugin-data-core"])
     }
 }
 
@@ -252,15 +228,13 @@ pub mod runtime_http {
     pub const ID: &str = "@dadl/plugin-runtime-http";
 
     pub fn manifest() -> PluginManifest {
-        PluginManifest::new(
+        PluginManifest::standard(
             ID,
-            "0.1.0",
-            "^0.1",
             "HTTP runtime API, CRUD/query, security, and workflows",
             &[],
         )
         .with_providers(&["runtime:http"])
-        .with_requires(&["@dadl/plugin-data-core"])
+        .with_platform_requires(&["@dadl/plugin-data-core"])
     }
 }
 
@@ -271,15 +245,13 @@ pub mod web_runtime {
     pub const ID: &str = "@dadl/plugin-web-runtime";
 
     pub fn manifest() -> PluginManifest {
-        PluginManifest::new(
+        PluginManifest::standard(
             ID,
-            "0.1.0",
-            "^0.1",
             "Model-driven React web runtime (tables, forms, cards, history)",
             &[],
         )
         .with_providers(&["web-runtime:spa"])
-        .with_requires(&["@dadl/plugin-views"])
+        .with_platform_requires(&["@dadl/plugin-views"])
     }
 }
 
@@ -290,14 +262,8 @@ pub mod presets {
     pub const PRESET_APP: &str = "@dadl/preset-app";
 
     pub fn preset_app() -> PluginManifest {
-        PluginManifest::new(
-            PRESET_APP,
-            "0.1.0",
-            "^0.1",
-            "Standard application preset: model, permissions, workflows, views, storage, runtime, web runtime",
-            &[],
-        )
-        .with_includes(&[
+        PluginManifest::standard(PRESET_APP, "Standard application preset: model, permissions, workflows, views, storage, runtime, web runtime", &[])
+        .with_platform_includes(&[
             "@dadl/plugin-data-core",
             "@dadl/plugin-permissions",
             "@dadl/plugin-workflows",
@@ -457,11 +423,16 @@ mod tests {
                 .contains(&presets::PRESET_APP.to_string())
         );
         for manifest in registry.manifests() {
-            assert_eq!(manifest.version, "0.1.0");
-            assert_eq!(manifest.dadl, "^0.1");
+            assert_eq!(manifest.version, dadl_kernel::PLATFORM_VERSION);
+            assert_eq!(manifest.dadl, dadl_kernel::platform_requirement());
+            assert_eq!(
+                manifest.manifest_version,
+                dadl_kernel::MANIFEST_SCHEMA_VERSION
+            );
+            assert_eq!(manifest.abi, dadl_kernel::host_abi_requirement());
             assert!(!manifest.description.is_empty());
         }
-        assert_eq!(KERNEL_VERSION, "0.1.0");
+        assert_eq!(KERNEL_VERSION, dadl_kernel::PLATFORM_VERSION);
     }
 
     #[test]

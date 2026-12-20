@@ -16,7 +16,8 @@ cargo run -p dadl-cli -- plugin init my-plugin --id @acme/my-plugin
 Каркас записывает:
 
 - `manifest.json` — метаданные плагина, возможности, разрешения, `entry` и SHA-256
-  `integrity`;
+  `integrity`; `version`, `dadl`, `manifest_version` и `abi` выводятся из
+  централизованных констант контракта платформы/ABI;
 - `plugin.wat` — исходник WAT, экспортирующий `dadl_validate` и `dadl_render_component`;
 - `plugin.wasm` — скомпилированный артефакт, зафиксированный целостностью в манифесте;
 - `model.yaml` — пример модели, включающей секцию `example` плагина и рендерящей
@@ -54,12 +55,14 @@ cargo run -p dadl-cli -- plugin build my-plugin
   "id": "@acme/my-plugin",
   "version": "0.1.0",
   "dadl": "^0.1",
+  "manifest_version": 1,
+  "abi": "^1.0",
   "description": "Example external DADL wasm plugin",
   "sections": ["example"],
   "components": ["example_widget"],
   "commands": [],
   "includes": [],
-  "requires": [],
+  "requires": [{ "id": "@dadl/plugin-site", "version": "^0.1" }],
   "permissions": {
     "filesystem": ["read:data/config.txt"],
     "network": ["http:api.example.com"],
@@ -72,10 +75,13 @@ cargo run -p dadl-cli -- plugin build my-plugin
 
 Поля:
 
-- `id`, `version`, `dadl` (semver-требование к ядру), `description` — обязательны;
+- `id`, `version`, `dadl` (semver-требование к платформе/ядру), `manifest_version` (`1`),
+  `abi` (semver-требование ABI хоста вроде `^1.0`), `description` — обязательны;
 - `sections`, `components`, `commands` — объявления возможностей, используемые для
   управления возможностями модели и диспетчеризации компонентов;
-- `includes`/`requires` — id пресетов/зависимостей, разрешаемые транзитивно;
+- `includes`/`requires` — записи пресетов/зависимостей, разрешаемые транзитивно; каждая
+  запись — строковый id (устаревшая форма без ограничения) или `{id, version}` с
+  semver-требованием вроде `^0.1`; конфликтующие транзитивные ограничения ломают разрешение;
 - `permissions` — необязательные типизированные списки, проверяемые при загрузке:
   - `filesystem`: `read:<safe-relative-path>` / `write:<safe-relative-path>` / `read:*`
     / `write:*`;
@@ -84,10 +90,11 @@ cargo run -p dadl-cli -- plugin build my-plugin
 - `entry` — обязательный безопасный относительный путь `.wasm` (без ведущего `/`, `..`, обратных косых черт);
 - `integrity` — обязательный `sha256:<64 lowercase hex>`, соответствующий артефакту.
 
-Загрузка отклоняет неизвестные ключи манифеста, невалидные записи разрешений, небезопасные/отсутствующие
-записи, некорректный integrity, несовпадения дайджеста, невалидные модули и невалидную
-semver/совместимость с ядром с диагностикой `DADL_INVALID_PLUGIN` по путям
-`external.<manifest>...`.
+Загрузка отклоняет неизвестные ключи манифеста, отсутствующий/неподдерживаемый
+`manifest_version` или несовместимый `abi`, невалидные версионные требования зависимостей,
+невалидные записи разрешений, небезопасные/отсутствующие записи, некорректный integrity,
+несовпадения дайджеста, невалидные модули и невалидную semver/совместимость с платформой с
+диагностикой `DADL_INVALID_PLUGIN` по путям `external.<manifest>...`.
 
 Разрешённые строки lock-файла плагинов включают канонические разрешения и integrity:
 

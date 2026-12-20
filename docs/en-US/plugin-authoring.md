@@ -16,7 +16,8 @@ cargo run -p dadl-cli -- plugin init my-plugin --id @acme/my-plugin
 The scaffold writes:
 
 - `manifest.json` — plugin metadata, capabilities, permissions, `entry`, and SHA-256
-  `integrity`;
+  `integrity`; `version`, `dadl`, `manifest_version`, and `abi` are derived from the
+  centralized platform/ABI contract constants;
 - `plugin.wat` — WAT source exporting `dadl_validate` and `dadl_render_component`;
 - `plugin.wasm` — compiled artifact pinned by the manifest integrity;
 - `model.yaml` — example model enabling the plugin's `example` section and rendering
@@ -54,12 +55,14 @@ the artifact bytes.
   "id": "@acme/my-plugin",
   "version": "0.1.0",
   "dadl": "^0.1",
+  "manifest_version": 1,
+  "abi": "^1.0",
   "description": "Example external DADL wasm plugin",
   "sections": ["example"],
   "components": ["example_widget"],
   "commands": [],
   "includes": [],
-  "requires": [],
+  "requires": [{ "id": "@dadl/plugin-site", "version": "^0.1" }],
   "permissions": {
     "filesystem": ["read:data/config.txt"],
     "network": ["http:api.example.com"],
@@ -72,10 +75,13 @@ the artifact bytes.
 
 Fields:
 
-- `id`, `version`, `dadl` (kernel semver requirement), `description` — required;
+- `id`, `version`, `dadl` (platform/kernel semver requirement), `manifest_version` (`1`),
+  `abi` (host ABI semver requirement such as `^1.0`), `description` — required;
 - `sections`, `components`, `commands` — capability declarations used for model
   capability gating and component dispatch;
-- `includes`/`requires` — preset/dependency ids resolved transitively;
+- `includes`/`requires` — preset/dependency entries resolved transitively; each entry
+  is either a string id (unconstrained legacy form) or `{id, version}` with a semver
+  requirement such as `^0.1`; conflicting transitive constraints fail resolution;
 - `permissions` — optional typed lists validated at load:
   - `filesystem`: `read:<safe-relative-path>` / `write:<safe-relative-path>` / `read:*`
     / `write:*`;
@@ -84,10 +90,11 @@ Fields:
 - `entry` — required safe relative `.wasm` path (no leading `/`, `..`, backslashes);
 - `integrity` — required `sha256:<64 lowercase hex>` matching the artifact.
 
-Loading rejects unknown manifest keys, invalid permission entries, unsafe/missing
-entries, malformed integrity, digest mismatches, invalid modules, and invalid
-semver/kernel compatibility with `DADL_INVALID_PLUGIN` diagnostics under
-`external.<manifest>...` paths.
+Loading rejects unknown manifest keys, missing/unsupported `manifest_version` or
+incompatible `abi`, invalid dependency version requirements, invalid permission
+entries, unsafe/missing entries, malformed integrity, digest mismatches, invalid
+modules, and invalid semver/platform compatibility with `DADL_INVALID_PLUGIN`
+diagnostics under `external.<manifest>...` paths.
 
 Resolved plugin lock lines include canonical permissions and integrity:
 

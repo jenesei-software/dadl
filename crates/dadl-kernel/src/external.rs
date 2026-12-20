@@ -1,6 +1,8 @@
 //! External plugin manifest loading, permission metadata, and artifact integrity checks.
 
-use crate::{KERNEL_VERSION, PluginManifest, PluginPermissions};
+use crate::{
+    HOST_ABI_VERSION, KERNEL_VERSION, MANIFEST_SCHEMA_VERSION, PluginManifest, PluginPermissions,
+};
 use dadl_model::Diagnostic;
 use semver::{Version, VersionReq};
 use serde_json::Value;
@@ -193,6 +195,37 @@ fn validate_identity(manifest: &PluginManifest, base: &str, diagnostics: &mut Ve
             format!("external plugin `version` is not valid semver: {parse_error}"),
         );
     }
+    if manifest.manifest_version != MANIFEST_SCHEMA_VERSION {
+        error(
+            diagnostics,
+            child_path(base, "manifest_version"),
+            format!(
+                "external plugin `manifest_version` {} is unsupported (supported {MANIFEST_SCHEMA_VERSION})",
+                manifest.manifest_version
+            ),
+        );
+    }
+    match VersionReq::parse(&manifest.abi) {
+        Err(parse_error) => error(
+            diagnostics,
+            child_path(base, "abi"),
+            format!("external plugin `abi` requirement is invalid: {parse_error}"),
+        ),
+        Ok(requirement) => {
+            let host_abi =
+                Version::parse(HOST_ABI_VERSION).expect("host ABI version is valid semver");
+            if !requirement.matches(&host_abi) {
+                error(
+                    diagnostics,
+                    child_path(base, "abi"),
+                    format!(
+                        "external plugin requires host ABI `{}` which does not match host ABI {}",
+                        manifest.abi, HOST_ABI_VERSION
+                    ),
+                );
+            }
+        }
+    }
     match VersionReq::parse(&manifest.dadl) {
         Err(parse_error) => error(
             diagnostics,
@@ -208,6 +241,33 @@ fn validate_identity(manifest: &PluginManifest, base: &str, diagnostics: &mut Ve
                     format!(
                         "external plugin requires DADL `{}` which does not match kernel {}",
                         manifest.dadl, KERNEL_VERSION
+                    ),
+                );
+            }
+        }
+    }
+    for (category, dependencies) in [
+        ("includes", &manifest.includes),
+        ("requires", &manifest.requires),
+    ] {
+        for (index, dependency) in dependencies.iter().enumerate() {
+            let path = format!("{base}.{category}.{index}");
+            if dependency.id.trim().is_empty() {
+                error(
+                    diagnostics,
+                    child_path(&path, "id"),
+                    "external plugin dependency `id` must not be empty",
+                );
+            }
+            if let Some(requirement) = &dependency.version
+                && let Err(parse_error) = VersionReq::parse(requirement)
+            {
+                error(
+                    diagnostics,
+                    child_path(&path, "version"),
+                    format!(
+                        "external plugin dependency `{}` has invalid version requirement `{requirement}`: {parse_error}",
+                        dependency.id
                     ),
                 );
             }
@@ -268,6 +328,8 @@ pub fn load_external_plugin_manifest(
         "id",
         "version",
         "dadl",
+        "manifest_version",
+        "abi",
         "description",
         "sections",
         "components",
@@ -285,6 +347,17 @@ pub fn load_external_plugin_manifest(
                 child_path(&base, key),
                 format!("unknown external manifest property `{key}`"),
             );
+        }
+    }
+    for (field, message) in [
+        (
+            "manifest_version",
+            "external plugin manifest requires `manifest_version`",
+        ),
+        ("abi", "external plugin manifest requires `abi`"),
+    ] {
+        if object.get(field).is_none() {
+            error(&mut diagnostics, child_path(&base, field), message);
         }
     }
     let permissions = parse_permissions(object.get("permissions"), &base, &mut diagnostics);
@@ -469,6 +542,8 @@ mod tests {
             "id": "@acme/plugin-extra",
             "version": "0.1.0",
             "dadl": "^0.1",
+          "manifest_version": 1,
+          "abi": "^1.0",
             "description": "External test plugin",
             "sections": ["extra"],
             "components": ["extra_widget"],
@@ -576,6 +651,52 @@ mod tests {
             diagnostic.code == "DADL_INVALID_PLUGIN"
                 && diagnostic.path == "external.plugin.json.entry"
         }));
+        let _ = fs::remove_dir_all(dir);
+    }
+
+    #[test]
+    fn rejects_missing_or_invalid_contract_and_dependency_fields() {
+        let wasm = b"\0asm\x01\0\0\0";
+        let dir = temp_dir("contract-missing");
+        let path = write_package(&dir, wasm, |manifest| {
+            manifest.as_object_mut().unwrap().remove("manifest_version");
+            manifest.as_object_mut().unwrap().remove("abi");
+        });
+        let errors = load_external_plugin_manifest(&path).expect_err("missing contract fields");
+        for expected_path in [
+            "external.plugin.json.manifest_version",
+            "external.plugin.json.abi",
+        ] {
+            assert!(
+                errors.iter().any(|diagnostic| {
+                    diagnostic.code == "DADL_INVALID_PLUGIN" && diagnostic.path == expected_path
+                }),
+                "missing diagnostic at {expected_path}: {errors:?}"
+            );
+        }
+        let _ = fs::remove_dir_all(dir);
+
+        let dir = temp_dir("contract-invalid");
+        let path = write_package(&dir, wasm, |manifest| {
+            manifest["manifest_version"] = serde_json::json!(2);
+            manifest["abi"] = serde_json::json!("^2.0");
+            manifest["requires"] = serde_json::json!([
+                {"id": "@acme/other", "version": "nope"}
+            ]);
+        });
+        let errors = load_external_plugin_manifest(&path).expect_err("invalid contract fields");
+        for expected_path in [
+            "external.plugin.json.manifest_version",
+            "external.plugin.json.abi",
+            "external.plugin.json.requires.0.version",
+        ] {
+            assert!(
+                errors.iter().any(|diagnostic| {
+                    diagnostic.code == "DADL_INVALID_PLUGIN" && diagnostic.path == expected_path
+                }),
+                "missing diagnostic at {expected_path}: {errors:?}"
+            );
+        }
         let _ = fs::remove_dir_all(dir);
     }
 

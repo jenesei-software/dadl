@@ -9,7 +9,9 @@ use dadl_devtools::{
     GraphReport, InspectReport, ToolError, build_plugin_wat, dependency_graph, evaluate_expression,
     inspect_model, template_by_name, write_plugin_scaffold,
 };
-use dadl_kernel::{PluginManifest, PluginPermissions, PluginRegistry, load_external_plugin_dir};
+use dadl_kernel::{
+    PluginDependency, PluginManifest, PluginPermissions, PluginRegistry, load_external_plugin_dir,
+};
 use dadl_model::{ApplicationModel, Diagnostic, FieldModel, FieldType};
 use dadl_parser::{DocumentFormat, parse_document};
 use dadl_plugin_wasm::WasmPlugin;
@@ -1415,8 +1417,8 @@ fn print_plugin_summary_human(
     components: &[String],
     commands: &[String],
     providers: &[String],
-    includes: &[String],
-    requires: &[String],
+    includes: &[PluginDependency],
+    requires: &[PluginDependency],
     permissions: &PluginPermissions,
     integrity: Option<&str>,
 ) {
@@ -1435,10 +1437,24 @@ fn print_plugin_summary_human(
         details.push(format!("providers={}", providers.join(",")));
     }
     if !includes.is_empty() {
-        details.push(format!("includes={}", includes.join(",")));
+        details.push(format!(
+            "includes={}",
+            includes
+                .iter()
+                .map(PluginDependency::label)
+                .collect::<Vec<_>>()
+                .join(",")
+        ));
     }
     if !requires.is_empty() {
-        details.push(format!("requires={}", requires.join(",")));
+        details.push(format!(
+            "requires={}",
+            requires
+                .iter()
+                .map(PluginDependency::label)
+                .collect::<Vec<_>>()
+                .join(",")
+        ));
     }
     if !permissions.is_empty() {
         details.push(format!("permissions={}", permissions.lock_value()));

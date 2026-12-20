@@ -165,6 +165,8 @@ fn plugins_loads_external_manifest_directory_and_reports_integrity() {
         "id": "@acme/plugin-extra",
         "version": "0.1.0",
         "dadl": "^0.1",
+          "manifest_version": 1,
+          "abi": "^1.0",
         "description": "External CLI plugin",
         "sections": ["extra"],
         "permissions": {

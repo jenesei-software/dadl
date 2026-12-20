@@ -17,10 +17,8 @@ pub const SITE_PLUGIN_ID: &str = "@dadl/plugin-site";
 pub const PRESET_SITE_ID: &str = "@dadl/preset-site";
 
 pub fn html_manifest() -> PluginManifest {
-    let mut manifest = PluginManifest::new(
+    let mut manifest = PluginManifest::standard(
         HTML_PLUGIN_ID,
-        "0.1.0",
-        "^0.1",
         "HTML element primitives and static assets",
         &[],
     );
@@ -29,27 +27,23 @@ pub fn html_manifest() -> PluginManifest {
 }
 
 pub fn site_manifest() -> PluginManifest {
-    let mut manifest = PluginManifest::new(
+    let mut manifest = PluginManifest::standard(
         SITE_PLUGIN_ID,
-        "0.1.0",
-        "^0.1",
         "Static multi-page site routes, pages, and build output",
         &["site"],
     )
-    .with_requires(&[HTML_PLUGIN_ID]);
+    .with_platform_requires(&[HTML_PLUGIN_ID]);
     manifest.capabilities.commands = vec!["build".to_string()];
     manifest
 }
 
 pub fn preset_site_manifest() -> PluginManifest {
-    PluginManifest::new(
+    PluginManifest::standard(
         PRESET_SITE_ID,
-        "0.1.0",
-        "^0.1",
         "Site preset: HTML primitives, static site builder, docs, and wordmark",
         &[],
     )
-    .with_includes(&[
+    .with_platform_includes(&[
         HTML_PLUGIN_ID,
         SITE_PLUGIN_ID,
         "@dadl/plugin-docs",
@@ -126,7 +120,7 @@ mod tests {
                     "Docs test descriptor",
                     &["docs"],
                 )
-                .with_requires(&[HTML_PLUGIN_ID, SITE_PLUGIN_ID]),
+                .with_platform_requires(&[HTML_PLUGIN_ID, SITE_PLUGIN_ID]),
             )
             .expect("register docs test descriptor");
         registry
@@ -138,7 +132,7 @@ mod tests {
                     "Wordmark test descriptor",
                     &["site"],
                 )
-                .with_requires(&[HTML_PLUGIN_ID, SITE_PLUGIN_ID]),
+                .with_platform_requires(&[HTML_PLUGIN_ID, SITE_PLUGIN_ID]),
             )
             .expect("register wordmark test descriptor");
         let ids: Vec<String> = registry
