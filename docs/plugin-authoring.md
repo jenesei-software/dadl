@@ -104,8 +104,8 @@ The host (`dadl-plugin-wasm`) executes external modules sandboxed with `wasmi`:
 
 - every hook call uses a fresh store/instance (no state leaks between calls);
 - resource limits: 1,000,000 fuel, 1 MiB linear memory;
-- no imports are linked except the permission-gated `dadl.env_read` and
-  `dadl.fs_read` below;
+- no imports are linked except the permission-gated `dadl.env_read`,
+  `dadl.fs_read`, and `dadl.http_get` below;
 - guest must export `memory` plus the hook function(s) it implements:
 
 ```wat
@@ -196,11 +196,12 @@ Imports are declared from module `dadl`. Only these functions exist:
 ```wat
 (import "dadl" "env_read" (func $env_read (param i32 i32) (result i64)))
 (import "dadl" "fs_read" (func $fs_read (param i32 i32) (result i64)))
+(import "dadl" "http_get" (func $http_get (param i32 i32) (result i64)))
 ```
 
-Both take `(ptr, len)` pointing to a UTF-8 key/path in guest memory and return a packed
-`(ptr << 32) | len` value written by the host at guest offset `16384` (max 16 KiB), or
-`0` when denied/missing/invalid.
+All take `(ptr, len)` pointing to a UTF-8 key/path/URL in guest memory and return a
+packed `(ptr << 32) | len` value written by the host at guest offset `16384` (max
+16 KiB), or `0` when denied/missing/invalid.
 
 - `env_read` is allowed only when `permissions.environment` contains the exact key or
   `*`; it reads the host process environment variable and returns its value.
@@ -208,9 +209,14 @@ Both take `(ptr, len)` pointing to a UTF-8 key/path in guest memory and return a
   `permissions.filesystem` entry `read:<path>` (or any safe path when `read:*` is
   declared). The resolved canonical file must stay inside the plugin manifest directory
   and be at most 16 KiB; otherwise it returns `0`.
+- `http_get` performs a blocking HTTP(S) GET with 5-second connect/read timeouts and a
+  16 KiB response body limit. It is allowed only when the manifest
+  `permissions.network` contains `http:<host>` matching the URL host (case-insensitive)
+  or `http:*`; denied hosts fail before any connection is opened. Only 2xx responses
+  return body bytes; redirects are not followed, and failures/oversize responses return
+  `0`.
 - `write:<path>` permissions are validated but no filesystem write import is exposed
-  yet. `network` permissions are validated but no network import is exposed, so guest
-  modules cannot make network requests.
+  yet.
 
 ### WAT example
 

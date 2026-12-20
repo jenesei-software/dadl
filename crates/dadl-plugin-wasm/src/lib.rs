@@ -9,7 +9,10 @@ use dadl_parser::RawValue;
 use serde::Deserialize;
 use serde_json::{Map, Value, json};
 use std::collections::BTreeMap;
+use std::io::{Read, Write};
+use std::net::TcpStream;
 use std::path::{Path, PathBuf};
+use std::time::Duration;
 use wasmi::{Caller, Config, Engine, Linker, Module, Store, StoreLimitsBuilder, TypedFunc};
 
 const INPUT_OFFSET: usize = 1024;
@@ -19,6 +22,8 @@ const MAX_HOST_RETURN_BYTES: usize = 16 * 1024;
 const MAX_RESPONSE_BYTES: usize = 256 * 1024;
 const MAX_MEMORY_BYTES: usize = 1024 * 1024;
 const FUEL_LIMIT: u64 = 1_000_000;
+const HTTP_TIMEOUT: Duration = Duration::from_secs(5);
+const MAX_HTTP_READ_BYTES: usize = 64 * 1024;
 
 /// External plugin implemented by a sandboxed WebAssembly module.
 #[derive(Debug, Clone)]
@@ -98,6 +103,9 @@ impl WasmPlugin {
         linker
             .func_wrap("dadl", "fs_read", host_fs_read)
             .map_err(|error| format!("cannot define fs_read import: {error}"))?;
+        linker
+            .func_wrap("dadl", "http_get", host_http_get)
+            .map_err(|error| format!("cannot define http_get import: {error}"))?;
         let instance = linker
             .instantiate(&mut store, &module)
             .map_err(|error| format!("module instantiation failed: {error}"))?
@@ -402,6 +410,194 @@ fn host_fs_read(mut caller: Caller<'_, HostState>, path_ptr: i32, path_len: i32)
     write_guest(&mut caller, &bytes)
 }
 
+fn parse_http_url(url: &str) -> Option<(String, String, u16, String)> {
+    let (scheme, rest) = url.split_once("://")?;
+    let scheme = scheme.to_ascii_lowercase();
+    let default_port = match scheme.as_str() {
+        "http" => 80,
+        "https" => 443,
+        _ => return None,
+    };
+    let (authority, path) = match rest.find('/') {
+        Some(index) => (&rest[..index], rest[index..].to_string()),
+        None => (rest, "/".to_string()),
+    };
+    if authority.is_empty() || authority.contains('@') {
+        return None;
+    }
+    let (host, port) = if let Some(stripped) = authority.strip_prefix('[') {
+        let (host, remainder) = stripped.split_once(']')?;
+        let port = if let Some(port_text) = remainder.strip_prefix(':') {
+            port_text.parse::<u16>().ok()?
+        } else if remainder.is_empty() {
+            default_port
+        } else {
+            return None;
+        };
+        (host.to_string(), port)
+    } else if let Some((host, port_text)) = authority.rsplit_once(':') {
+        if host.contains(':') {
+            return None;
+        }
+        (host.to_string(), port_text.parse::<u16>().ok()?)
+    } else {
+        (authority.to_string(), default_port)
+    };
+    if host.is_empty() {
+        return None;
+    }
+    Some((scheme, host, port, path))
+}
+
+fn decode_chunked(mut data: &[u8]) -> Result<Vec<u8>, String> {
+    let mut output = Vec::new();
+    loop {
+        let line_end = data
+            .windows(2)
+            .position(|window| window == b"\r\n")
+            .ok_or_else(|| "chunked response malformed".to_string())?;
+        let line = std::str::from_utf8(&data[..line_end])
+            .map_err(|_| "chunk size is not utf-8".to_string())?;
+        let size_text = line.split(';').next().unwrap_or("").trim();
+        let size =
+            usize::from_str_radix(size_text, 16).map_err(|_| "chunk size invalid".to_string())?;
+        data = &data[line_end + 2..];
+        if size == 0 {
+            break;
+        }
+        if data.len() < size + 2 || &data[size..size + 2] != b"\r\n" {
+            return Err("chunked response truncated".to_string());
+        }
+        output.extend_from_slice(&data[..size]);
+        if output.len() > MAX_HOST_RETURN_BYTES {
+            return Err("HTTP response body too large".to_string());
+        }
+        data = &data[size + 2..];
+    }
+    Ok(output)
+}
+
+fn fetch_http(url: &str) -> Result<Vec<u8>, String> {
+    let (scheme, host, port, path) =
+        parse_http_url(url).ok_or_else(|| "invalid URL".to_string())?;
+    let stream = TcpStream::connect((host.as_str(), port))
+        .map_err(|error| format!("connect failed: {error}"))?;
+    stream
+        .set_read_timeout(Some(HTTP_TIMEOUT))
+        .map_err(|error| format!("read timeout setup failed: {error}"))?;
+    stream
+        .set_write_timeout(Some(HTTP_TIMEOUT))
+        .map_err(|error| format!("write timeout setup failed: {error}"))?;
+    let default_port = if scheme == "https" { 443 } else { 80 };
+    let host_header = if port == default_port {
+        host.clone()
+    } else if host.contains(':') {
+        format!("[{host}]:{port}")
+    } else {
+        format!("{host}:{port}")
+    };
+    let request = format!(
+        "GET {path} HTTP/1.1\r\nHost: {host_header}\r\nUser-Agent: dadl-wasm-plugin\r\nConnection: close\r\n\r\n"
+    );
+    let raw = if scheme == "https" {
+        let connector = native_tls::TlsConnector::new()
+            .map_err(|error| format!("TLS setup failed: {error}"))?;
+        let mut tls = connector
+            .connect(&host, stream)
+            .map_err(|error| format!("TLS connect failed: {error}"))?;
+        exchange_http(&mut tls, request.as_bytes())?
+    } else {
+        let mut plain = stream;
+        exchange_http(&mut plain, request.as_bytes())?
+    };
+    let header_end = raw
+        .windows(4)
+        .position(|window| window == b"\r\n\r\n")
+        .ok_or_else(|| "response header missing terminator".to_string())?;
+    let header_text = String::from_utf8_lossy(&raw[..header_end]);
+    let mut lines = header_text.split("\r\n");
+    let status_line = lines.next().ok_or_else(|| "empty response".to_string())?;
+    let status = status_line
+        .split_whitespace()
+        .nth(1)
+        .and_then(|value| value.parse::<u16>().ok())
+        .ok_or_else(|| "invalid status line".to_string())?;
+    if !(200..300).contains(&status) {
+        return Err(format!("HTTP status {status}"));
+    }
+    let headers: Vec<(String, String)> = lines
+        .filter_map(|line| line.split_once(':'))
+        .map(|(name, value)| (name.trim().to_ascii_lowercase(), value.trim().to_string()))
+        .collect();
+    let mut body = raw[header_end + 4..].to_vec();
+    if headers.iter().any(|(name, value)| {
+        name == "transfer-encoding" && value.to_ascii_lowercase().contains("chunked")
+    }) {
+        body = decode_chunked(&body)?;
+    } else if let Some(length) = headers
+        .iter()
+        .find(|(name, _)| name == "content-length")
+        .and_then(|(_, value)| value.parse::<usize>().ok())
+    {
+        if body.len() < length {
+            return Err("response body truncated".to_string());
+        }
+        body.truncate(length);
+    }
+    if body.len() > MAX_HOST_RETURN_BYTES {
+        return Err("HTTP response body too large".to_string());
+    }
+    Ok(body)
+}
+
+fn exchange_http<S: Read + Write>(stream: &mut S, request: &[u8]) -> Result<Vec<u8>, String> {
+    stream
+        .write_all(request)
+        .map_err(|error| format!("HTTP write failed: {error}"))?;
+    stream
+        .flush()
+        .map_err(|error| format!("HTTP flush failed: {error}"))?;
+    let mut raw = Vec::new();
+    let mut buffer = [0u8; 4096];
+    loop {
+        let read = stream
+            .read(&mut buffer)
+            .map_err(|error| format!("HTTP read failed: {error}"))?;
+        if read == 0 {
+            break;
+        }
+        raw.extend_from_slice(&buffer[..read]);
+        if raw.len() > MAX_HTTP_READ_BYTES {
+            return Err("HTTP response too large".to_string());
+        }
+    }
+    Ok(raw)
+}
+
+fn host_http_get(mut caller: Caller<'_, HostState>, url_ptr: i32, url_len: i32) -> i64 {
+    let Some(url_bytes) = read_guest(&caller, url_ptr, url_len) else {
+        return 0;
+    };
+    let Ok(url) = String::from_utf8(url_bytes) else {
+        return 0;
+    };
+    let Some((_, host, _, _)) = parse_http_url(&url) else {
+        return 0;
+    };
+    let allowed = caller.data().permissions.network.iter().any(|permission| {
+        permission
+            .strip_prefix("http:")
+            .is_some_and(|target| target == "*" || target.eq_ignore_ascii_case(host.as_str()))
+    });
+    if !allowed {
+        return 0;
+    }
+    let Ok(body) = fetch_http(&url) else {
+        return 0;
+    };
+    write_guest(&mut caller, &body)
+}
+
 fn raw_to_json(value: &RawValue) -> Value {
     match value {
         RawValue::Null => Value::Null,
@@ -691,5 +887,92 @@ mod tests {
             std::env::remove_var(env_key);
         }
         let _ = std::fs::remove_dir_all(dir);
+    }
+
+    #[test]
+    fn http_get_host_import_requires_network_permission() {
+        use std::io::{Read, Write};
+        use std::sync::Arc;
+        use std::sync::atomic::{AtomicBool, AtomicUsize, Ordering};
+
+        let listener = std::net::TcpListener::bind("127.0.0.1:0").expect("bind fixture");
+        listener.set_nonblocking(true).expect("nonblocking");
+        let port = listener.local_addr().expect("addr").port();
+        let request_count = Arc::new(AtomicUsize::new(0));
+        let stop = Arc::new(AtomicBool::new(false));
+        let count_thread = request_count.clone();
+        let stop_thread = stop.clone();
+        let response_body = r#"{"handled":true,"html":"from network"}"#;
+        let response_body_owned = response_body.to_string();
+        let server = std::thread::spawn(move || {
+            while !stop_thread.load(Ordering::Relaxed) {
+                match listener.accept() {
+                    Ok((mut stream, _)) => {
+                        count_thread.fetch_add(1, Ordering::Relaxed);
+                        let _ = stream.set_nonblocking(false);
+                        let mut buffer = [0u8; 4096];
+                        let _ = stream.read(&mut buffer);
+                        let response = format!(
+                            "HTTP/1.1 200 OK\r\nContent-Type: application/json\r\nContent-Length: {}\r\nConnection: close\r\n\r\n{}",
+                            response_body_owned.len(),
+                            response_body_owned
+                        );
+                        let _ = stream.write_all(response.as_bytes());
+                    }
+                    Err(error) if error.kind() == std::io::ErrorKind::WouldBlock => {
+                        std::thread::sleep(Duration::from_millis(5));
+                    }
+                    Err(_) => break,
+                }
+            }
+        });
+
+        let url = format!("http://127.0.0.1:{port}/fetch");
+        let url_len = url.len();
+        let data = wat_string(&url);
+        let wat = format!(
+            r#"(module
+  (import "dadl" "http_get" (func $http_get (param i32 i32) (result i64)))
+  (memory (export "memory") 2)
+  (data (i32.const 4096) "{data}")
+  (func (export "dadl_render_component") (param i32 i32) (result i64)
+    (call $http_get (i32.const 4096) (i32.const {url_len}))))"#
+        );
+        let wasm = wat::parse_str(wat).expect("valid wat");
+        let make = |permissions: Value| {
+            let manifest = serde_json::json!({
+                "id": "@acme/plugin-http",
+                "version": "0.1.0",
+                "dadl": "^0.1",
+                "description": "HTTP test plugin",
+                "sections": [],
+                "components": ["extra_widget"],
+                "permissions": permissions,
+                "entry": "plugin.wasm",
+                "integrity": sha256_integrity(&wasm)
+            });
+            WasmPlugin::new(package(manifest, wasm.clone(), temp_dir("http"))).expect("compile")
+        };
+
+        let allowed = make(serde_json::json!({"network": ["http:127.0.0.1"]}));
+        let rendered = allowed
+            .render_component("extra_widget", None)
+            .expect("render allowed")
+            .expect("handled");
+        assert_eq!(rendered.html, "from network");
+        assert_eq!(request_count.load(Ordering::Relaxed), 1);
+
+        let denied = make(serde_json::json!({"network": ["http:api.example.test"]}));
+        let error = denied
+            .render_component("extra_widget", None)
+            .expect_err("denied network must fail render");
+        assert_eq!(error.code, "DADL_WASM_PLUGIN_ERROR");
+        assert_eq!(
+            request_count.load(Ordering::Relaxed),
+            1,
+            "denied host must not connect"
+        );
+        stop.store(true, Ordering::Relaxed);
+        let _ = server.join();
     }
 }

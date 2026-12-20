@@ -5,8 +5,8 @@ declarative landing example, external manifests/integrity, sandboxed WASM plugin
 and plugin author scaffolding/authoring guide implemented (`add-plugin-kernel`,
 `extract-standard-plugins`, `add-site-html-plugin`, `add-docs-plugin`,
 `add-wordmark-landing`, `add-external-plugin-manifests`, `add-wasm-plugin-runtime`,
-`add-plugin-scaffolding`); external JS/TS UI plugin loading and network host imports
-remain follow-ups. Start authoring with [`plugin-authoring.md`](plugin-authoring.md).
+`add-plugin-scaffolding`); external JS/TS UI plugin loading and process plugins remain
+follow-ups. Start authoring with [`plugin-authoring.md`](plugin-authoring.md).
 
 DADL should grow into a **plugin-first kernel**: the core knows how to load a
 document, resolve plugins, validate plugin contributions, and host a build/runtime.
@@ -85,10 +85,11 @@ Implemented kernel slice (`crates/dadl-kernel`, `crates/dadl-standard-plugins`,
   `wasmi` store/instance with 1,000,000 fuel and 1 MiB memory limit; invalid modules
   fail `DADL_INVALID_PLUGIN`, traps/fuel/memory/malformed responses fail
   `DADL_WASM_PLUGIN_ERROR`. Only permission-gated host imports are exposed:
-  `dadl.env_read(ptr,len)` (manifest `environment` exact key or `*`) and
+  `dadl.env_read(ptr,len)` (manifest `environment` exact key or `*`),
   `dadl.fs_read(ptr,len)` (`filesystem` `read:<relative|*>`, safe path inside manifest
-  directory, max 16 KiB); denied/unsafe reads return `0`, and no network/ambient fs
-  imports exist;
+  directory, max 16 KiB), and `dadl.http_get(ptr,len)` (`network` `http:<host|*>`,
+  HTTP(S) GET with 5s timeout and 16 KiB body bound, no redirects); denied/unsafe
+  reads and HTTP failures return `0`;
 - external plugin packages can be loaded from repeatable global
   `--plugin-dir <dir>` flags (JSON manifest + `.wasm` artifact, next to standard
   plugins). Manifest shape matches the flattened listing (`id`, `version`, `dadl`,
@@ -134,8 +135,8 @@ application plugins.
 
 Still proposed: physical crate/file split of runtime/storage implementations into
 plugin modules (catalog and capability gating are complete; implementations remain the
-static in-repo Rust tier), external JS/TS UI plugin loading, process plugins, network
-host imports, and additional UI components beyond the particle wordmark.
+static in-repo Rust tier), external JS/TS UI plugin loading, process plugins, and
+additional UI components beyond the particle wordmark.
 
 ## Plugin manifest and capabilities
 

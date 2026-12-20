@@ -529,6 +529,7 @@ dependencies = [
  "dadl-kernel",
  "dadl-model",
  "dadl-parser",
+ "native-tls",
  "serde",
  "serde_json",
  "wasmi",
