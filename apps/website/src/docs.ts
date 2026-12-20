@@ -42,6 +42,7 @@ export interface DocEntry {
   locale: DocLocaleCode;
   slug: string;
   title: string;
+  navTitle: string;
   description: string;
   source: string;
 }
@@ -190,6 +191,7 @@ export const docNavigation: Record<DocLocaleCode, DocNavGroup[]> = {
 
 interface FrontMatter {
   title?: string;
+  navTitle?: string;
   seoTitle?: string;
   description?: string;
 }
@@ -219,6 +221,7 @@ function splitFrontMatter(source: string): { body: string; frontMatter: FrontMat
     }
     if (!value) continue;
     if (key === "title") frontMatter.title = value;
+    if (key === "navTitle" || key === "nav_title") frontMatter.navTitle = value;
     if (key === "seoTitle" || key === "seo_title") frontMatter.seoTitle = value;
     if (key === "description") frontMatter.description = value;
   }
@@ -249,13 +252,14 @@ function buildEntries(
   modules: Record<string, string>,
 ): DocEntry[] {
   const overview = splitFrontMatter(overviewSource);
+  const overviewTitle =
+    overview.frontMatter.title ?? extractTitle(overview.body, "Overview");
   const entries: DocEntry[] = [
     {
       locale,
       slug: "overview",
-      title:
-        overview.frontMatter.title ??
-        extractTitle(overview.body, "Overview"),
+      title: overviewTitle,
+      navTitle: overview.frontMatter.navTitle?.trim() || overviewTitle,
       description:
         overview.frontMatter.description ??
         extractDocDescription(overview.body),
@@ -266,10 +270,13 @@ function buildEntries(
       .map(([path, rawSource]) => {
         const slug = path.split("/").pop()?.replace(/\.md$/i, "") ?? path;
         const { body, frontMatter } = splitFrontMatter(rawSource);
+        const title =
+          frontMatter.title ?? extractTitle(body, titleFromSlug(slug));
         return {
           locale,
           slug,
-          title: frontMatter.title ?? extractTitle(body, titleFromSlug(slug)),
+          title,
+          navTitle: frontMatter.navTitle?.trim() || title,
           description:
             frontMatter.description ?? extractDocDescription(body),
           source: body,

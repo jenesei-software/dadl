@@ -69,6 +69,11 @@ test("render is deterministic and check detects stale or missing pages", () => {
     assert.equal(checkBacklog(root).items, 2);
     const enPath = join(root, "docs/en-US/roadmap.md");
     const before = readFileSync(enPath, "utf8");
+    assert.match(before, /^---\nnavTitle: "Roadmap"\n---\n/);
+    assert.match(
+      readFileSync(join(root, "docs/ru-RU/roadmap.md"), "utf8"),
+      /^---\nnavTitle: "Дорожная карта"\n---\n/,
+    );
     renderBacklogFiles(root);
     assert.equal(readFileSync(enPath, "utf8"), before);
 

@@ -1,3 +1,7 @@
+---
+navTitle: "Обзор"
+---
+
 # DADL
 
 DADL (Declarative Application Definition Language) — это декларативный язык и платформа

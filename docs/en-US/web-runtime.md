@@ -1,3 +1,7 @@
+---
+navTitle: "Web runtime"
+---
+
 # DADL Web Runtime
 
 `apps/web-runtime` is the React + TypeScript UI Runtime for DADL. It loads the

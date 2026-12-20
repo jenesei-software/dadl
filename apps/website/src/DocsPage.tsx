@@ -199,7 +199,7 @@ export function DocsPage({ slug, locale, onNavigate }: DocsPageProps) {
                     className={entry.slug === doc.slug ? "active" : ""}
                     aria-current={entry.slug === doc.slug ? "page" : undefined}
                   >
-                    {entry.title}
+                    {entry.navTitle}
                   </a>
                 ))}
               </nav>

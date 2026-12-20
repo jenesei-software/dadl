@@ -1,3 +1,7 @@
+---
+navTitle: "Docs plugin"
+---
+
 # Documentation Plugin
 
 Status: implemented (`add-docs-plugin`, bilingual localization in
@@ -121,9 +125,11 @@ For each locale and matched source:
 Each page includes:
 
 - localized `<html lang="...">`/`data-docs-locale`, title/description/Open
-  Graph/Twitter metadata built from optional YAML front matter (`title`, `seoTitle`,
-  `description`) with H1/first-paragraph fallback; front matter never renders in the
-  article body;
+  Graph/Twitter metadata built from optional YAML front matter (`title`, `navTitle`/
+  `nav_title`, `seoTitle`, `description`) with H1/first-paragraph fallback; `navTitle`
+  overrides only the sidebar navigation label (falling back to the document title),
+  while page title/meta, H1, TOC, and search entry titles keep the full title; front
+  matter never renders in the article body;
 - standalone HTML with dark docs shell, topbar brand/localized title, top-level group
   links, locale switch (`EN-US` / `RU-RU`) preserving the current slug (or falling
   back to that locale's overview), and localized `Landing`/`На главную` link;

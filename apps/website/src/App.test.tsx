@@ -161,6 +161,37 @@ describe("DADL website documentation", () => {
     expect(screen.getByRole("heading", { name: "DADL" })).toBeInTheDocument();
   });
 
+  it("uses concise localized navTitle labels in the sidebar while keeping full document titles", () => {
+    setPath("/docs/language");
+    const { unmount } = render(<App />);
+
+    expect(screen.getByRole("link", { name: "Overview" })).toHaveAttribute(
+      "href",
+      "/docs",
+    );
+    expect(
+      screen.getByRole("link", { name: "Language reference", current: "page" }),
+    ).toBeInTheDocument();
+    expect(
+      screen.getByRole("heading", { level: 1, name: /DADL MVP language reference/ }),
+    ).toBeInTheDocument();
+    unmount();
+
+    setPath("/docs/ru-RU/language");
+    render(<App />);
+
+    expect(screen.getByRole("link", { name: "Обзор" })).toHaveAttribute(
+      "href",
+      "/docs/ru-RU",
+    );
+    expect(
+      screen.getByRole("link", { name: "Справочник языка", current: "page" }),
+    ).toBeInTheDocument();
+    expect(
+      screen.getByRole("heading", { level: 1, name: /Справочник по языку DADL MVP/ }),
+    ).toBeInTheDocument();
+  });
+
   it("renders Russian docs with localized chrome, grouped navigation, and language switch", async () => {
     const user = userEvent.setup();
     setPath("/docs/ru-RU/language");

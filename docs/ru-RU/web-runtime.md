@@ -1,3 +1,7 @@
+---
+navTitle: "Веб-runtime"
+---
+
 # Веб-runtime DADL
 
 `apps/web-runtime` — это UI Runtime для DADL на React + TypeScript. Он загружает

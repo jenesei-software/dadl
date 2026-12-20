@@ -1,3 +1,7 @@
+---
+navTitle: "Language reference"
+---
+
 # DADL MVP language reference
 
 This document describes the first DADL language slice implemented by the `dadl` CLI:

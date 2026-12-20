@@ -126,6 +126,10 @@ function escapeTableCell(value) {
 export function renderRoadmap(data, locale) {
   const isRu = locale === "ru";
   const lines = [];
+  lines.push("---");
+  lines.push(`navTitle: ${JSON.stringify(isRu ? "Дорожная карта" : "Roadmap")}`);
+  lines.push("---");
+  lines.push("");
   lines.push(isRu ? "# Дорожная карта и оставшиеся задачи" : "# Roadmap and Remaining Tasks");
   lines.push("");
   lines.push("<!-- Generated from docs/backlog.json by scripts/backlog.mjs. Do not edit directly. -->");

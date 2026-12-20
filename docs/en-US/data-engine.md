@@ -1,3 +1,7 @@
+---
+navTitle: "Data engine"
+---
+
 # Data Engine storage-port design
 
 Status: normative design for the first Data Engine slice.

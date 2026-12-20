@@ -1,3 +1,7 @@
+---
+navTitle: "Движок выражений"
+---
+
 # DADL Expression Engine
 
 Статус: автономный движок выражений (`crates/dadl-expressions`) и движок зависимостей

@@ -1,3 +1,7 @@
+---
+navTitle: "Developer tools"
+---
+
 # DADL Developer Tools
 
 `dadl-devtools` (`crates/dadl-devtools`) provides model inspection, computed-field

@@ -1,3 +1,7 @@
+---
+navTitle: "Site plugin"
+---
+
 # Declarative Site Plugin
 
 Status: implemented static-site foundation (`add-site-html-plugin`), docs/wordmark

@@ -1,3 +1,7 @@
+---
+navTitle: "Diagnostics & CLI"
+---
+
 # DADL diagnostics and CLI contract
 
 ## Diagnostic shape

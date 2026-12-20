@@ -318,13 +318,17 @@ fn build_renders_declarative_website_landing_and_docs() {
     assert!(overview.contains("href=\"/docs/wordmark-plugin/\""));
     let language = std::fs::read_to_string(out.join("docs/language/index.html")).unwrap();
     assert!(language.contains("DADL MVP language reference"));
-    assert!(language.contains("<a href=\"/docs/\">DADL</a>"));
+    assert!(language.contains(
+        "<a href=\"/docs/language/\" class=\"active\" aria-current=\"page\">Language reference</a>"
+    ));
+    assert!(language.contains("<a href=\"/docs/\">Overview</a>"));
     let wordmark = std::fs::read_to_string(out.join("docs/wordmark-plugin/index.html")).unwrap();
     assert!(wordmark.contains("Particle Wordmark Plugin"));
     assert!(wordmark.contains("href=\"/docs/docs-plugin/\""));
     let ru_language = std::fs::read_to_string(out.join("docs/ru-RU/language/index.html")).unwrap();
     assert!(ru_language.contains("lang=\"ru-RU\""));
     assert!(ru_language.contains("Справочник по языку DADL MVP"));
+    assert!(ru_language.contains("<a href=\"/docs/ru-RU/\">Обзор</a>"));
     assert!(ru_language.contains("href=\"/docs/language/\" hreflang=\"en-US\""));
     assert!(out.join("docs/docs.js").is_file());
     assert!(out.join("docs/ru-RU/index.html").is_file());

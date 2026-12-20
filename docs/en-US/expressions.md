@@ -1,3 +1,7 @@
+---
+navTitle: "Expression engine"
+---
+
 # DADL Expression Engine
 
 Status: standalone expression engine (`crates/dadl-expressions`) and dependency engine

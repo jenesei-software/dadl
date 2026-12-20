@@ -1,3 +1,7 @@
+---
+navTitle: "Studio"
+---
+
 # DADL Studio
 
 `apps/studio` is the browser editor for DADL models (Stage 9 Developer Experience).

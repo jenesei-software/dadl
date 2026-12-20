@@ -1,3 +1,7 @@
+---
+navTitle: "Runtime API"
+---
+
 # DADL Runtime API
 
 `dadl-runtime` is the HTTP runtime over the DADL Data Engine. It loads and analyzes a

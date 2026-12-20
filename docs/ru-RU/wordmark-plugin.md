@@ -1,3 +1,7 @@
+---
+navTitle: "Wordmark-плагин"
+---
+
 # Плагин частиц wordmark
 
 Статус: реализован (`add-wordmark-landing`).

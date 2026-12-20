@@ -1,3 +1,7 @@
+---
+navTitle: "Plugin authoring"
+---
+
 # DADL Plugin Authoring Guide
 
 This guide covers authoring external WebAssembly plugins for the DADL kernel, from

@@ -1,3 +1,7 @@
+---
+navTitle: "Движок зависимостей"
+---
+
 # DADL Dependency Engine
 
 Статус: автономный движок зависимостей (`crates/dadl-dependencies`) реализован поверх

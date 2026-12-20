@@ -1,3 +1,7 @@
+---
+navTitle: "Dependency engine"
+---
+
 # DADL Dependency Engine
 
 Status: standalone dependency engine (`crates/dadl-dependencies`) implemented on top

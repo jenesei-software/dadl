@@ -107,7 +107,7 @@ describe("declarative website docs parity", () => {
       const localeEntries = getLocaleDocs(locale.code);
       const navGroups = resolveDocNav(locale.code);
       const navEntries = navGroups.flatMap((group) => group.entries);
-      const expectedSidebar = navEntries.map((entry) => entry.title);
+      const expectedSidebar = navEntries.map((entry) => entry.navTitle);
       const expectedSidebarHrefs = navEntries.map((entry) =>
         normalizeDocsHref(docRoutePath(locale.code, entry.slug)),
       );
@@ -142,7 +142,7 @@ describe("declarative website docs parity", () => {
           sidebar.map((anchor) => normalizeDocsHref(anchor.getAttribute("href") ?? "")),
         ).toEqual(expectedSidebarHrefs);
         const active = dom.querySelector(".docs-sidebar a.active");
-        expect(active?.textContent?.trim()).toBe(entry.title);
+        expect(active?.textContent?.trim()).toBe(entry.navTitle);
         expect(active?.getAttribute("aria-current")).toBe("page");
 
         const menuToggle = dom.querySelector(".docs-menu-toggle");

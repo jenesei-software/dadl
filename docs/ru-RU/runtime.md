@@ -1,3 +1,7 @@
+---
+navTitle: "Runtime API"
+---
+
 # Runtime API DADL
 
 `dadl-runtime` — это HTTP-рантайм поверх DADL Data Engine. Он загружает и анализирует

@@ -1,3 +1,7 @@
+---
+navTitle: "Wordmark plugin"
+---
+
 # Particle Wordmark Plugin
 
 Status: implemented (`add-wordmark-landing`).

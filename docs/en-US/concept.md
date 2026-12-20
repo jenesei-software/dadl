@@ -1,3 +1,7 @@
+---
+navTitle: "Concept & architecture"
+---
+
 # DADL --- concept and platform implementation plan
 
 **Document version:** 0.1\

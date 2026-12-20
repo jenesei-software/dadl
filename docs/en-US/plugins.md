@@ -1,3 +1,7 @@
+---
+navTitle: "Plugin architecture"
+---
+
 # Plugin Architecture
 
 Status: kernel + standard plugin package + HTML/site/docs/wordmark plugin foundation,

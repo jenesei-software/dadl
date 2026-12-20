@@ -273,6 +273,7 @@ struct DocsSpec {
 #[derive(Debug, Clone, Default)]
 struct FrontMatter {
     title: Option<String>,
+    nav_title: Option<String>,
     seo_title: Option<String>,
     description: Option<String>,
 }
@@ -294,6 +295,7 @@ struct SourceDoc {
 struct RenderedDoc {
     slug: String,
     title: String,
+    nav_title: Option<String>,
     description: String,
     seo_title: Option<String>,
     output_path: String,
@@ -308,6 +310,15 @@ struct NavEntryView {
     slug: String,
     title: String,
     url: String,
+}
+
+impl RenderedDoc {
+    fn nav_label(&self) -> String {
+        self.nav_title
+            .clone()
+            .filter(|label| !label.trim().is_empty())
+            .unwrap_or_else(|| self.title.clone())
+    }
 }
 
 #[derive(Debug, Clone)]
@@ -1140,6 +1151,7 @@ fn split_front_matter(source: &str) -> (FrontMatter, String) {
             }
             match key.trim() {
                 "title" => fm.title = Some(value),
+                "navTitle" | "nav_title" => fm.nav_title = Some(value),
                 "seoTitle" | "seo_title" => fm.seo_title = Some(value),
                 "description" => fm.description = Some(value),
                 _ => {}
@@ -1992,6 +2004,7 @@ fn prepare_locale(
         rendered_docs.push(RenderedDoc {
             slug,
             title,
+            nav_title: front_matter.nav_title,
             description,
             seo_title: front_matter.seo_title,
             output_path,
@@ -2028,7 +2041,7 @@ fn prepare_locale(
                 listed.insert(slug.clone());
                 entries.push(NavEntryView {
                     slug: doc.slug.clone(),
-                    title: doc.title.clone(),
+                    title: doc.nav_label(),
                     url: doc.url.clone(),
                 });
             } else {
@@ -2052,7 +2065,7 @@ fn prepare_locale(
         if !listed.contains(&doc.slug) {
             unlisted.push(NavEntryView {
                 slug: doc.slug.clone(),
-                title: doc.title.clone(),
+                title: doc.nav_label(),
                 url: doc.url.clone(),
             });
         }
@@ -2078,7 +2091,7 @@ fn prepare_locale(
                 .iter()
                 .map(|doc| NavEntryView {
                     slug: doc.slug.clone(),
-                    title: doc.title.clone(),
+                    title: doc.nav_label(),
                     url: doc.url.clone(),
                 })
                 .collect(),
@@ -2423,7 +2436,7 @@ docs:
         .unwrap();
         fs::write(
             dir.join("docs/language.md"),
-            "---\ntitle: Language Reference\nseoTitle: Language Guide — DADL\ndescription: Language docs description\n---\n# Language Reference\n\n> **Note:** Read carefully.\n\n```mermaid\nflowchart TD\n  A --> B\n```\n\nBack to [overview](../README.md).\n",
+            "---\ntitle: Language Reference\nnavTitle: Language\nseoTitle: Language Guide — DADL\ndescription: Language docs description\n---\n# Language Reference\n\n> **Note:** Read carefully.\n\n```mermaid\nflowchart TD\n  A --> B\n```\n\nBack to [overview](../README.md).\n",
         )
         .unwrap();
         fs::write(
@@ -2433,7 +2446,7 @@ docs:
         .unwrap();
         fs::write(
             dir.join("docs/ru-RU/language.md"),
-            "# Справочник языка\n\nВернуться к [обзору](README.md).\n",
+            "---\nnav_title: Язык\n---\n# Справочник языка\n\nВернуться к [обзору](README.md).\n",
         )
         .unwrap();
         let model = r#"
@@ -2483,6 +2496,10 @@ docs:
                 .contains("<meta name=\"description\" content=\"Language docs description\">")
         );
         assert!(!en_language.contains("title: Language Reference"));
+        assert!(en_language.contains(
+            "<a href=\"/docs/language/\" class=\"active\" aria-current=\"page\">Language</a>"
+        ));
+        assert!(en_language.contains("<h1>Language Reference</h1>"));
         assert!(en_language.contains("<blockquote class=\"callout-note\">"));
         assert!(
             en_language.contains("<div class=\"mermaid\" data-mermaid-block=\"true\">flowchart TD")
@@ -2502,6 +2519,10 @@ docs:
         let ru_language = fs::read_to_string(out.join("docs/ru-RU/language/index.html")).unwrap();
         assert!(ru_language.contains("<html lang=\"ru-RU\" data-docs-locale=\"ru-RU\">"));
         assert!(ru_language.contains("<title>Справочник языка — Документация</title>"));
+        assert!(ru_language.contains(
+            "<a href=\"/docs/ru-RU/language/\" class=\"active\" aria-current=\"page\">Язык</a>"
+        ));
+        assert!(ru_language.contains("<a href=\"/docs/ru-RU/\">Обзор DADL</a>"));
         assert!(ru_language.contains("Поиск по документации"));
         assert!(ru_language.contains("На этой странице"));
         assert!(ru_language.contains("На главную"));
@@ -2515,11 +2536,16 @@ docs:
 
         let ru_overview = fs::read_to_string(out.join("docs/ru-RU/index.html")).unwrap();
         assert!(ru_overview.contains("href=\"/docs/ru-RU/language/\""));
+        assert!(ru_overview.contains("<a href=\"/docs/ru-RU/language/\">Язык</a>"));
+        assert!(ru_overview.contains(
+            "<a href=\"/docs/ru-RU/\" class=\"active\" aria-current=\"page\">Обзор DADL</a>"
+        ));
 
         let script = fs::read_to_string(out.join("docs/docs.js")).unwrap();
         assert!(script.contains("\"en-US\""));
         assert!(script.contains("\"ru-RU\""));
         assert!(script.contains("Справочник языка"));
+        assert!(script.contains("Language Reference"));
         assert!(script.contains("На главную"));
         assert!(script.contains("\"menu\":\"Menu\""));
         assert!(script.contains("\"menu\":\"Меню\""));
