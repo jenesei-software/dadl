@@ -247,8 +247,14 @@ cargo run -p dadl-runtime -- \
 ```
 
 The website renders `README.md` and every `docs/*.md` page at `/docs/:slug`
-(`overview` is the README), with sidebar navigation, per-page headings, and
-client-side routing for relative Markdown links.
+(`overview` is the README), with sidebar navigation, per-page headings, client-side
+routing for relative Markdown links, client-side docs search across titles/headings/body
+text, and lazy-rendered Mermaid diagrams (source text remains as fallback if rendering
+fails). Each route updates title/description/canonical/Open Graph/Twitter metadata in
+the browser, and `pnpm website:build` emits baked static route copies under
+`dist/docs/index.html` and `dist/docs/<slug>/index.html` for crawlers/social previews;
+set `DADL_SITE_URL` (for example `https://example.com`) at build time to make canonical
+and `og:url` values absolute.
 
 Build and serve the declarative website model instead:
 

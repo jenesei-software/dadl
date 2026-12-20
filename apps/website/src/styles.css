@@ -178,6 +178,88 @@ body {
   padding-right: 0.75rem;
 }
 
+.docs-search {
+  display: flex;
+  flex-direction: column;
+  gap: 0.3rem;
+  margin-bottom: 0.75rem;
+}
+
+.docs-search label {
+  font-size: 0.7rem;
+  text-transform: uppercase;
+  letter-spacing: 0.08em;
+  color: var(--muted);
+}
+
+.docs-search-field {
+  display: flex;
+  gap: 0.25rem;
+}
+
+.docs-search input {
+  min-width: 0;
+  flex: 1;
+  border: 1px solid var(--panel-border);
+  background: var(--code-bg);
+  color: var(--ink);
+  border-radius: 6px;
+  padding: 0.4rem 0.55rem;
+  font-size: 0.82rem;
+}
+
+.docs-search input:focus-visible {
+  outline: 1px solid var(--accent);
+  border-color: var(--accent);
+}
+
+.docs-search button {
+  border: 1px solid var(--panel-border);
+  background: transparent;
+  color: var(--muted);
+  border-radius: 6px;
+  padding: 0 0.45rem;
+  cursor: pointer;
+}
+
+.docs-search-results {
+  margin-bottom: 0.75rem;
+  padding-bottom: 0.75rem;
+  border-bottom: 1px solid var(--panel-border);
+}
+
+.docs-search-results ul {
+  list-style: none;
+  margin: 0;
+  padding: 0;
+  display: flex;
+  flex-direction: column;
+  gap: 0.4rem;
+}
+
+.docs-search-results a {
+  display: flex;
+  flex-direction: column;
+  gap: 0.15rem;
+}
+
+.docs-search-results strong {
+  color: var(--ink);
+  font-size: 0.82rem;
+}
+
+.docs-search-results span {
+  color: var(--muted);
+  font-size: 0.72rem;
+  line-height: 1.35;
+}
+
+.docs-search-empty {
+  margin: 0;
+  color: var(--muted);
+  font-size: 0.78rem;
+}
+
 .docs-sidebar nav {
   display: flex;
   flex-direction: column;
@@ -250,6 +332,33 @@ body {
 .markdown-body {
   max-width: 860px;
   font-size: 0.95rem;
+}
+
+.markdown-body .mermaid {
+  margin: 1.25rem 0;
+  padding: 0.75rem;
+  background: var(--code-bg);
+  border: 1px solid var(--panel-border);
+  border-radius: 8px;
+  overflow-x: auto;
+  white-space: pre-wrap;
+  font-family: ui-monospace, SFMono-Regular, Menlo, Consolas, monospace;
+  font-size: 0.82rem;
+}
+
+.markdown-body .mermaid[data-mermaid-state="rendered"] {
+  white-space: normal;
+  display: flex;
+  justify-content: center;
+}
+
+.markdown-body .mermaid svg {
+  max-width: 100%;
+  height: auto;
+}
+
+.markdown-body .mermaid[data-mermaid-state="error"] {
+  border-color: #b45309;
 }
 
 .markdown-body h1,

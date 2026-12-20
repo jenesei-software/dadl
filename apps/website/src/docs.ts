@@ -1,5 +1,6 @@
-import { marked } from "marked";
+import { Marked, Renderer } from "marked";
 import overviewSource from "../../../README.md?raw";
+import { extractDocDescription } from "./meta";
 
 const docModules = import.meta.glob("../../../docs/*.md", {
   query: "?raw",
@@ -10,6 +11,7 @@ const docModules = import.meta.glob("../../../docs/*.md", {
 export interface DocEntry {
   slug: string;
   title: string;
+  description: string;
   source: string;
 }
 
@@ -17,6 +19,14 @@ export interface HeadingEntry {
   id: string;
   text: string;
   level: 2 | 3;
+}
+
+export interface DocSearchResult {
+  slug: string;
+  title: string;
+  excerpt: string;
+  headingId?: string;
+  score: number;
 }
 
 function extractTitle(source: string, fallback: string): string {
@@ -35,6 +45,7 @@ const entries: DocEntry[] = [
   {
     slug: "overview",
     title: extractTitle(overviewSource, "Overview"),
+    description: extractDocDescription(overviewSource),
     source: overviewSource,
   },
   ...Object.entries(docModules)
@@ -43,6 +54,7 @@ const entries: DocEntry[] = [
       return {
         slug,
         title: extractTitle(source, titleFromSlug(slug)),
+        description: extractDocDescription(source),
         source,
       };
     })
@@ -122,12 +134,34 @@ export function extractHeadings(source: string): HeadingEntry[] {
   return headings;
 }
 
+function escapeHtml(value: string): string {
+  return value
+    .replace(/&/g, "&amp;")
+    .replace(/</g, "&lt;")
+    .replace(/>/g, "&gt;");
+}
+
+const defaultRenderer = new Renderer();
+const markdown = new Marked({
+  gfm: true,
+  breaks: false,
+  renderer: {
+    code(token) {
+      const language = (token.lang ?? "").trim().split(/\s+/)[0]?.toLowerCase();
+      if (language === "mermaid") {
+        return `<div class="mermaid" data-mermaid-block="true">${escapeHtml(token.text)}</div>`;
+      }
+      return defaultRenderer.code(token);
+    },
+  },
+});
+
 export function renderMarkdown(source: string): {
   html: string;
   headings: HeadingEntry[];
 } {
   const headings = extractHeadings(source);
-  const rawHtml = marked.parse(source, { gfm: true, breaks: false }) as string;
+  const rawHtml = markdown.parse(source, { async: false }) as string;
   let headingIndex = 0;
   const html = rawHtml.replace(
     /<h([23])>([\s\S]*?)<\/h\1>/g,
@@ -139,6 +173,84 @@ export function renderMarkdown(source: string): {
     },
   );
   return { html, headings };
+}
+
+export function searchableText(source: string): string {
+  return source
+    .replace(/```[^\n]*\n?/g, " ")
+    .replace(/!\[[^\]]*\]\([^)]*\)/g, " ")
+    .replace(/\[([^\]]+)\]\([^)]*\)/g, "$1")
+    .replace(/[`*_~>#|]/g, " ")
+    .replace(/\s+/g, " ")
+    .trim();
+}
+
+function excerptAround(text: string, terms: string[]): string {
+  const lower = text.toLowerCase();
+  let index = -1;
+  for (const term of terms) {
+    const found = lower.indexOf(term);
+    if (found >= 0 && (index < 0 || found < index)) {
+      index = found;
+    }
+  }
+  if (index < 0) {
+    return text.length > 160 ? `${text.slice(0, 157).trimEnd()}…` : text;
+  }
+  const start = Math.max(0, index - 60);
+  const end = Math.min(text.length, index + 110);
+  const prefix = start > 0 ? "…" : "";
+  const suffix = end < text.length ? "…" : "";
+  return `${prefix}${text.slice(start, end).trim()}${suffix}`;
+}
+
+export function searchDocs(query: string): DocSearchResult[] {
+  const terms = query
+    .toLowerCase()
+    .split(/\s+/)
+    .map((term) => term.trim())
+    .filter(Boolean);
+  if (terms.length === 0) return [];
+  const results: DocSearchResult[] = [];
+  for (const doc of docs) {
+    const title = doc.title.toLowerCase();
+    const headings = extractHeadings(doc.source);
+    const body = searchableText(doc.source);
+    const bodyLower = body.toLowerCase();
+    const headingMatches = headings.filter((heading) =>
+      terms.every((term) => heading.text.toLowerCase().includes(term)),
+    );
+    const haystack = `${title}\n${headings.map((h) => h.text).join("\n")}\n${bodyLower}`;
+    if (!terms.every((term) => haystack.includes(term))) continue;
+    let score = 0;
+    for (const term of terms) {
+      if (title.includes(term)) score += 12;
+      if (headings.some((heading) => heading.text.toLowerCase().includes(term))) {
+        score += 5;
+      }
+      let offset = bodyLower.indexOf(term);
+      while (offset >= 0) {
+        score += 1;
+        offset = bodyLower.indexOf(term, offset + term.length);
+      }
+    }
+    const matchedHeading =
+      headingMatches[0] ??
+      headings.find((heading) =>
+        terms.some((term) => heading.text.toLowerCase().includes(term)),
+      );
+    results.push({
+      slug: doc.slug,
+      title: doc.title,
+      excerpt: excerptAround(body, terms),
+      headingId: matchedHeading?.id,
+      score,
+    });
+  }
+  return results.sort(
+    (left, right) =>
+      right.score - left.score || left.slug.localeCompare(right.slug),
+  );
 }
 
 export function docSlugFromHref(href: string): string | null {

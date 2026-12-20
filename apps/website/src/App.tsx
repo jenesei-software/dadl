@@ -2,6 +2,14 @@ import { useEffect, useState } from "react";
 import type { MouseEvent as ReactMouseEvent } from "react";
 import { DocsPage } from "./DocsPage";
 import { LandingPage } from "./LandingPage";
+import { getDoc } from "./docs";
+import {
+  applyDocumentMeta,
+  docMeta,
+  docsIndexMeta,
+  landingMeta,
+  notFoundMeta,
+} from "./meta";
 
 type Route =
   | { kind: "landing" }
@@ -29,6 +37,34 @@ export function App() {
     window.addEventListener("popstate", onPopState);
     return () => window.removeEventListener("popstate", onPopState);
   }, []);
+
+  useEffect(() => {
+    const currentRoute = parseRoute(location);
+    if (currentRoute.kind === "landing") {
+      applyDocumentMeta(landingMeta());
+      return;
+    }
+    if (currentRoute.kind === "docs") {
+      if (!currentRoute.slug) {
+        applyDocumentMeta(docsIndexMeta());
+        return;
+      }
+      const doc = getDoc(currentRoute.slug);
+      if (doc) {
+        applyDocumentMeta(
+          docMeta({
+            slug: doc.slug,
+            title: doc.title,
+            description: doc.description,
+          }),
+        );
+      } else {
+        applyDocumentMeta(notFoundMeta(location));
+      }
+      return;
+    }
+    applyDocumentMeta(notFoundMeta(location));
+  }, [location]);
 
   const navigate = (to: string) => {
     const target = new URL(to, window.location.origin);

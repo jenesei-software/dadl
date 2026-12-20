@@ -1,8 +1,9 @@
 # Roadmap and Remaining Tasks
 
-Status snapshot after commit `4101edf` (runtime hardening, workflow guards/audit, and
-permission/computed query pushdown are implemented). This file is the working backlog;
-behavior changes still start as OpenSpec `sdd-loop` changes before implementation.
+Status snapshot after the latest website experience work (runtime hardening, workflow
+guards/audit, schema/query/computed pushdown, plugin architecture, and runtime/security
+items are implemented). This file is the working backlog; behavior changes still start
+as OpenSpec `sdd-loop` changes before implementation.
 
 ## Declarative landing task (new north-star slice)
 
@@ -97,7 +98,7 @@ manifests, resolving to a static `dist/` that matches the current site one-to-on
 | X-01 | Studio multi-file workspace, save-to-disk, LSP/autocomplete, breakpoint debugger | Current editor validates/evals in API |
 | X-02 | Authenticated `/api/dev/*`, runtime model watcher/hot reload | Complete: optional `--dev-token`/`DADL_DEV_TOKEN` bearer auth on disabled-by-default `/api/dev/*` (`add-dev-endpoint-auth`); `Runtime::reload_model` + file watcher (`--watch-model`, `--watch-model-interval-seconds`, `dadl dev --watch`) with schema/computed hot reload and weak-ref polling (`add-runtime-model-hot-reload`) |
 | X-03 | Web runtime themes/custom components/nested layouts/token UI/permission hints | Current views table/form/card |
-| X-04 | Website SSR/SEO/OG/social previews, docs search, Mermaid diagram rendering | Current website is static SPA; Mermaid shows as code |
+| X-04 | Website SSR/SEO/OG/social previews, docs search, Mermaid diagram rendering | Implemented in `enhance-website-docs-experience`: per-route title/description/canonical/Open Graph/Twitter metadata in SPA, build-emitted static route HTML with baked metadata (`dist/docs/**`), client-side docs search with excerpts/navigation, and lazy Mermaid rendering with dark theme/fallback source; full article HTML SSR and declarative-site plugin parity for these enhancements remain optional follow-ups |
 | X-05 | Deployment/CI for website (GitHub Pages/static host) and browser E2E suite | Complete: CI/static deploy in `add-website-ci`, web runtime Playwright E2E in `add-web-runtime-browser-e2e`, and CI web job installs Playwright Chromium + runs E2E (`wire-ci-e2e-tls`) alongside Rust/PostgreSQL/TLS/website parity/artifact jobs |
 
 ### Documentation / verification follow-ups (P2)
