@@ -260,8 +260,14 @@ When no explicit `id` is declared, identifiers remain name-derived:
 
 A name-only change to an element without an explicit id still changes its derived id
 and MUST be treated as drop/add, i.e. destructive requiring explicit opt-in; there is
-no heuristic auto-rename. Automatic planner diff/rename execution and migration of
-already-created name-derived schemas remain follow-up work.
+no heuristic auto-rename. Planner/adapters implement stable-id rename execution:
+`RenameEntity`/`RenameField` additive changes preserve data (memory remaps table/record
+fields; PostgreSQL executes transactional `ALTER TABLE ... RENAME`/`RENAME COLUMN`
+and updates `_dadl.schema_objects` physical names). Coverage is exercised by memory
+planner tests (`crates/dadl-data/tests/schema_planner.rs`) and PostgreSQL planner
+conformance (`crates/dadl-data-postgres/tests/postgres_conformance.rs`). Automatic
+adoption/migration of already-created name-derived schemas to explicit ids remains
+follow-up work; index names after column/table renames remain valid but are not renamed.
 
 ## 7. Schema planning and migrations
 
@@ -394,8 +400,10 @@ The logical port and adapters implemented so far:
 Planned/remaining follow-ups:
 
 1. **`add-rename-stable-identifiers`** — implemented in the DADL language/Application
-   Model (`id` property on entities/fields); schema-planner rename execution remains a
-   follow-up.
+   Model (`id` property on entities/fields) and in schema-planner/adapter rename
+   execution (memory + PostgreSQL conformance tests); remaining gap: adopting
+   already-created name-derived schemas to explicit ids and optional index renaming on
+   physical renames.
 2. **`implement-data-engine-port`** — implemented in `crates/dadl-data`.
 3. **`implement-postgres-data-adapter`** — implemented in `crates/dadl-data-postgres`;
    automatic schema planner (`SchemaPlanner` in `dadl-data`), rename/additive alteration
@@ -430,8 +438,9 @@ Planned/remaining follow-ups:
    `dadl inspect`/`graph`/`eval`/`init` CLI commands and templates
    (`docs/devtools.md`), local `/api/dev/*` runtime endpoints, and DADL Studio React
    editor with live validation, inspector, dependency graph viewer, and expression
-   debugger (`docs/studio.md`). Browser save/multi-file workspace, HTTP LSP, and
-   authenticated dev endpoints remain follow-ups.
+   debugger (`docs/studio.md`). Optional bearer auth for dev endpoints is implemented
+   (`add-dev-endpoint-auth`); browser save/multi-file workspace, HTTP LSP, and model
+   watcher/hot reload remain follow-ups.
 8. **Production runtime hardening** — signed HMAC bearer-token authentication
    (dadl token), /api/dev/* disabled by default (--dev-endpoints), CORS allowlist,
    global rate limiting, and PostgreSQL connection pool/reconnect/TLS
