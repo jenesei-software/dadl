@@ -1,6 +1,8 @@
 //! Lightweight in-process runtime metrics rendered as Prometheus text.
 
 use dadl_data::PoolStats;
+use std::collections::BTreeMap;
+use std::sync::Mutex;
 use std::sync::atomic::{AtomicU64, Ordering};
 use std::time::Duration;
 
@@ -14,6 +16,7 @@ pub(crate) struct Metrics {
     duration_nanos_total: AtomicU64,
     entity_operation_ok: [AtomicU64; 6],
     entity_operation_error: [AtomicU64; 6],
+    policy_decisions: Mutex<BTreeMap<(String, String, String), u64>>,
 }
 
 impl Default for Metrics {
@@ -25,6 +28,7 @@ impl Default for Metrics {
             duration_nanos_total: AtomicU64::new(0),
             entity_operation_ok: std::array::from_fn(|_| AtomicU64::new(0)),
             entity_operation_error: std::array::from_fn(|_| AtomicU64::new(0)),
+            policy_decisions: Mutex::new(BTreeMap::new()),
         }
     }
 }
@@ -57,6 +61,16 @@ impl Metrics {
             &self.entity_operation_error
         };
         counters[index].fetch_add(1, Ordering::Relaxed);
+    }
+
+    pub(crate) fn record_policy_decision(&self, entity: &str, action: &str, result: &str) {
+        let mut counters = self
+            .policy_decisions
+            .lock()
+            .unwrap_or_else(|poisoned| poisoned.into_inner());
+        *counters
+            .entry((entity.to_string(), action.to_string(), result.to_string()))
+            .or_insert(0) += 1;
     }
 
     pub(crate) fn render(&self, pool: Option<PoolStats>) -> String {
@@ -93,6 +107,23 @@ impl Metrics {
                 "dadl_entity_operations_total{{operation=\"{operation}\",result=\"error\"}} {}\n",
                 self.entity_operation_error[index].load(Ordering::Relaxed)
             ));
+        }
+        output.push_str(
+            "# HELP dadl_policy_decisions_total Permission authorization decisions by entity/action/outcome\n\
+             # TYPE dadl_policy_decisions_total counter\n",
+        );
+        {
+            let counters = self
+                .policy_decisions
+                .lock()
+                .unwrap_or_else(|poisoned| poisoned.into_inner());
+            for ((entity, action, result), count) in counters.iter() {
+                let entity = entity.replace('\\', "\\\\").replace('"', "\\\"");
+                let action = action.replace('\\', "\\\\").replace('"', "\\\"");
+                output.push_str(&format!(
+                    "dadl_policy_decisions_total{{entity=\"{entity}\",action=\"{action}\",result=\"{result}\"}} {count}\n"
+                ));
+            }
         }
         let pool = pool.unwrap_or_default();
         let in_use = pool.size.saturating_sub(pool.available);

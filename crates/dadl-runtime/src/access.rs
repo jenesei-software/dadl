@@ -43,6 +43,25 @@ pub(crate) async fn authorize(
     entity: &str,
     action: PermissionAction,
 ) -> Result<Option<Authorization>, ApiError> {
+    let permissions_enabled = runtime.model().permissions.is_some();
+    let result = authorize_inner(runtime, storage, headers, entity, action).await;
+    if permissions_enabled {
+        let outcome = if result.is_ok() { "allowed" } else { "denied" };
+        runtime
+            .inner
+            .metrics
+            .record_policy_decision(entity, action.as_name(), outcome);
+    }
+    result
+}
+
+async fn authorize_inner(
+    runtime: &Runtime,
+    storage: &mut dyn StoragePort,
+    headers: &HeaderMap,
+    entity: &str,
+    action: PermissionAction,
+) -> Result<Option<Authorization>, ApiError> {
     let actor_id = resolve_actor_id(runtime, storage, headers).await?;
     let model = runtime.model();
     let Some(permissions) = model.permissions.as_ref() else {

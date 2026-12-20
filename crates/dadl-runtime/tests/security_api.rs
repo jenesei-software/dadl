@@ -671,6 +671,43 @@ async fn metrics_endpoint_reports_request_counters() {
 }
 
 #[tokio::test]
+async fn metrics_report_policy_decisions() {
+    let (runtime, admin_id) = seeded_issue_tracker_runtime(SecurityOptions::default()).await;
+    let app = runtime.router();
+    let actor_header = admin_id.to_string();
+    let (status, _, _) = send(
+        &app,
+        Method::GET,
+        "/api/entities/issue",
+        &[("x-dadl-actor", &actor_header)],
+        None,
+    )
+    .await;
+    assert_eq!(status, StatusCode::OK);
+    let (status, _, _) = send(&app, Method::GET, "/api/entities/issue", &[], None).await;
+    assert_eq!(status, StatusCode::UNAUTHORIZED);
+
+    let (status, _, body) = get_text(&app, "/metrics").await;
+    assert_eq!(status, StatusCode::OK);
+    assert_eq!(
+        metric_labeled(
+            &body,
+            "dadl_policy_decisions_total{entity=\"issue\",action=\"read\",result=\"allowed\"}"
+        ),
+        1.0,
+        "{body}"
+    );
+    assert_eq!(
+        metric_labeled(
+            &body,
+            "dadl_policy_decisions_total{entity=\"issue\",action=\"read\",result=\"denied\"}"
+        ),
+        1.0,
+        "{body}"
+    );
+}
+
+#[tokio::test]
 async fn dev_endpoints_require_configured_bearer_token() {
     let runtime = minimal_runtime(SecurityOptions {
         dev_endpoints: true,

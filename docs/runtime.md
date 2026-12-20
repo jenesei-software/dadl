@@ -332,6 +332,9 @@ with per-process HTTP observability counters:
 - `dadl_storage_pool_connections{state="available|in_use|max"}` and
   `dadl_storage_pool_waiting_requests` — `StoragePort::pool_stats()` gauges
   (PostgreSQL deadpool status; zeros for adapters without a pool);
+- `dadl_policy_decisions_total{entity,action,result="allowed|denied"}` — permission
+  authorization decisions for permissions-enabled models (per-row storage query
+  filtering is not counted per row);
 - `dadl_build_info{runtime_version="..."} 1`.
 
 Metrics are in-memory and reset on restart; `/metrics` is open (like `/health` and
