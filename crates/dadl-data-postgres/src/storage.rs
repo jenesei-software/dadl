@@ -15,7 +15,7 @@ use dadl_data::{
 use dadl_model::{ApplicationModel, DefaultValue, EntityModel, FieldModel, FieldType};
 use serde_json::Value;
 use sha2::{Digest, Sha256};
-use std::collections::{BTreeMap, BTreeSet};
+use std::collections::{BTreeMap, BTreeSet, VecDeque};
 use std::time::Duration;
 use tokio_postgres::Row;
 use tokio_postgres::config::SslMode;
@@ -935,6 +935,124 @@ impl PostgresStorage {
         Ok(tables)
     }
 
+    async fn load_materialized_inputs_for(
+        &self,
+        client: &tokio_postgres::Client,
+        model: &ApplicationModel,
+        seeds: &BTreeSet<(String, Uuid)>,
+    ) -> Result<BTreeMap<String, BTreeMap<Uuid, Record>>, DataError> {
+        let mut reverse_edges: BTreeMap<String, Vec<(String, String)>> = BTreeMap::new();
+        for (entity_name, entity_model) in &model.entities {
+            for (field_name, field) in &entity_model.fields {
+                if field.is_computed() || field.field_type != FieldType::Reference {
+                    continue;
+                }
+                if let Some(target) = &field.target {
+                    reverse_edges
+                        .entry(target.clone())
+                        .or_default()
+                        .push((entity_name.clone(), field_name.clone()));
+                }
+            }
+        }
+
+        let mut affected = BTreeSet::new();
+        let mut queue: VecDeque<(String, Uuid)> = VecDeque::new();
+        for seed in seeds {
+            if model.entities.contains_key(&seed.0) && affected.insert(seed.clone()) {
+                queue.push_back(seed.clone());
+            }
+        }
+        while let Some((entity_name, record_id)) = queue.pop_front() {
+            let Some(edges) = reverse_edges.get(&entity_name) else {
+                continue;
+            };
+            for (child_entity, field_name) in edges {
+                let Some(child_model) = model.entities.get(child_entity) else {
+                    continue;
+                };
+                if !child_model.fields.contains_key(field_name) {
+                    continue;
+                }
+                let sql = format!(
+                    "SELECT {}::text FROM {}.{} WHERE {} = $1::text::uuid",
+                    quote_ident("_id"),
+                    quote_ident(&self.schema_name),
+                    quote_ident(child_entity),
+                    quote_ident(field_name)
+                );
+                let id_text = record_id.to_string();
+                let rows = client
+                    .query(&sql, &[&id_text])
+                    .await
+                    .map_err(map_pg_error)?;
+                for row in rows {
+                    let child_id_text: String = row.try_get(0).map_err(map_pg_error)?;
+                    let child_id = Uuid::parse_str(&child_id_text).map_err(|error| {
+                        DataError::AdapterFailure {
+                            message: format!("invalid uuid `{child_id_text}`: {error}"),
+                        }
+                    })?;
+                    let key = (child_entity.clone(), child_id);
+                    if affected.insert(key.clone()) {
+                        queue.push_back(key);
+                    }
+                }
+            }
+        }
+
+        let mut needed = affected;
+        let mut pending: VecDeque<(String, Uuid)> = needed.iter().cloned().collect();
+        let mut tables: BTreeMap<String, BTreeMap<Uuid, Record>> = BTreeMap::new();
+        while !pending.is_empty() {
+            let mut groups: BTreeMap<String, Vec<Uuid>> = BTreeMap::new();
+            for (entity_name, record_id) in pending.drain(..) {
+                groups.entry(entity_name).or_default().push(record_id);
+            }
+            for (entity_name, ids) in groups {
+                let Some(entity_model) = model.entities.get(&entity_name) else {
+                    continue;
+                };
+                let sql = format!(
+                    "SELECT {} FROM {}.{} WHERE {} = ANY($1::text[]::uuid[])",
+                    select_columns(entity_model),
+                    quote_ident(&self.schema_name),
+                    quote_ident(&entity_name),
+                    quote_ident("_id")
+                );
+                let id_texts: Vec<String> = ids.iter().map(Uuid::to_string).collect();
+                let rows = client
+                    .query(&sql, &[&id_texts])
+                    .await
+                    .map_err(map_pg_error)?;
+                for row in &rows {
+                    let record = row_to_record(row, entity_model)?;
+                    for (field_name, field_model) in &entity_model.fields {
+                        if field_model.is_computed()
+                            || field_model.field_type != FieldType::Reference
+                        {
+                            continue;
+                        }
+                        let Some(target) = field_model.target.as_ref() else {
+                            continue;
+                        };
+                        if let Some(DataValue::Uuid(target_id)) = record.fields.get(field_name) {
+                            let key = (target.clone(), *target_id);
+                            if model.entities.contains_key(target) && needed.insert(key.clone()) {
+                                pending.push_back(key);
+                            }
+                        }
+                    }
+                    tables
+                        .entry(entity_name.clone())
+                        .or_default()
+                        .insert(record.id, record);
+                }
+            }
+        }
+        Ok(tables)
+    }
+
     async fn apply_materialized_values(
         &self,
         client: &tokio_postgres::Client,
@@ -1002,7 +1120,9 @@ impl PostgresStorage {
         if !has_materialized || seeds.is_empty() {
             return Ok(());
         }
-        let tables = self.load_all_tables(client, model).await?;
+        let tables = self
+            .load_materialized_inputs_for(client, model, seeds)
+            .await?;
         let computed = dadl_data::evaluate_materialized_fields_for_records(model, &tables, seeds)?;
         self.apply_materialized_values(client, model, computed)
             .await

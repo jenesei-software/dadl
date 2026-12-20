@@ -2096,3 +2096,167 @@ async fn postgres_maintenance_lock_is_exclusive_until_transaction_ends() {
     );
     after.rollback_transaction().await.unwrap();
 }
+
+#[tokio::test]
+async fn postgres_materialized_nested_chain_targeted_refresh() {
+    let url = match std::env::var("DADL_TEST_DATABASE_URL") {
+        Ok(value) if !value.trim().is_empty() => value,
+        _ => {
+            eprintln!(
+                "skipping postgres nested materialized test: DADL_TEST_DATABASE_URL is not set"
+            );
+            return;
+        }
+    };
+    let app_id = format!("pn-{}", Uuid::new_v4().simple());
+    let mut team_name = field("field:team.name", FieldType::String);
+    team_name.required = true;
+    let mut user_name = field("field:user.name", FieldType::String);
+    user_name.required = true;
+    let mut user_team = field("field:user.team", FieldType::Reference);
+    user_team.target = Some("team".to_string());
+    let mut task_title = field("field:task.title", FieldType::String);
+    task_title.required = true;
+    let mut task_owner = field("field:task.owner", FieldType::Reference);
+    task_owner.target = Some("user".to_string());
+    let mut team_label = field("field:task.team_label", FieldType::String);
+    team_label.computed = Some("coalesce(owner.team.name, \"No team\")".to_string());
+    team_label.materialized = true;
+    let model = ApplicationModel {
+        version: 1,
+        application: ApplicationMeta {
+            id: app_id.clone(),
+            name: "Postgres Nested Materialized".to_string(),
+        },
+        entities: BTreeMap::from([
+            (
+                "team".to_string(),
+                entity("team", vec![("name", team_name)]),
+            ),
+            (
+                "user".to_string(),
+                entity("user", vec![("name", user_name), ("team", user_team)]),
+            ),
+            (
+                "task".to_string(),
+                entity(
+                    "task",
+                    vec![
+                        ("title", task_title),
+                        ("owner", task_owner),
+                        ("team_label", team_label),
+                    ],
+                ),
+            ),
+        ]),
+        permissions: None,
+        workflows: BTreeMap::new(),
+        views: None,
+
+        plugins: Vec::new(),
+        plugin_lock: None,
+    };
+    let mut storage = PostgresStorage::connect(&url, &app_id).await.unwrap();
+    storage
+        .apply_schema_plan(SchemaPlanner::plan(None, &model), ApplyOptions::default())
+        .await
+        .unwrap();
+    storage.begin_transaction().await.unwrap();
+    let team = storage
+        .insert(
+            "team",
+            NewRecord::new(fields(vec![(
+                "name",
+                DataValue::String("Core".to_string()),
+            )])),
+        )
+        .await
+        .unwrap();
+    let user = storage
+        .insert(
+            "user",
+            NewRecord::new(fields(vec![
+                ("name", DataValue::String("Alice".to_string())),
+                ("team", DataValue::Uuid(team.id)),
+            ])),
+        )
+        .await
+        .unwrap();
+    let task = storage
+        .insert(
+            "task",
+            NewRecord::new(fields(vec![
+                ("title", DataValue::String("Ship".to_string())),
+                ("owner", DataValue::Uuid(user.id)),
+            ])),
+        )
+        .await
+        .unwrap();
+    let unrelated = storage
+        .insert(
+            "task",
+            NewRecord::new(fields(vec![(
+                "title",
+                DataValue::String("Other".to_string()),
+            )])),
+        )
+        .await
+        .unwrap();
+    assert_eq!(
+        task.fields.get("team_label"),
+        Some(&DataValue::String("Core".to_string()))
+    );
+    storage.commit_transaction().await.unwrap();
+
+    let client = raw_client(&url).await;
+    let schema: String = client
+        .query_one(
+            "SELECT schema_name FROM _dadl.applications WHERE app_id = $1",
+            &[&app_id],
+        )
+        .await
+        .unwrap()
+        .get(0);
+    client
+        .execute(
+            &format!(
+                "UPDATE {}.task SET team_label = 'STALE' WHERE _id = $1::text::uuid",
+                schema
+            ),
+            &[&unrelated.id.to_string()],
+        )
+        .await
+        .unwrap();
+
+    storage.begin_transaction().await.unwrap();
+    storage
+        .update(
+            "team",
+            team.id,
+            1,
+            RecordPatch::new(fields(vec![(
+                "name",
+                DataValue::String("Platform".to_string()),
+            )])),
+        )
+        .await
+        .unwrap();
+    storage.commit_transaction().await.unwrap();
+    let refreshed = storage.get("task", task.id).await.unwrap().unwrap();
+    assert_eq!(
+        refreshed.fields.get("team_label"),
+        Some(&DataValue::String("Platform".to_string()))
+    );
+    let unrelated_row = client
+        .query_one(
+            &format!(
+                "SELECT team_label::text FROM {}.task WHERE _id = $1::text::uuid",
+                schema
+            ),
+            &[&unrelated.id.to_string()],
+        )
+        .await
+        .unwrap();
+    let unrelated_label: Option<String> = unrelated_row.get(0);
+    assert_eq!(unrelated_label.as_deref(), Some("STALE"));
+}

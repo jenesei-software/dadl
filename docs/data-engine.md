@@ -436,9 +436,9 @@ Rules:
   active model (including intermediate entities without materialized fields for nested
   chains): mutations seed the changed record, compute the transitive affected set, and
   persist only affected rows inside the transaction (migrations still backfill all
-  rows). PostgreSQL currently loads a table snapshot for expression resolution while
-  updating only affected rows; eliminating the snapshot read is a future performance
-  optimization.
+  rows). PostgreSQL targeted writes query reverse edges for affected records and load
+  only affected plus transitively referenced forward target rows by id batch instead of
+  loading full entity table snapshots.
 - Deletes/reference target changes recompute or null affected dependent records before
   commit; no stale materialized field is observable after commit (deleting referenced
   records remains blocked by storage FK/restrict checks).
@@ -464,15 +464,17 @@ Rules:
 #### 8.4.5 Implementation and test contract
 
 The implementation is covered by model/analyzer/planner tests, memory conformance
-tests (`crates/dadl-data/tests/materialized_fields.rs`), PostgreSQL conformance test
-`postgres_materialized_computed_fields_recompute_and_backfill`, and runtime API test
+tests (`crates/dadl-data/tests/materialized_fields.rs`), PostgreSQL conformance tests
+`postgres_materialized_computed_fields_recompute_and_backfill` and
+`postgres_materialized_nested_chain_targeted_refresh`, and runtime API test
 `materialized_computed_fields_stay_out_of_api_fields_and_refresh`. Mutations use
 targeted reverse-reference invalidation (`evaluate_materialized_fields_for_records`)
-so unrelated rows are not rewritten (verified by an untouched sentinel row test),
-nested reference chains invalidate downstream dependents, and PostgreSQL materialized
-filter/sort pushdown reads the stored physical column. Migrations still recompute all
-rows for backfill. Runtime record JSON omits materialized computed columns from
-`fields` and returns them under `computed`.
+and PostgreSQL targeted input loading so unrelated rows are not read/rewritten
+(verified by an untouched sentinel row test), nested reference chains invalidate
+downstream dependents, and PostgreSQL materialized filter/sort pushdown reads the
+stored physical column. Migrations still recompute all rows for backfill. Runtime
+record JSON omits materialized computed columns from `fields` and returns them under
+`computed`.
 
 ## 9. Follow-up changes and implementation status
 
