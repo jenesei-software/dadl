@@ -12,6 +12,7 @@
     "website:dev": "pnpm --dir apps/website dev",
     "website:build": "pnpm --dir apps/website build",
     "website:test": "pnpm --dir apps/website test",
-    "website:parity": "pnpm --dir apps/website parity"
+    "website:parity": "pnpm --dir apps/website parity",
+    "website:build:dadl": "cargo run -p dadl-cli -- build examples/website/dadl.yaml --out dist-site --format json"
   }
 }

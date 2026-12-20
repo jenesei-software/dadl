@@ -98,7 +98,7 @@ manifests, resolving to a static `dist/` that matches the current site one-to-on
 | X-02 | Authenticated `/api/dev/*`, runtime model watcher/hot reload | Auth partially done in `add-dev-endpoint-auth` (optional `--dev-token`/`DADL_DEV_TOKEN` bearer on `/api/dev/*`; dev endpoints disabled by default); runtime model watcher/hot reload remains follow-up |
 | X-03 | Web runtime themes/custom components/nested layouts/token UI/permission hints | Current views table/form/card |
 | X-04 | Website SSR/SEO/OG/social previews, docs search, Mermaid diagram rendering | Current website is static SPA; Mermaid shows as code |
-| X-05 | Deployment/CI for website (GitHub Pages/static host) and browser E2E suite | Build output exists; hosting pipeline not set |
+| X-05 | Deployment/CI for website (GitHub Pages/static host) and browser E2E suite | CI/static deploy done in `add-website-ci` (`website:build:dadl` -> `dist-site`, GitHub Actions Rust+PostgreSQL+frontend+parity+artifact, Pages workflow with root/custom-domain caveat); browser E2E suite remains follow-up |
 
 ### Documentation / verification follow-ups (P2)
 
