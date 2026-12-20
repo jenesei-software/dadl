@@ -792,6 +792,122 @@ fn planner_model(app_id: &str, version: u32) -> ApplicationModel {
 }
 
 #[tokio::test]
+async fn postgres_reference_columns_have_indexes() {
+    let url = match std::env::var("DADL_TEST_DATABASE_URL") {
+        Ok(value) if !value.trim().is_empty() => value,
+        _ => {
+            eprintln!("skipping postgres reference index test: DADL_TEST_DATABASE_URL is not set");
+            return;
+        }
+    };
+    let app_id = format!("idx-{}", Uuid::new_v4().simple());
+    let mut storage = PostgresStorage::connect(&url, &app_id)
+        .await
+        .expect("connect postgres adapter");
+    let schema = storage.schema_name().to_string();
+    let raw = raw_client(&url).await;
+
+    let role_ref = {
+        let mut role = field("field:user_role", FieldType::Reference);
+        role.target = Some("role".to_string());
+        role
+    };
+    let mut v1 = ApplicationModel {
+        version: 1,
+        application: ApplicationMeta {
+            id: app_id.clone(),
+            name: "Reference Index Test".to_string(),
+        },
+        entities: BTreeMap::from([
+            (
+                "role".to_string(),
+                entity(
+                    "role-core",
+                    vec![("name", field("field:role_name", FieldType::String))],
+                ),
+            ),
+            (
+                "user".to_string(),
+                entity("user-core", vec![("role", role_ref.clone())]),
+            ),
+        ]),
+        permissions: None,
+        workflows: BTreeMap::new(),
+        views: None,
+    };
+    storage
+        .apply_schema_plan(SchemaPlanner::plan(None, &v1), ApplyOptions::default())
+        .await
+        .unwrap();
+
+    let index_defs: Vec<String> = raw
+        .query(
+            "SELECT indexdef::text FROM pg_indexes \
+             WHERE schemaname = $1::text AND tablename = 'user'",
+            &[&schema],
+        )
+        .await
+        .unwrap()
+        .into_iter()
+        .map(|row| row.get(0))
+        .collect();
+    assert!(
+        index_defs
+            .iter()
+            .any(|definition| definition.contains("(role)") || definition.contains("(\"role\")")),
+        "expected reference index on user.role, got {index_defs:?}"
+    );
+
+    // Adding a reference field in v2 also creates its index.
+    v1.version = 2;
+    let backup_role = {
+        let mut field_model = field("field:user_backup_role", FieldType::Reference);
+        field_model.target = Some("role".to_string());
+        field_model
+    };
+    v1.entities
+        .get_mut("user")
+        .unwrap()
+        .fields
+        .insert("backup_role".to_string(), backup_role);
+    let plan_v2 = SchemaPlanner::plan(
+        Some(&{
+            let mut previous = v1.clone();
+            previous.version = 1;
+            previous
+                .entities
+                .get_mut("user")
+                .unwrap()
+                .fields
+                .remove("backup_role");
+            previous
+        }),
+        &v1,
+    );
+    storage
+        .apply_schema_plan(plan_v2, ApplyOptions::default())
+        .await
+        .unwrap();
+    let index_defs: Vec<String> = raw
+        .query(
+            "SELECT indexdef::text FROM pg_indexes \
+             WHERE schemaname = $1::text AND tablename = 'user'",
+            &[&schema],
+        )
+        .await
+        .unwrap()
+        .into_iter()
+        .map(|row| row.get(0))
+        .collect();
+    assert!(
+        index_defs
+            .iter()
+            .any(|definition| definition.contains("backup_role")),
+        "expected reference index on user.backup_role, got {index_defs:?}"
+    );
+}
+
+#[tokio::test]
 async fn postgres_schema_planner_conformance() {
     let url = match std::env::var("DADL_TEST_DATABASE_URL") {
         Ok(value) if !value.trim().is_empty() => value,

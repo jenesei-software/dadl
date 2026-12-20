@@ -1,7 +1,7 @@
 use crate::ddl::{
     add_column_sql, add_enum_check_sql, add_foreign_key_sql, add_unique_constraint_sql,
-    create_table_sql, default_literal, drop_column_sql, drop_constraint_sql, drop_table_sql,
-    pg_type, quote_ident, schema_name_for_app,
+    create_reference_index_sql, create_table_sql, default_literal, drop_column_sql,
+    drop_constraint_sql, drop_table_sql, pg_type, quote_ident, schema_name_for_app,
 };
 use crate::options::{PostgresOptions, PostgresTlsMode};
 use crate::sql::{build_query, decode_value, encode_parameter, select_columns};
@@ -646,6 +646,14 @@ impl PostgresStorage {
                                 ),
                             });
                         }
+                    }
+                    if field_model.field_type == FieldType::Reference
+                        && field_model.target.is_some()
+                    {
+                        client
+                            .batch_execute(&create_reference_index_sql(schema, entity, field))
+                            .await
+                            .map_err(map_pg_error)?;
                     }
                 }
             }

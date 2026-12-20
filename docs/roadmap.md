@@ -75,7 +75,7 @@ manifests, resolving to a static `dist/` that matches the current site one-to-on
 |---|---|---|
 | D-01 | Concurrent runtime storage sessions / remove single storage mutex bottleneck | Done in `add-storage-sessions` (`StoragePort::open_session`, PostgreSQL per-request sessions over pool; InMemory exclusive fallback) |
 | D-02 | Computed-field materialization design (explicit declaration, column, invalidation) | Virtual evaluation exists; materialization unsupported |
-| D-03 | Query index/performance planning and query pushdown coverage for field-level rules | Postgres query pushdown exists; indexes/field masking pushdown optional |
+| D-03 | Query index/performance planning and query pushdown coverage for field-level rules | Reference-column indexes done in `add-reference-indexes` (automatic deterministic Postgres indexes on reference fields); computed/policy query pushdown already done; field-masking SELECT pushdown remains optional follow-up |
 | D-04 | Real TLS-enabled PostgreSQL integration test environment for `verify-full` | Local test DB currently `ssl=off`; non-downgrade tested |
 | D-05 | Schema migration/backfill UI + configurable destructive/backfill plans outside library startup | Done in `add-migrate-cli` (`dadl migrate` preview/apply with `--dry-run`, `--allow-destructive`, repeatable `--backfill`, pool/TLS options; interactive Studio UI remains future) |
 | D-06 | Stable-identity rename execution review/coverage gaps in docs | Verify remaining follow-ups in `docs/data-engine.md` |

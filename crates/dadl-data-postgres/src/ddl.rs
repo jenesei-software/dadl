@@ -108,6 +108,17 @@ pub fn column_definition(name: &str, field: &FieldModel) -> String {
     definition
 }
 
+pub fn create_reference_index_sql(schema: &str, entity_name: &str, field_name: &str) -> String {
+    let name = constraint_name("idx", &[entity_name, field_name]);
+    format!(
+        "CREATE INDEX IF NOT EXISTS {} ON {}.{} ({})",
+        quote_ident(&name),
+        quote_ident(schema),
+        quote_ident(entity_name),
+        quote_ident(field_name)
+    )
+}
+
 pub fn create_table_sql(schema: &str, entity_name: &str, entity: &EntityModel) -> String {
     let mut columns = vec![
         format!("{} uuid PRIMARY KEY", quote_ident("_id")),
@@ -117,18 +128,27 @@ pub fn create_table_sql(schema: &str, entity_name: &str, entity: &EntityModel) -
             quote_ident("_extra")
         ),
     ];
+    let mut indexes = Vec::new();
     for (name, field) in &entity.fields {
         if field.is_computed() {
             continue;
         }
         columns.push(column_definition(name, field));
+        if field.field_type == FieldType::Reference && field.target.is_some() {
+            indexes.push(create_reference_index_sql(schema, entity_name, name));
+        }
     }
-    format!(
+    let mut sql = format!(
         "CREATE TABLE {}.{} ({})",
         quote_ident(schema),
         quote_ident(entity_name),
         columns.join(", ")
-    )
+    );
+    for index in indexes {
+        sql.push_str("; ");
+        sql.push_str(&index);
+    }
+    sql
 }
 
 pub fn add_column_sql(
@@ -137,12 +157,17 @@ pub fn add_column_sql(
     field_name: &str,
     field: &FieldModel,
 ) -> String {
-    format!(
+    let mut sql = format!(
         "ALTER TABLE {}.{} ADD COLUMN {}",
         quote_ident(schema),
         quote_ident(entity_name),
         column_definition(field_name, field)
-    )
+    );
+    if field.field_type == FieldType::Reference && field.target.is_some() {
+        sql.push_str("; ");
+        sql.push_str(&create_reference_index_sql(schema, entity_name, field_name));
+    }
+    sql
 }
 
 pub fn add_foreign_key_sql(
@@ -365,5 +390,16 @@ mod tests {
             "ALTER TABLE \"s\".\"issue\" DROP COLUMN \"title\""
         );
         assert_eq!(drop_table_sql("s", "issue"), "DROP TABLE \"s\".\"issue\"");
+    }
+
+    #[test]
+    fn creates_reference_indexes() {
+        let mut assignee = field(FieldType::Reference);
+        assignee.target = Some("user".to_string());
+        let sql = add_column_sql("s", "issue", "assignee", &assignee);
+        assert!(sql.contains("CREATE INDEX IF NOT EXISTS \"idx_issue_assignee\""));
+        assert!(sql.contains("ON \"s\".\"issue\" (\"assignee\")"));
+        let title = field(FieldType::String);
+        assert!(!add_column_sql("s", "issue", "title", &title).contains("CREATE INDEX"));
     }
 }

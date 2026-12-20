@@ -381,6 +381,10 @@ The logical port and adapters implemented so far:
   PostgreSQL DDL mapping, safe schema-plan application with migration history/model
   activation, transactional CRUD/queries, PostgreSQL SQLSTATE error mapping, and
   env-gated conformance/pool tests against real PostgreSQL (`DADL_TEST_DATABASE_URL`).
+  PostgreSQL DDL mapping also creates deterministic idempotent indexes on non-computed
+  reference-field columns (`idx_<entity>_<field>`) for initial tables, added fields,
+  and reference alterations (`add-reference-indexes`); field-level `fields` masking
+  pushdown into SELECT lists remains optional/done at runtime.
 - **`crates/dadl-runtime`** — `Runtime` startup schema synchronization, computed-field
   evaluation on API reads (dependency chains and nested reference paths with
   null-object/cycle/depth guards), axum CRUD/list/query endpoints with transactional
