@@ -25,6 +25,21 @@ function initialActor(): string {
   }
 }
 
+function initialToken(): string {
+  if (typeof window === "undefined") {
+    return "";
+  }
+  const queryToken = new URLSearchParams(window.location.search).get("token");
+  if (queryToken) {
+    return queryToken;
+  }
+  try {
+    return window.localStorage.getItem("dadl.token") ?? "";
+  } catch {
+    return "";
+  }
+}
+
 function viewIds(views: ViewsModel): string[] {
   return Object.keys(views.pages);
 }
@@ -53,12 +68,16 @@ export function App({ apiBaseUrl = "" }: { apiBaseUrl?: string }) {
   const [modelError, setModelError] = useState<string | null>(null);
   const [actor, setActor] = useState<string>(initialActor);
   const [actorDraft, setActorDraft] = useState<string>(actor);
+  const [token, setToken] = useState<string>(initialToken);
+  const [tokenDraft, setTokenDraft] = useState<string>(token);
   const [route, setRoute] = useState<ViewRoute | null>(null);
   const actorRef = useRef(actor);
   actorRef.current = actor;
+  const tokenRef = useRef(token);
+  tokenRef.current = token;
 
   const api = useMemo(
-    () => new DadlApi(apiBaseUrl, () => actorRef.current),
+    () => new DadlApi(apiBaseUrl, () => actorRef.current, () => tokenRef.current),
     [apiBaseUrl],
   );
 
@@ -94,19 +113,27 @@ export function App({ apiBaseUrl = "" }: { apiBaseUrl?: string }) {
     };
   }, [api]);
 
-  const applyActor = () => {
-    const value = actorDraft.trim();
-    setActor(value);
+  const applyCredentials = () => {
+    const actorValue = actorDraft.trim();
+    const tokenValue = tokenDraft.trim();
+    setActor(actorValue);
+    setToken(tokenValue);
     try {
-      if (value) {
-        window.localStorage.setItem("dadl.actor", value);
+      if (actorValue) {
+        window.localStorage.setItem("dadl.actor", actorValue);
       } else {
         window.localStorage.removeItem("dadl.actor");
+      }
+      if (tokenValue) {
+        window.localStorage.setItem("dadl.token", tokenValue);
+      } else {
+        window.localStorage.removeItem("dadl.token");
       }
     } catch {
       // localStorage may be unavailable in restricted contexts.
     }
   };
+  const credentialKey = token ? `token:${token}` : `actor:${actor}`;
 
   const navigate = (next: ViewRoute) => setRoute(next);
 
@@ -152,7 +179,7 @@ export function App({ apiBaseUrl = "" }: { apiBaseUrl?: string }) {
     } else if (page.type === "table") {
       content = (
         <TablePage
-          key={`table:${routePageId}:${actor}`}
+          key={`table:${routePageId}:${credentialKey}`}
           api={api}
           model={model}
           page={page}
@@ -164,7 +191,7 @@ export function App({ apiBaseUrl = "" }: { apiBaseUrl?: string }) {
     } else if (page.type === "card") {
       content = (
         <CardPage
-          key={`card:${routePageId}:${route?.recordId ?? ""}:${actor}`}
+          key={`card:${routePageId}:${route?.recordId ?? ""}:${credentialKey}`}
           api={api}
           page={page}
           recordId={route?.recordId}
@@ -180,7 +207,7 @@ export function App({ apiBaseUrl = "" }: { apiBaseUrl?: string }) {
       const mode = route?.mode ?? (route?.recordId ? "edit" : "create");
       content = (
         <FormPage
-          key={`form:${routePageId}:${route?.recordId ?? "new"}:${mode}:${actor}`}
+          key={`form:${routePageId}:${route?.recordId ?? "new"}:${mode}:${credentialKey}`}
           api={api}
           model={model}
           page={page}
@@ -208,7 +235,15 @@ export function App({ apiBaseUrl = "" }: { apiBaseUrl?: string }) {
             placeholder="X-DADL-Actor UUID"
             onChange={(event) => setActorDraft(event.target.value)}
           />
-          <button type="button" onClick={applyActor}>
+          <label htmlFor="token-input">Bearer token</label>
+          <input
+            id="token-input"
+            type="password"
+            value={tokenDraft}
+            placeholder="Authorization: Bearer ..."
+            onChange={(event) => setTokenDraft(event.target.value)}
+          />
+          <button type="button" onClick={applyCredentials}>
             Apply
           </button>
         </div>

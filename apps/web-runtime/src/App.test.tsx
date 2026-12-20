@@ -226,6 +226,7 @@ interface Call {
   method: string;
   path: string;
   actor: string | null;
+  authorization: string | null;
   body: unknown;
 }
 
@@ -276,9 +277,17 @@ class FakeApi {
     const method = (init?.method ?? "GET").toUpperCase();
     const headers = (init?.headers ?? {}) as Record<string, string>;
     const actor = headers["X-DADL-Actor"] ?? headers["x-dadl-actor"] ?? null;
+    const authorization =
+      headers["Authorization"] ?? headers["authorization"] ?? null;
     const rawBody = typeof init?.body === "string" ? init.body : undefined;
     const body = rawBody ? JSON.parse(rawBody) : undefined;
-    this.calls.push({ method, path: url.pathname, actor, body });
+    this.calls.push({
+      method,
+      path: url.pathname,
+      actor,
+      authorization,
+      body,
+    });
 
     if (method === "GET" && url.pathname === "/api/model") {
       return jsonResponse(200, this.model);
@@ -289,8 +298,10 @@ class FakeApi {
     if (!url.pathname.startsWith("/api/entities/")) {
       return errorResponse(404, "NOT_FOUND", "not found");
     }
-    if (actor !== "admin-uuid") {
-      return actor === null
+    const authenticated =
+      actor === "admin-uuid" || authorization === "Bearer admin-token";
+    if (!authenticated) {
+      return actor === null && authorization === null
         ? errorResponse(401, "UNAUTHENTICATED", "missing actor")
         : errorResponse(403, "FORBIDDEN", "actor is not allowed");
     }
@@ -466,6 +477,37 @@ describe("DADL web runtime", () => {
           call.actor === "admin-uuid",
       ),
     ).toBe(true);
+  });
+
+  it("uses bearer token from input or localStorage instead of actor header", async () => {
+    const fake = new FakeApi();
+    install(fake);
+    const user = userEvent.setup();
+    const { unmount } = render(<App />);
+
+    await screen.findByRole("heading", { name: "Web Test App" });
+    const tokenInput = screen.getByLabelText("Bearer token");
+    await user.type(tokenInput, "admin-token");
+    await user.click(screen.getByRole("button", { name: "Apply" }));
+
+    expect(await screen.findByText("Open bug")).toBeInTheDocument();
+    expect(window.localStorage.getItem("dadl.token")).toBe("admin-token");
+    const queryCall = [...fake.calls]
+      .reverse()
+      .find((call) => call.path === "/api/entities/issue/query");
+    expect(queryCall?.authorization).toBe("Bearer admin-token");
+    expect(queryCall?.actor).toBeNull();
+    unmount();
+
+    const storedFake = new FakeApi();
+    install(storedFake);
+    render(<App />);
+    expect(await screen.findByText("Open bug")).toBeInTheDocument();
+    const storedCall = [...storedFake.calls]
+      .reverse()
+      .find((call) => call.path === "/api/entities/issue/query");
+    expect(storedCall?.authorization).toBe("Bearer admin-token");
+    expect(storedCall?.actor).toBeNull();
   });
 
   it("renders table columns, computed values, conditions, and typed filters", async () => {

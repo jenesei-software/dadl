@@ -76,14 +76,22 @@ unchanged.
 ## Actor and permissions
 
 `examples/issue-tracker/dadl.yaml` declares `permissions`, so entity endpoints need
-`X-DADL-Actor: <user-record-uuid>`. The web runtime:
+`X-DADL-Actor: <user-record-uuid>` or a runtime bearer token. The web runtime:
 
-- provides an **Actor (UUID)** input in the top bar; **Apply** persists it to
-  `localStorage["dadl.actor"]` and triggers a reload of the current page;
-- also accepts `?actor=<uuid>` in the URL as the initial actor;
-- sends `X-DADL-Actor` on entity API requests only when the value is non-empty;
+- provides an **Actor (UUID)** input and **Bearer token** input in the top bar;
+  **Apply** persists both to `localStorage["dadl.actor"]` / `localStorage["dadl.token"]`
+  and triggers a reload of the current page;
+- also accepts `?actor=<uuid>` / `?token=<token>` in the URL as initial credentials;
+- sends `Authorization: Bearer <token>` on entity API requests when a token is set
+  (token takes precedence over `X-DADL-Actor`); otherwise sends `X-DADL-Actor` only
+  when the actor value is non-empty;
 - displays structured API errors (for example `401 UNAUTHENTICATED`,
   `403 FORBIDDEN`, `409 INVALID_TRANSITION`, `422 WORKFLOW_VIOLATION`) in a banner.
+
+Bearer tokens are issued with `dadl token --actor <uuid> --secret <secret>` (see
+`docs/runtime.md`). Token storage uses localStorage like the actor field; use short
+TTLs/trusted clients in production. OIDC/JWKS refresh/login flows are not implemented
+in the UI.
 
 Seed initial actor/role records after the runtime has created the schema (the schema
 for `application.id: issue-tracker` is `dadl_issue_tracker`):

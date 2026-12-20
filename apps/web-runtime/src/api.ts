@@ -30,6 +30,7 @@ export class DadlApi {
   constructor(
     baseUrl: string,
     private getActor: () => string,
+    private getToken: () => string = () => "",
   ) {
     this.baseUrl = baseUrl.replace(/\/+$/, "");
   }
@@ -40,8 +41,11 @@ export class DadlApi {
     body?: unknown,
   ): Promise<T> {
     const headers: Record<string, string> = {};
+    const token = this.getToken().trim();
     const actor = this.getActor().trim();
-    if (actor) {
+    if (token) {
+      headers["Authorization"] = `Bearer ${token}`;
+    } else if (actor) {
       headers["X-DADL-Actor"] = actor;
     }
     if (body !== undefined) {
