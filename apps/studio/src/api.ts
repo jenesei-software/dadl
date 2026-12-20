@@ -2,6 +2,8 @@ import type {
   CheckResponse,
   EvalResponse,
   GraphResponse,
+  MigrationApplyResponse,
+  MigrationPreviewResponse,
   ModelFormat,
   TemplatesResponse,
 } from "./model";
@@ -117,5 +119,35 @@ export class StudioApi {
       expression,
       context,
     });
+  }
+
+  previewMigration(
+    source: string,
+    format: ModelFormat,
+    backfills: Record<string, unknown>,
+  ): Promise<MigrationPreviewResponse> {
+    return this.request<MigrationPreviewResponse>(
+      "POST",
+      "/api/dev/migrate/preview",
+      { source, format, backfills },
+    );
+  }
+
+  applyMigration(
+    source: string,
+    format: ModelFormat,
+    backfills: Record<string, unknown>,
+    allowDestructive: boolean,
+  ): Promise<MigrationApplyResponse> {
+    return this.request<MigrationApplyResponse>(
+      "POST",
+      "/api/dev/migrate/apply",
+      {
+        source,
+        format,
+        backfills,
+        allow_destructive: allowDestructive,
+      },
+    );
   }
 }

@@ -452,7 +452,7 @@ pub async fn serve(
     }
 }
 
-fn required_model_plugins(
+pub(crate) fn required_model_plugins(
     model: &ApplicationModel,
     provider_ids: &[&'static str],
 ) -> Result<BTreeSet<&'static str>, String> {

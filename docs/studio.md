@@ -82,8 +82,17 @@ publicly without adding an access boundary.
 | `POST` | `/api/dev/check` | Analyze source: `{source, format?}` -> `{valid, diagnostics, model, inspect}` |
 | `POST` | `/api/dev/graph` | Dependency graph: `{source, format?}` -> `{valid, diagnostics, graph, error?}` |
 | `POST` | `/api/dev/eval` | Evaluate expression: `{source, format?, entity, expression, context?}` -> `{valid, diagnostics, result, error}` |
+| `POST` | `/api/dev/migrate/preview` | Preview schema plan: `{source, format?, backfills?}` -> `{valid, diagnostics, up_to_date, active_version, migrations, plan}` (no mutation) |
+| `POST` | `/api/dev/migrate/apply` | Apply schema plan: `{source, format?, backfills?, allow_destructive?}` -> preview fields + `{applied, migration}` |
 
 - `format` accepts `yaml`/`yml` or `json` (default `yaml`).
+- Migration endpoints act on the running runtime's configured storage/app schema; the
+  model application id must match the runtime (`400 MIGRATION_APP_MISMATCH` otherwise).
+  `backfills` is a JSON object keyed by `entity.field` with JSON scalar values
+  (string/boolean/integer/decimal-as-number/null); destructive changes require
+  `allow_destructive: true` on apply (`409 MIGRATION_REQUIRED` otherwise). Preview
+  never mutates storage; apply swaps active model/computed snapshots and returns the
+  applied migration record.
 - Invalid models return HTTP 200 with `valid:false` and diagnostics; `model`/`inspect`
   or `graph`/`result` are null.
 - `eval` on a valid model with an expression/context error returns `valid:false`,
@@ -118,6 +127,13 @@ publicly without adding an access boundary.
   or structured errors; invalid context JSON/object shape is reported locally before
   making a request. Referenced computed fields are evaluated automatically unless
   supplied in the context.
+- **Schema migrations:** the **Schema migrations** panel provides a backfill JSON
+  input (`{"entity.field": value}`) and **Allow destructive changes** checkbox.
+  **Preview migration** calls `/api/dev/migrate/preview` and shows up-to-date status
+  or plan version/hash/changes (with destructive warnings); **Apply migration** calls
+  `/api/dev/migrate/apply` and is disabled until a fresh preview for the current
+  source/format/backfills exists (and destructive opt-in is checked when needed).
+  Invalid backfill JSON/object shape is reported locally before requests.
 
 ## Walkthrough with Issue Tracker template
 
@@ -142,11 +158,16 @@ publicly without adding an access boundary.
 
 - `apps/studio/src/App.test.tsx` uses a stateful fake API to cover template loading,
   live validation, diagnostics, inspector, SVG/list graph rendering, template/file
-  loading, expression evaluation success/tool errors, and local invalid-context
-  validation.
-- Runtime dev endpoints are covered by `crates/dadl-runtime/tests/dev_api.rs`.
+  loading, expression evaluation success/tool errors, local invalid-context
+  validation, and migration preview/apply with backfill/destructive opt-in and local
+  invalid backfill JSON validation.
+- Runtime dev endpoints (including migration preview/apply, backfill values,
+  destructive guard, app-id mismatch, and no-op behavior) are covered by
+  `crates/dadl-runtime/tests/dev_api.rs`.
 - Production build and static hosting are verified with `pnpm --dir apps/studio build`
   and the existing `--web-dir` hosting tests.
 - Limitations: no browser save-to-disk/multi-file workspace, no LSP/autocomplete,
-  no breakpoint debugger, no dev endpoint authentication, and no runtime model file
-  watcher (restart runtime for model changes; Vite HMR covers Studio UI).
+  no breakpoint debugger; migration endpoints target the runtime's configured
+  storage/app schema only (use `dadl migrate` for other database targets) and dev
+  endpoints require `--dev-endpoints` plus optional `--dev-token`; use
+  `--watch-model` for file-driven hot reload (Vite HMR covers Studio UI).

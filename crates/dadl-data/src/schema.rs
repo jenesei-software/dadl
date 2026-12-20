@@ -140,6 +140,97 @@ impl SchemaPlan {
         }
     }
 
+    /// Render a deterministic JSON report of versions, hash, and classified changes.
+    pub fn to_json(&self) -> serde_json::Value {
+        let changes: Vec<serde_json::Value> = self
+            .changes
+            .iter()
+            .map(|change| {
+                let class = match change.class {
+                    ChangeClass::Additive => "additive",
+                    ChangeClass::Backfill => "backfill",
+                    ChangeClass::Destructive => "destructive",
+                };
+                let (kind, entity, field, detail) = match &change.kind {
+                    SchemaChangeKind::CreateEntity { entity } => {
+                        ("create_entity", entity.clone(), None, None)
+                    }
+                    SchemaChangeKind::AddField { entity, field } => {
+                        ("add_field", entity.clone(), Some(field.clone()), None)
+                    }
+                    SchemaChangeKind::DropField { entity, field } => {
+                        ("drop_field", entity.clone(), Some(field.clone()), None)
+                    }
+                    SchemaChangeKind::DropEntity { entity } => {
+                        ("drop_entity", entity.clone(), None, None)
+                    }
+                    SchemaChangeKind::RenameEntity { from, to } => (
+                        "rename_entity",
+                        from.clone(),
+                        None,
+                        Some(format!("{from} -> {to}")),
+                    ),
+                    SchemaChangeKind::RenameField { entity, from, to } => (
+                        "rename_field",
+                        entity.clone(),
+                        Some(from.clone()),
+                        Some(format!("{from} -> {to}")),
+                    ),
+                    SchemaChangeKind::AlterField {
+                        entity,
+                        field,
+                        change,
+                    } => (
+                        "alter_field",
+                        entity.clone(),
+                        Some(field.clone()),
+                        Some(format!("{change:?}")),
+                    ),
+                };
+                let transformation =
+                    change
+                        .transformation
+                        .as_ref()
+                        .map(|transformation| match transformation {
+                            BackfillTransformation::Convert { from, to } => {
+                                format!("convert:{from:?}->{to:?}")
+                            }
+                            BackfillTransformation::FillNulls => "fill_nulls".to_string(),
+                            BackfillTransformation::FillWith(value) => {
+                                format!("fill_with:{value:?}")
+                            }
+                            BackfillTransformation::Validate => "validate".to_string(),
+                            BackfillTransformation::RebuildConstraint => {
+                                "rebuild_constraint".to_string()
+                            }
+                        });
+                let mut object = serde_json::Map::new();
+                object.insert("class".to_string(), serde_json::json!(class));
+                object.insert("kind".to_string(), serde_json::json!(kind));
+                object.insert("entity".to_string(), serde_json::json!(entity));
+                if let Some(field) = field {
+                    object.insert("field".to_string(), serde_json::json!(field));
+                }
+                if let Some(detail) = detail {
+                    object.insert("detail".to_string(), serde_json::json!(detail));
+                }
+                if let Some(transformation) = transformation {
+                    object.insert(
+                        "transformation".to_string(),
+                        serde_json::json!(transformation),
+                    );
+                }
+                serde_json::Value::Object(object)
+            })
+            .collect();
+        serde_json::json!({
+            "from_version": self.from_version,
+            "to_version": self.to_version,
+            "plan_hash": self.plan_hash,
+            "changes": changes,
+        })
+    }
+
     /// Build an initial plan that creates every entity in the target model.
     pub fn initial(target_model: ApplicationModel) -> Self {
         let to_version = target_model.version;

@@ -1,10 +1,17 @@
+use crate::computed::build_computed_runtimes;
 use crate::error::ApiError;
+use crate::runtime::{Runtime, canonical_without_version, required_model_plugins};
 use axum::Json;
 use axum::body::Bytes;
+use axum::extract::State;
 use dadl_analyzer::check_document;
+use dadl_data::{
+    ApplyOptions, DataValue, MigrationRecord, MigrationStatus, SchemaPlan, SchemaPlanner,
+};
 use dadl_devtools::{TEMPLATES, dependency_graph, evaluate_expression, inspect_model};
 use dadl_parser::DocumentFormat;
 use serde_json::{Map, Value, json};
+use std::collections::BTreeMap;
 
 pub(crate) async fn disabled() -> Result<Json<Value>, ApiError> {
     Err(ApiError::not_found("developer endpoints are disabled"))
@@ -128,6 +135,270 @@ pub(crate) async fn graph(body: Bytes) -> Result<Json<Value>, ApiError> {
             "error": error,
         }))),
     }
+}
+
+fn parse_backfills(object: &Map<String, Value>) -> Result<BTreeMap<String, DataValue>, ApiError> {
+    let Some(value) = object.get("backfills") else {
+        return Ok(BTreeMap::new());
+    };
+    if value.is_null() {
+        return Ok(BTreeMap::new());
+    }
+    let Some(entries) = value.as_object() else {
+        return Err(ApiError::bad_request(
+            "INVALID_BODY",
+            "`backfills` must be a JSON object",
+        ));
+    };
+    let mut backfills = BTreeMap::new();
+    for (key, value) in entries {
+        let trimmed = key.trim();
+        if trimmed.is_empty() || !trimmed.contains('.') {
+            return Err(ApiError::bad_request(
+                "INVALID_BODY",
+                format!("invalid backfill key `{key}`: expected `entity.field`"),
+            ));
+        }
+        let parsed = match value {
+            Value::Null => DataValue::Null,
+            Value::Bool(boolean) => DataValue::Boolean(*boolean),
+            Value::Number(number) => {
+                if let Some(integer) = number.as_i64() {
+                    DataValue::Integer(integer)
+                } else if number.as_f64().is_some_and(f64::is_finite) {
+                    DataValue::String(number.to_string())
+                } else {
+                    return Err(ApiError::bad_request(
+                        "INVALID_BODY",
+                        format!("invalid backfill number for `{key}`"),
+                    ));
+                }
+            }
+            Value::String(text) => DataValue::String(text.clone()),
+            _ => {
+                return Err(ApiError::bad_request(
+                    "INVALID_BODY",
+                    format!("backfill value for `{key}` must be a JSON scalar"),
+                ));
+            }
+        };
+        backfills.insert(trimmed.to_string(), parsed);
+    }
+    Ok(backfills)
+}
+
+fn parse_allow_destructive(object: &Map<String, Value>) -> Result<bool, ApiError> {
+    match object.get("allow_destructive") {
+        None | Some(Value::Null) => Ok(false),
+        Some(Value::Bool(value)) => Ok(*value),
+        Some(_) => Err(ApiError::bad_request(
+            "INVALID_BODY",
+            "`allow_destructive` must be a boolean",
+        )),
+    }
+}
+
+fn migration_record_json(record: &MigrationRecord) -> Value {
+    json!({
+        "from_version": record.from_version,
+        "to_version": record.to_version,
+        "plan_hash": record.plan_hash,
+        "status": match record.status {
+            MigrationStatus::Applied => "applied",
+            MigrationStatus::Failed => "failed",
+        },
+        "message": record.message,
+    })
+}
+
+fn plan_response(
+    valid: bool,
+    diagnostics: Vec<dadl_model::Diagnostic>,
+    up_to_date: bool,
+    active_version: Option<u32>,
+    migrations: Option<usize>,
+    plan: Option<&SchemaPlan>,
+) -> Json<Value> {
+    Json(json!({
+        "valid": valid,
+        "diagnostics": diagnostics,
+        "up_to_date": up_to_date,
+        "active_version": active_version,
+        "migrations": migrations,
+        "plan": plan.map(SchemaPlan::to_json),
+    }))
+}
+
+fn request_model(
+    source: &str,
+    format: DocumentFormat,
+) -> Result<
+    (
+        Option<dadl_model::ApplicationModel>,
+        Vec<dadl_model::Diagnostic>,
+    ),
+    ApiError,
+> {
+    let result = check_document(source, format);
+    if result.valid {
+        Ok((result.model, result.diagnostics))
+    } else {
+        Ok((None, result.diagnostics))
+    }
+}
+
+fn check_app_id(runtime: &Runtime, model: &dadl_model::ApplicationModel) -> Result<(), ApiError> {
+    let current = runtime.model();
+    if model.application.id != current.application.id {
+        return Err(ApiError::bad_request(
+            "MIGRATION_APP_MISMATCH",
+            format!(
+                "model application id `{}` does not match runtime application id `{}`",
+                model.application.id, current.application.id
+            ),
+        ));
+    }
+    Ok(())
+}
+
+pub(crate) async fn migrate_preview(
+    State(runtime): State<Runtime>,
+    body: Bytes,
+) -> Result<Json<Value>, ApiError> {
+    let body = parse_json_body(&body)?;
+    let (source, format) = request_source(&body)?;
+    let object = body.as_object().expect("request_source validated object");
+    let backfills = parse_backfills(object)?;
+    let (model, diagnostics) = request_model(&source, format)?;
+    let Some(model) = model else {
+        return Ok(plan_response(false, diagnostics, false, None, None, None));
+    };
+    check_app_id(&runtime, &model)?;
+    let storage = runtime.inner.storage.lock().await;
+    let state = storage
+        .schema_state()
+        .await
+        .map_err(ApiError::from_data_error)?;
+    let active_version = state.active_model.as_ref().map(|model| model.version);
+    let migrations = state.migrations.len();
+    if state.active_model.as_ref().is_some_and(|active| {
+        canonical_without_version(active) == canonical_without_version(&model)
+    }) {
+        return Ok(plan_response(
+            true,
+            diagnostics,
+            true,
+            active_version,
+            Some(migrations),
+            None,
+        ));
+    }
+    let mut target = model;
+    if let Some(active) = &state.active_model {
+        target.version = active
+            .version
+            .checked_add(1)
+            .ok_or_else(|| ApiError::bad_request("MIGRATION_ERROR", "model version overflow"))?;
+    }
+    let plan = SchemaPlanner::plan_with_backfills(state.active_model.as_ref(), &target, &backfills);
+    Ok(plan_response(
+        true,
+        diagnostics,
+        false,
+        active_version,
+        Some(migrations),
+        Some(&plan),
+    ))
+}
+
+pub(crate) async fn migrate_apply(
+    State(runtime): State<Runtime>,
+    body: Bytes,
+) -> Result<Json<Value>, ApiError> {
+    let body = parse_json_body(&body)?;
+    let (source, format) = request_source(&body)?;
+    let object = body.as_object().expect("request_source validated object");
+    let backfills = parse_backfills(object)?;
+    let allow_destructive = parse_allow_destructive(object)?;
+    let (model, diagnostics) = request_model(&source, format)?;
+    let Some(model) = model else {
+        return Ok(Json(json!({
+            "valid": false,
+            "diagnostics": diagnostics,
+            "up_to_date": false,
+            "applied": false,
+            "active_version": Value::Null,
+            "migrations": Value::Null,
+            "plan": Value::Null,
+            "migration": Value::Null,
+        })));
+    };
+    check_app_id(&runtime, &model)?;
+    let mut storage = runtime.inner.storage.lock().await;
+    let state = storage
+        .schema_state()
+        .await
+        .map_err(ApiError::from_data_error)?;
+    let active_version = state.active_model.as_ref().map(|model| model.version);
+    let migrations = state.migrations.len();
+    if state.active_model.as_ref().is_some_and(|active| {
+        canonical_without_version(active) == canonical_without_version(&model)
+    }) {
+        return Ok(Json(json!({
+            "valid": true,
+            "diagnostics": diagnostics,
+            "up_to_date": true,
+            "applied": false,
+            "active_version": active_version,
+            "migrations": migrations,
+            "plan": Value::Null,
+            "migration": Value::Null,
+        })));
+    }
+    let required = required_model_plugins(&model, storage.provider_ids())
+        .map_err(|message| ApiError::bad_request("MIGRATION_PLUGIN_ERROR", message))?;
+    for plugin_id in required {
+        if !model.plugins.iter().any(|enabled| enabled == plugin_id) {
+            return Err(ApiError::bad_request(
+                "MIGRATION_PLUGIN_MISSING",
+                format!("model requires enabled plugin `{plugin_id}`"),
+            ));
+        }
+    }
+    let mut target = model;
+    if let Some(active) = &state.active_model {
+        target.version = active
+            .version
+            .checked_add(1)
+            .ok_or_else(|| ApiError::bad_request("MIGRATION_ERROR", "model version overflow"))?;
+    }
+    let plan = SchemaPlanner::plan_with_backfills(state.active_model.as_ref(), &target, &backfills);
+    let plan_json = plan.to_json();
+    let record = storage
+        .apply_schema_plan(plan, ApplyOptions { allow_destructive })
+        .await
+        .map_err(ApiError::from_data_error)?;
+    let computed = build_computed_runtimes(&target).map_err(ApiError::computed)?;
+    *runtime
+        .inner
+        .model
+        .write()
+        .unwrap_or_else(|poisoned| poisoned.into_inner()) = std::sync::Arc::new(target.clone());
+    *runtime
+        .inner
+        .computed
+        .write()
+        .unwrap_or_else(|poisoned| poisoned.into_inner()) = std::sync::Arc::new(computed);
+    Ok(Json(json!({
+        "valid": true,
+        "diagnostics": diagnostics,
+        "up_to_date": false,
+        "applied": true,
+        "active_version": record.to_version,
+        "migrations": migrations + 1,
+        "plan": plan_json,
+        "migration": migration_record_json(&record),
+    })))
 }
 
 pub(crate) async fn eval(body: Bytes) -> Result<Json<Value>, ApiError> {

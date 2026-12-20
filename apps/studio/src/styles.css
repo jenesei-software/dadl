@@ -206,6 +206,67 @@ textarea {
   margin: 0.2rem 0;
 }
 
+.checkbox-row {
+  display: flex;
+  align-items: center;
+  gap: 0.4rem;
+  font-size: 0.88rem;
+}
+
+.button-row {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 0.5rem;
+}
+
+.migration-plan,
+.migration-result,
+.migration-status {
+  font-size: 0.88rem;
+}
+
+.migration-plan p,
+.migration-result p {
+  margin: 0.25rem 0;
+}
+
+.migration-changes {
+  margin: 0.25rem 0;
+  padding-left: 1.15rem;
+}
+
+.migration-class {
+  font-weight: 600;
+  text-transform: uppercase;
+  font-size: 0.72rem;
+  letter-spacing: 0.04em;
+}
+
+.migration-class.additive {
+  color: #145a36;
+}
+
+.migration-class.backfill {
+  color: #8a5a00;
+}
+
+.migration-class.destructive {
+  color: #a12a48;
+}
+
+.migration-warning {
+  color: #741d41;
+  font-weight: 600;
+  margin: 0.35rem 0 0;
+}
+
+.migration-result {
+  border: 1px solid #3d9a67;
+  background: #eefbf3;
+  border-radius: 6px;
+  padding: 0.5rem 0.75rem;
+}
+
 @media (max-width: 980px) {
   .studio-layout {
     grid-template-columns: 1fr;

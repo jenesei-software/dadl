@@ -139,3 +139,43 @@ export interface EvalResponse {
   result: EvalReport | null;
   error: ToolError | null;
 }
+
+export type MigrationChangeClass = "additive" | "backfill" | "destructive";
+
+export interface MigrationChange {
+  class: MigrationChangeClass;
+  kind: string;
+  entity: string;
+  field?: string;
+  detail?: string;
+  transformation?: string;
+}
+
+export interface MigrationPlan {
+  from_version: number | null;
+  to_version: number;
+  plan_hash: string;
+  changes: MigrationChange[];
+}
+
+export interface MigrationPreviewResponse {
+  valid: boolean;
+  diagnostics: Diagnostic[];
+  up_to_date: boolean;
+  active_version: number | null;
+  migrations: number | null;
+  plan: MigrationPlan | null;
+}
+
+export interface MigrationRecordJson {
+  from_version: number | null;
+  to_version: number;
+  plan_hash: string;
+  status: string;
+  message: string | null;
+}
+
+export interface MigrationApplyResponse extends MigrationPreviewResponse {
+  applied: boolean;
+  migration: MigrationRecordJson | null;
+}

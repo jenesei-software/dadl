@@ -248,7 +248,9 @@ quoted-string/bare-string scalars), `--format human|json`, and the shared
 as an up-to-date no-op; changed models bump target version (`active.version + 1`) and
 apply via `SchemaPlanner::plan_with_backfills`. Connection/plan/apply errors exit `1`
 with JSON error `{valid:false,error:{code:"DADL_MIGRATION_ERROR",message}}` or human
-error. An interactive workflow/Studio migration UI remains future work.
+error. Studio also exposes interactive migration preview/apply through the local dev
+API (`docs/studio.md`), backed by the same planner/apply path against the running
+runtime's storage/app schema.
 
 ## `dadl init` — project templates
 

@@ -286,3 +286,278 @@ async fn dev_endpoint_request_errors() {
     assert_eq!(status, StatusCode::BAD_REQUEST);
     assert_eq!(bad_context["error"]["code"], "INVALID_BODY");
 }
+
+const MIGRATION_BASE: &str = r#"
+version: 1
+plugins:
+  - "@dadl/preset-app"
+application:
+  id: migration-demo
+  name: Migration Demo
+entities:
+  note:
+    fields:
+      title:
+        type: string
+"#;
+
+const MIGRATION_WITH_STATUS: &str = r#"
+version: 1
+plugins:
+  - "@dadl/preset-app"
+application:
+  id: migration-demo
+  name: Migration Demo
+entities:
+  note:
+    fields:
+      title:
+        type: string
+      status:
+        type: string
+        required: true
+"#;
+
+const MIGRATION_TWO_FIELDS: &str = r#"
+version: 1
+plugins:
+  - "@dadl/preset-app"
+application:
+  id: migration-demo
+  name: Migration Demo
+entities:
+  note:
+    fields:
+      title:
+        type: string
+      detail:
+        type: string
+"#;
+
+async fn runtime_with_source(source: &str) -> dadl_runtime::Runtime {
+    let model = dadl_runtime::load_model_str(source, dadl_parser::DocumentFormat::Yaml)
+        .expect("load migration model");
+    dadl_runtime::Runtime::new(
+        Box::new(InMemoryStorage::new()),
+        model,
+        RuntimeOptions {
+            security: SecurityOptions {
+                dev_endpoints: true,
+                ..Default::default()
+            },
+            ..Default::default()
+        },
+    )
+    .await
+    .expect("start migration runtime")
+}
+
+async fn migration_runtime() -> dadl_runtime::Runtime {
+    runtime_with_source(MIGRATION_BASE).await
+}
+
+#[tokio::test]
+async fn dev_migration_preview_apply_backfill_and_noop() {
+    let runtime = migration_runtime().await;
+    let app = runtime.router();
+
+    let (status, preview) = send(
+        &app,
+        Method::POST,
+        "/api/dev/migrate/preview",
+        Some(json!({
+            "source": MIGRATION_BASE,
+            "backfills": {"note.status": "active"},
+        })),
+    )
+    .await;
+    assert_eq!(status, StatusCode::OK);
+    assert_eq!(preview["valid"], true);
+    assert_eq!(preview["up_to_date"], true);
+    assert_eq!(preview["active_version"], 1);
+    assert_eq!(preview["migrations"], 1);
+    assert_eq!(preview["plan"], Value::Null);
+
+    let (status, preview) = send(
+        &app,
+        Method::POST,
+        "/api/dev/migrate/preview",
+        Some(json!({
+            "source": MIGRATION_WITH_STATUS,
+            "backfills": {"note.status": "active"},
+        })),
+    )
+    .await;
+    assert_eq!(status, StatusCode::OK);
+    assert_eq!(preview["valid"], true);
+    assert_eq!(preview["up_to_date"], false);
+    assert_eq!(preview["plan"]["from_version"], 1);
+    assert_eq!(preview["plan"]["to_version"], 2);
+    assert_eq!(preview["plan"]["changes"][0]["class"], "backfill");
+    assert_eq!(preview["plan"]["changes"][0]["kind"], "add_field");
+    assert_eq!(preview["plan"]["changes"][0]["entity"], "note");
+    assert_eq!(preview["plan"]["changes"][0]["field"], "status");
+    assert!(
+        preview["plan"]["changes"][0]["transformation"]
+            .as_str()
+            .unwrap()
+            .starts_with("fill_with:")
+    );
+    assert!(
+        !runtime.model().entities["note"]
+            .fields
+            .contains_key("status")
+    );
+
+    let (status, applied) = send(
+        &app,
+        Method::POST,
+        "/api/dev/migrate/apply",
+        Some(json!({
+            "source": MIGRATION_WITH_STATUS,
+            "backfills": {"note.status": "active"},
+        })),
+    )
+    .await;
+    assert_eq!(status, StatusCode::OK);
+    assert_eq!(applied["valid"], true);
+    assert_eq!(applied["up_to_date"], false);
+    assert_eq!(applied["applied"], true);
+    assert_eq!(applied["active_version"], 2);
+    assert_eq!(applied["migrations"], 2);
+    assert_eq!(applied["plan"]["plan_hash"], preview["plan"]["plan_hash"]);
+    assert_eq!(applied["migration"]["status"], "applied");
+    assert_eq!(applied["migration"]["to_version"], 2);
+    assert_eq!(runtime.model().version, 2);
+    assert!(
+        runtime.model().entities["note"]
+            .fields
+            .contains_key("status")
+    );
+
+    let (status, preview_after) = send(
+        &app,
+        Method::POST,
+        "/api/dev/migrate/preview",
+        Some(json!({
+            "source": MIGRATION_WITH_STATUS,
+            "backfills": {"note.status": "active"},
+        })),
+    )
+    .await;
+    assert_eq!(status, StatusCode::OK);
+    assert_eq!(preview_after["up_to_date"], true);
+    assert_eq!(preview_after["active_version"], 2);
+    assert_eq!(preview_after["migrations"], 2);
+
+    let (status, noop_apply) = send(
+        &app,
+        Method::POST,
+        "/api/dev/migrate/apply",
+        Some(json!({"source": MIGRATION_WITH_STATUS})),
+    )
+    .await;
+    assert_eq!(status, StatusCode::OK);
+    assert_eq!(noop_apply["applied"], false);
+    assert_eq!(noop_apply["up_to_date"], true);
+}
+
+#[tokio::test]
+async fn dev_migration_destructive_guard_app_mismatch_and_invalid_requests() {
+    let runtime = runtime_with_source(MIGRATION_TWO_FIELDS).await;
+    let app = runtime.router();
+
+    let destructive_source = MIGRATION_BASE;
+    let (status, blocked) = send(
+        &app,
+        Method::POST,
+        "/api/dev/migrate/apply",
+        Some(json!({"source": destructive_source})),
+    )
+    .await;
+    assert_eq!(status, StatusCode::CONFLICT);
+    assert_eq!(blocked["error"]["code"], "MIGRATION_REQUIRED");
+    assert!(
+        runtime.model().entities["note"]
+            .fields
+            .contains_key("detail")
+    );
+
+    let (status, allowed) = send(
+        &app,
+        Method::POST,
+        "/api/dev/migrate/apply",
+        Some(json!({
+            "source": destructive_source,
+            "allow_destructive": true,
+        })),
+    )
+    .await;
+    assert_eq!(status, StatusCode::OK);
+    assert_eq!(allowed["applied"], true);
+    assert!(allowed["plan"]["changes"][0]["class"] == "destructive");
+    assert!(
+        runtime.model().entities["note"]
+            .fields
+            .contains_key("title")
+    );
+    assert!(
+        !runtime.model().entities["note"]
+            .fields
+            .contains_key("detail")
+    );
+
+    let mismatch = MIGRATION_BASE.replace("id: migration-demo", "id: other-app");
+    let (status, mismatch_body) = send(
+        &app,
+        Method::POST,
+        "/api/dev/migrate/preview",
+        Some(json!({"source": mismatch})),
+    )
+    .await;
+    assert_eq!(status, StatusCode::BAD_REQUEST);
+    assert_eq!(mismatch_body["error"]["code"], "MIGRATION_APP_MISMATCH");
+
+    let (status, invalid_model) = send(
+        &app,
+        Method::POST,
+        "/api/dev/migrate/preview",
+        Some(json!({
+            "source": "version: 2\nplugins:\n  - \"@dadl/preset-app\"\napplication:\n  id: migration-demo\n  name: X\nentities:\n  note:\n    fields:\n      title:\n        type: string\n",
+        })),
+    )
+    .await;
+    assert_eq!(status, StatusCode::OK);
+    assert_eq!(invalid_model["valid"], false);
+    assert_eq!(invalid_model["plan"], Value::Null);
+    assert_eq!(
+        invalid_model["diagnostics"][0]["code"],
+        "DADL_INVALID_VALUE"
+    );
+
+    let (status, bad_key) = send(
+        &app,
+        Method::POST,
+        "/api/dev/migrate/preview",
+        Some(json!({
+            "source": MIGRATION_BASE,
+            "backfills": {"bad": "value"},
+        })),
+    )
+    .await;
+    assert_eq!(status, StatusCode::BAD_REQUEST);
+    assert_eq!(bad_key["error"]["code"], "INVALID_BODY");
+
+    let (status, bad_value) = send(
+        &app,
+        Method::POST,
+        "/api/dev/migrate/preview",
+        Some(json!({
+            "source": MIGRATION_BASE,
+            "backfills": {"note.title": ["array"]},
+        })),
+    )
+    .await;
+    assert_eq!(status, StatusCode::BAD_REQUEST);
+    assert_eq!(bad_value["error"]["code"], "INVALID_BODY");
+}

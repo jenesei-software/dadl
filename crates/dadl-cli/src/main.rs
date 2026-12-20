@@ -1,8 +1,8 @@
 use clap::{Parser, Subcommand, ValueEnum};
 use dadl_analyzer::{CheckResult, check_document_with_registry};
 use dadl_data::{
-    ApplyOptions, BackfillTransformation, ChangeClass, DataValue, NewRecord, PageRequest, Query,
-    SchemaChange, SchemaChangeKind, SchemaPlan, SchemaPlanner, StoragePort,
+    ApplyOptions, ChangeClass, DataValue, NewRecord, PageRequest, Query, SchemaPlan, SchemaPlanner,
+    StoragePort,
 };
 use dadl_data_postgres::{PostgresOptions, PostgresStorage};
 use dadl_devtools::{
@@ -735,73 +735,8 @@ fn change_class_name(class: ChangeClass) -> &'static str {
     }
 }
 
-fn schema_change_json(change: &SchemaChange) -> serde_json::Value {
-    let (kind, entity, field, detail) = match &change.kind {
-        SchemaChangeKind::CreateEntity { entity } => ("create_entity", entity.clone(), None, None),
-        SchemaChangeKind::AddField { entity, field } => {
-            ("add_field", entity.clone(), Some(field.clone()), None)
-        }
-        SchemaChangeKind::DropField { entity, field } => {
-            ("drop_field", entity.clone(), Some(field.clone()), None)
-        }
-        SchemaChangeKind::DropEntity { entity } => ("drop_entity", entity.clone(), None, None),
-        SchemaChangeKind::RenameEntity { from, to } => (
-            "rename_entity",
-            from.clone(),
-            None,
-            Some(format!("{from} -> {to}")),
-        ),
-        SchemaChangeKind::RenameField { entity, from, to } => (
-            "rename_field",
-            entity.clone(),
-            Some(from.clone()),
-            Some(format!("{from} -> {to}")),
-        ),
-        SchemaChangeKind::AlterField {
-            entity,
-            field,
-            change,
-        } => (
-            "alter_field",
-            entity.clone(),
-            Some(field.clone()),
-            Some(format!("{change:?}")),
-        ),
-    };
-    let transformation =
-        change
-            .transformation
-            .as_ref()
-            .map(|transformation| match transformation {
-                BackfillTransformation::Convert { from, to } => format!("convert:{from:?}->{to:?}"),
-                BackfillTransformation::FillNulls => "fill_nulls".to_string(),
-                BackfillTransformation::FillWith(value) => format!("fill_with:{value:?}"),
-                BackfillTransformation::Validate => "validate".to_string(),
-                BackfillTransformation::RebuildConstraint => "rebuild_constraint".to_string(),
-            });
-    let mut object = serde_json::Map::new();
-    object.insert("class".to_string(), json!(change_class_name(change.class)));
-    object.insert("kind".to_string(), json!(kind));
-    object.insert("entity".to_string(), json!(entity));
-    if let Some(field) = field {
-        object.insert("field".to_string(), json!(field));
-    }
-    if let Some(detail) = detail {
-        object.insert("detail".to_string(), json!(detail));
-    }
-    if let Some(transformation) = transformation {
-        object.insert("transformation".to_string(), json!(transformation));
-    }
-    serde_json::Value::Object(object)
-}
-
 fn schema_plan_json(plan: &SchemaPlan) -> serde_json::Value {
-    json!({
-        "from_version": plan.from_version,
-        "to_version": plan.to_version,
-        "plan_hash": plan.plan_hash,
-        "changes": plan.changes.iter().map(schema_change_json).collect::<Vec<_>>(),
-    })
+    plan.to_json()
 }
 
 fn migration_error(message: String, format: OutputFormat) -> ExitCode {

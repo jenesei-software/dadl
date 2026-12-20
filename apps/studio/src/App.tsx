@@ -4,6 +4,7 @@ import { DiagnosticsPanel } from "./DiagnosticsPanel";
 import { EvalPanel } from "./EvalPanel";
 import { GraphPanel } from "./GraphPanel";
 import { InspectorPanel } from "./InspectorPanel";
+import { MigrationPanel } from "./MigrationPanel";
 import type {
   CheckResponse,
   GraphResponse,
@@ -249,6 +250,12 @@ export function App({ apiBaseUrl = "" }: { apiBaseUrl?: string }) {
             source={snapshot?.source ?? source}
             format={snapshot?.format ?? format}
             entities={checkResponse?.inspect?.entities ?? []}
+            modelValid={modelValid}
+          />
+          <MigrationPanel
+            api={api}
+            source={snapshot?.source ?? source}
+            format={snapshot?.format ?? format}
             modelValid={modelValid}
           />
         </div>

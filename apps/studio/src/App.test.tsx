@@ -192,6 +192,56 @@ class FakeStudioApi {
         },
       });
     }
+    if (
+      method === "POST" &&
+      (url.pathname === "/api/dev/migrate/preview" ||
+        url.pathname === "/api/dev/migrate/apply")
+    ) {
+      const plan = {
+        from_version: 1,
+        to_version: 2,
+        plan_hash: "abc123",
+        changes: [
+          {
+            class: "backfill",
+            kind: "add_field",
+            entity: "issue",
+            field: "summary",
+            transformation: 'fill_with:String("draft")',
+          },
+          {
+            class: "destructive",
+            kind: "drop_field",
+            entity: "issue",
+            field: "legacy",
+          },
+        ],
+      };
+      const base = {
+        valid: true,
+        diagnostics: [],
+        up_to_date: false,
+        active_version: 1,
+        migrations: 1,
+        plan,
+      };
+      if (url.pathname.endsWith("/preview")) {
+        return jsonResponse(200, base);
+      }
+      return jsonResponse(200, {
+        ...base,
+        applied: true,
+        active_version: 2,
+        migrations: 2,
+        migration: {
+          from_version: 1,
+          to_version: 2,
+          plan_hash: plan.plan_hash,
+          status: "applied",
+          message: null,
+        },
+      });
+    }
     if (method === "POST" && url.pathname === "/api/dev/eval") {
       const source = String(body.source ?? "");
       if (isInvalidSource(source)) {
@@ -417,5 +467,82 @@ describe("DADL Studio", () => {
       (call) => call.path === "/api/dev/eval",
     ).length;
     expect(callsAfterInvalidContext).toBe(callsBeforeInvalidContext);
+  });
+
+  it("previews and applies migrations with backfill and destructive opt-in", async () => {
+    const fake = new FakeStudioApi();
+    install(fake);
+    const user = userEvent.setup();
+    render(<App />);
+    await screen.findByText("Model valid");
+
+    const panel = screen.getByRole("region", { name: "Schema migrations" });
+    const previewButton = screen.getByRole("button", {
+      name: "Preview migration",
+    });
+    const applyButton = screen.getByRole("button", {
+      name: "Apply migration",
+    });
+    expect(applyButton).toBeDisabled();
+
+    fireEvent.change(screen.getByLabelText("Backfill values (JSON)"), {
+      target: { value: '{"issue.summary":"draft"}' },
+    });
+    await user.click(previewButton);
+
+    await waitFor(() => {
+      expect(panel.textContent).toContain("Plan v1 → v2");
+    });
+    expect(panel.textContent).toContain("abc123");
+    expect(panel.textContent).toContain("add_field issue.summary");
+    expect(panel.textContent).toContain("fill_with:String(\"draft\")");
+    expect(panel.textContent).toContain("drop_field issue.legacy");
+    expect(panel.textContent).toContain("destructive changes");
+    expect(applyButton).toBeDisabled();
+
+    await user.click(screen.getByLabelText("Allow destructive changes"));
+    expect(applyButton).toBeEnabled();
+    await user.click(applyButton);
+
+    await waitFor(() => {
+      expect(panel.textContent).toContain("Applied migration v1 → v2");
+    });
+    expect(panel.textContent).toContain("status applied");
+    const previewCall = fake.calls.find(
+      (call) => call.path === "/api/dev/migrate/preview",
+    );
+    expect(previewCall?.body).toEqual({
+      source: ISSUE_SOURCE,
+      format: "yaml",
+      backfills: { "issue.summary": "draft" },
+    });
+    const applyCall = fake.calls.find(
+      (call) => call.path === "/api/dev/migrate/apply",
+    );
+    expect(applyCall?.body).toEqual({
+      source: ISSUE_SOURCE,
+      format: "yaml",
+      backfills: { "issue.summary": "draft" },
+      allow_destructive: true,
+    });
+  });
+
+  it("rejects invalid migration backfill JSON locally", async () => {
+    const fake = new FakeStudioApi();
+    install(fake);
+    const user = userEvent.setup();
+    render(<App />);
+    await screen.findByText("Model valid");
+
+    fireEvent.change(screen.getByLabelText("Backfill values (JSON)"), {
+      target: { value: "{bad" },
+    });
+    await user.click(
+      screen.getByRole("button", { name: "Preview migration" }),
+    );
+    expect(await screen.findByText(/INVALID_BACKFILLS/)).toBeInTheDocument();
+    expect(
+      fake.calls.some((call) => call.path.startsWith("/api/dev/migrate/")),
+    ).toBe(false);
   });
 });

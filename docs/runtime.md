@@ -369,6 +369,8 @@ publicly without an access boundary.
 | `POST` | `/api/dev/check` | `{source, format?}` -> `{valid, diagnostics, model, inspect}` |
 | `POST` | `/api/dev/graph` | `{source, format?}` -> `{valid, diagnostics, graph, error?}` |
 | `POST` | `/api/dev/eval` | `{source, format?, entity, expression, context?}` -> `{valid, diagnostics, result, error}` |
+| `POST` | `/api/dev/migrate/preview` | `{source, format?, backfills?}` -> `{valid, diagnostics, up_to_date, active_version, migrations, plan}` |
+| `POST` | `/api/dev/migrate/apply` | `{source, format?, backfills?, allow_destructive?}` -> preview fields + `{applied, migration}` |
 
 `format` accepts `yaml`/`yml` (default) or `json`. Invalid models return HTTP 200 with
 `valid:false` and diagnostics; malformed requests return HTTP 400 with
@@ -576,14 +578,16 @@ CLI parity/inspect, and PostgreSQL schema validation tests.
   runtime lives in `apps/web-runtime`
   (`docs/web-runtime.md`). Record `where` conditions are pushed into storage queries
   (Postgres SQL/in-memory); field `fields` allowlists remain runtime masking/checks.
-- Workflows support static transitions, role restrictions, literal `set` actions,
-  boolean transition guards, and durable transition audit history; non-literal actions
-  and retained audit UI remain follow-ups.
-- Computed query filter/sort pushdown is implemented for both adapters; computed-field
-  storage materialization remains unsupported (virtual fields only).
+- Workflows support static transitions, role restrictions, literal/non-literal `set`
+  actions, boolean transition guards, durable transition audit history,
+  retention/pruning, CSV export, and card History/Export CSV UI; multi-replica prune
+  coordination remains an optional deployment concern.
+- Computed query filter/sort pushdown and materialized computed field storage are
+  implemented for both adapters (virtual fields remain the default).
 - PostgreSQL requests use independent per-request storage sessions over the connection
   pool (pool size bounds concurrency); `InMemoryStorage` remains serialized by the
-  runtime mutex. HTTP server TLS termination is still expected at a reverse proxy.
+  runtime mutex. Optional in-process TLS termination (`--tls-cert`/`--tls-key`) and
+  PostgreSQL-backed shared rate limiting are available.
 - Backfill values and destructive opt-in are available through the `dadl migrate`
-  preview/apply CLI (`--dry-run`, `--allow-destructive`, `--backfill`); an interactive
-  workflow/Studio migration UI remains a follow-up.
+  preview/apply CLI (`--dry-run`, `--allow-destructive`, `--backfill`) and the Studio
+  Schema migrations panel/runtime dev migration endpoints.
