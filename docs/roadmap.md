@@ -84,10 +84,10 @@ manifests, resolving to a static `dist/` that matches the current site one-to-on
 
 | ID | Task | Notes |
 |---|---|---|
-| R-01 | OIDC/JWKS, refresh/revocation, login UI for bearer-token auth | Current HMAC shared-secret tokens only |
+| R-01 | OIDC/JWKS, refresh/revocation, login UI for bearer-token auth | Implemented in `add-token-refresh-revocation-oidc`: HMAC access/refresh tokens with jti/typ, single-use refresh rotation endpoint, in-memory+static revocation endpoints/config, local OIDC/JWKS RS256 verification with issuer/audience checks, web runtime refresh/sign-out credential UX, tests/docs; remote JWKS fetch/discovery and durable multi-replica revocation remain deployment follow-ups |
 | R-02 | Distributed/per-IP rate limiting and optional HTTP/TLS termination configuration | Per-IP in-memory limiter done in `add-per-ip-rate-limit` (`--rate-limit-per-ip`, proxy/peer key extraction); distributed shared limiter and in-process HTTP TLS termination remain follow-ups (reverse proxy expected for TLS) |
 | R-03 | Workflow non-literal transition actions, audit retention/export, history UI | Non-literal `set` expressions done in `add-workflow-expression-actions`; CSV export done in `add-workflow-audit-export`; retention pruning (`prune_workflow_audit`, `--audit-retention-days` startup prune) and card History/Export CSV UI done in `add-workflow-audit-retention-history-ui`; periodic in-process scheduling remains optional |
-| R-04 | Studio/browser E2E automation and token/login UX in web runtime | Token UX done in `add-web-runtime-token-auth` (Bearer token input/`?token=`/localStorage, Authorization precedence, tests); OIDC refresh/login UI and real browser E2E automation remain follow-ups |
+| R-04 | Studio/browser E2E automation and token/login UX in web runtime | Token UX done in `add-web-runtime-token-auth` and refresh/sign-out credential UX in `add-token-refresh-revocation-oidc`; external OIDC login redirect and real browser E2E automation remain follow-ups |
 | R-05 | Backend metrics/observability for pools, rules, queries | Done in `add-runtime-metrics` (`GET /metrics` Prometheus text: HTTP counts/errors/duration/rate-limited/build info; pool/query-level counters remain optional refinements) |
 
 ### Developer experience / frontends (P1–P2)

@@ -15,6 +15,7 @@ use dadl_parser::{DocumentFormat, parse_document};
 use dadl_plugin_wasm::WasmPlugin;
 use dadl_runtime::{
     DatabaseOptionsArgs, Runtime, RuntimeOptions, SecurityOptions, issue_actor_token,
+    issue_refresh_token,
 };
 use serde::Serialize;
 use serde_json::json;
@@ -149,6 +150,9 @@ enum Commands {
         /// Token lifetime in seconds (0 issues an immediately expired token)
         #[arg(long, default_value_t = 3600)]
         ttl_seconds: u64,
+        /// Issue a refresh token instead of an access token
+        #[arg(long)]
+        refresh: bool,
     },
     /// Start a development demo: model, PostgreSQL, UI, and seeded actor
     Dev {
@@ -1700,7 +1704,7 @@ fn run_plugins(model: Option<PathBuf>, format: OutputFormat, plugin_dirs: &[Path
     ExitCode::SUCCESS
 }
 
-fn run_token(actor: &str, secret: Option<String>, ttl_seconds: u64) -> ExitCode {
+fn run_token(actor: &str, secret: Option<String>, ttl_seconds: u64, refresh: bool) -> ExitCode {
     let actor_id = match Uuid::parse_str(actor.trim()) {
         Ok(uuid) => uuid,
         Err(error) => {
@@ -1717,7 +1721,12 @@ fn run_token(actor: &str, secret: Option<String>, ttl_seconds: u64) -> ExitCode 
         eprintln!("error: missing token secret; pass --secret or set DADL_AUTH_SECRET");
         return ExitCode::from(1);
     };
-    match issue_actor_token(&secret, actor_id, Some(ttl_seconds)) {
+    let issued = if refresh {
+        issue_refresh_token(&secret, actor_id, Some(ttl_seconds))
+    } else {
+        issue_actor_token(&secret, actor_id, Some(ttl_seconds))
+    };
+    match issued {
         Ok(token) => {
             println!("{token}");
             ExitCode::SUCCESS
@@ -1797,7 +1806,8 @@ fn main() -> ExitCode {
             actor,
             secret,
             ttl_seconds,
-        } => run_token(&actor, secret, ttl_seconds),
+            refresh,
+        } => run_token(&actor, secret, ttl_seconds, refresh),
         Commands::Dev {
             model,
             database_url,

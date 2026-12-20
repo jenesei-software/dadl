@@ -27,6 +27,18 @@ pub struct SecurityOptions {
     pub rate_limit_per_ip: bool,
     /// Delete workflow audit entries older than this many days on runtime startup.
     pub audit_retention_days: Option<u32>,
+    /// Access token lifetime in seconds (0 uses the 3600s default).
+    pub token_ttl_seconds: u64,
+    /// Refresh token lifetime in seconds (0 uses the 86400s default).
+    pub refresh_ttl_seconds: u64,
+    /// Static list of revoked raw bearer tokens or `jti` values.
+    pub revoked_tokens: Vec<String>,
+    /// Optional JWKS JSON file enabling OIDC RS256 bearer token verification.
+    pub oidc_jwks_file: Option<std::path::PathBuf>,
+    /// Expected OIDC issuer claim when configured.
+    pub oidc_issuer: Option<String>,
+    /// Expected OIDC audience claim when configured.
+    pub oidc_audience: Option<String>,
 }
 
 pub(crate) struct RateLimiter {

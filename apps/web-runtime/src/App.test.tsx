@@ -306,11 +306,34 @@ class FakeApi {
     if (method === "GET" && url.pathname === "/health") {
       return jsonResponse(200, { status: "ok" });
     }
+    if (method === "POST" && url.pathname === "/api/auth/refresh") {
+      if (body?.refresh_token !== "refresh-token") {
+        return errorResponse(401, "UNAUTHENTICATED", "invalid refresh token");
+      }
+      return jsonResponse(200, {
+        token_type: "Bearer",
+        access_token: "admin-token-2",
+        refresh_token: "refresh-token-2",
+        expires_in: 3600,
+        actor_id: "admin-uuid",
+      });
+    }
+    if (method === "POST" && url.pathname === "/api/auth/revoke") {
+      if (
+        authorization !== "Bearer admin-token" &&
+        authorization !== "Bearer admin-token-2"
+      ) {
+        return errorResponse(401, "UNAUTHENTICATED", "missing token");
+      }
+      return jsonResponse(204);
+    }
     if (!url.pathname.startsWith("/api/entities/")) {
       return errorResponse(404, "NOT_FOUND", "not found");
     }
     const authenticated =
-      actor === "admin-uuid" || authorization === "Bearer admin-token";
+      actor === "admin-uuid" ||
+      authorization === "Bearer admin-token" ||
+      authorization === "Bearer admin-token-2";
     if (!authenticated) {
       return actor === null && authorization === null
         ? errorResponse(401, "UNAUTHENTICATED", "missing actor")
@@ -766,6 +789,47 @@ describe("DADL web runtime", () => {
       expect(exportCall?.actor).toBe("admin-uuid");
       expect(exportCall?.authorization).toBeNull();
     });
+  });
+
+  it("refreshes tokens, surfaces refresh errors, and signs out", async () => {
+    const fake = new FakeApi();
+    install(fake);
+    const user = userEvent.setup();
+    const { unmount } = render(<App />);
+    await screen.findByRole("heading", { name: "Web Test App" });
+
+    const refreshInput = screen.getByLabelText("Refresh token");
+    await user.type(refreshInput, "wrong-token");
+    await user.click(screen.getByRole("button", { name: "Refresh" }));
+    expect(await screen.findByText(/invalid refresh token/)).toBeInTheDocument();
+
+    await user.clear(refreshInput);
+    await user.type(refreshInput, "refresh-token");
+    await user.click(screen.getByRole("button", { name: "Refresh" }));
+    expect(await screen.findByText("Open bug")).toBeInTheDocument();
+    expect(window.localStorage.getItem("dadl.token")).toBe("admin-token-2");
+    expect(window.localStorage.getItem("dadl.refresh_token")).toBe(
+      "refresh-token-2",
+    );
+    const queryCall = [...fake.calls]
+      .reverse()
+      .find((call) => call.path === "/api/entities/issue/query");
+    expect(queryCall?.authorization).toBe("Bearer admin-token-2");
+
+    await user.click(screen.getByRole("button", { name: "Sign out" }));
+    await waitFor(() => {
+      expect(
+        fake.calls.some(
+          (call) =>
+            call.path === "/api/auth/revoke" &&
+            call.authorization === "Bearer admin-token-2",
+        ),
+      ).toBe(true);
+    });
+    expect(window.localStorage.getItem("dadl.token")).toBeNull();
+    expect(window.localStorage.getItem("dadl.refresh_token")).toBeNull();
+    expect(screen.getByLabelText("Bearer token")).toHaveValue("");
+    unmount();
   });
 
   it("shows an empty state when the model has no views", async () => {

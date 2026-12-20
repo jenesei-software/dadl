@@ -7,7 +7,17 @@ use uuid::Uuid;
 const TOKEN_PREFIX: &str = "dadl1";
 const ALPHABET: &[u8; 64] = b"ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz0123456789-_";
 
-fn base64url_encode(bytes: &[u8]) -> String {
+pub(crate) const TOKEN_TYPE_ACCESS: &str = "access";
+pub(crate) const TOKEN_TYPE_REFRESH: &str = "refresh";
+
+#[derive(Debug, Clone)]
+pub(crate) struct TokenClaims {
+    pub(crate) actor_id: Uuid,
+    pub(crate) token_id: Option<String>,
+    pub(crate) token_type: String,
+}
+
+pub(crate) fn base64url_encode(bytes: &[u8]) -> String {
     let mut output = String::with_capacity(bytes.len().div_ceil(3) * 4);
     for chunk in bytes.chunks(3) {
         let first = chunk[0];
@@ -25,7 +35,7 @@ fn base64url_encode(bytes: &[u8]) -> String {
     output
 }
 
-fn base64url_decode(text: &str) -> Option<Vec<u8>> {
+pub(crate) fn base64url_decode(text: &str) -> Option<Vec<u8>> {
     let bytes = text.as_bytes();
     if bytes.len() % 4 == 1 {
         return None;
@@ -102,21 +112,18 @@ fn constant_time_eq(left: &[u8], right: &[u8]) -> bool {
     difference == 0
 }
 
-fn unix_now() -> Result<u64, String> {
+pub(crate) fn unix_now() -> Result<u64, String> {
     SystemTime::now()
         .duration_since(UNIX_EPOCH)
         .map(|duration| duration.as_secs())
         .map_err(|error| format!("system clock is before Unix epoch: {error}"))
 }
 
-/// Issue a signed bearer token for an actor UUID.
-///
-/// `ttl_seconds` adds an `exp` claim (`now + ttl`); `Some(0)` produces an immediately
-/// expired token. `None` omits expiry.
-pub fn issue_actor_token(
+fn issue_token(
     secret: &str,
     actor_id: Uuid,
     ttl_seconds: Option<u64>,
+    token_type: &str,
 ) -> Result<String, RuntimeError> {
     if secret.is_empty() {
         return Err(RuntimeError::Config(
@@ -127,6 +134,8 @@ pub fn issue_actor_token(
     let mut payload = Map::new();
     payload.insert("sub".to_string(), json!(actor_id.to_string()));
     payload.insert("iat".to_string(), json!(now));
+    payload.insert("jti".to_string(), json!(Uuid::new_v4().to_string()));
+    payload.insert("typ".to_string(), json!(token_type));
     if let Some(ttl) = ttl_seconds {
         payload.insert("exp".to_string(), json!(now.saturating_add(ttl)));
     }
@@ -141,7 +150,29 @@ pub fn issue_actor_token(
     Ok(format!("{unsigned}.{}", base64url_encode(&signature)))
 }
 
-pub(crate) fn verify_actor_token(secret: &str, token: &str) -> Result<Uuid, String> {
+/// Issue a signed bearer access token for an actor UUID.
+///
+/// `ttl_seconds` adds an `exp` claim (`now + ttl`); `Some(0)` produces an immediately
+/// expired token. `None` omits expiry.
+pub fn issue_actor_token(
+    secret: &str,
+    actor_id: Uuid,
+    ttl_seconds: Option<u64>,
+) -> Result<String, RuntimeError> {
+    issue_token(secret, actor_id, ttl_seconds, TOKEN_TYPE_ACCESS)
+}
+
+/// Issue a signed refresh token for an actor UUID. Refresh tokens can only be
+/// exchanged at `POST /api/auth/refresh` and are rejected on entity endpoints.
+pub fn issue_refresh_token(
+    secret: &str,
+    actor_id: Uuid,
+    ttl_seconds: Option<u64>,
+) -> Result<String, RuntimeError> {
+    issue_token(secret, actor_id, ttl_seconds, TOKEN_TYPE_REFRESH)
+}
+
+pub(crate) fn verify_token(secret: &str, token: &str) -> Result<TokenClaims, String> {
     if secret.is_empty() {
         return Err("token secret is not configured".to_string());
     }
@@ -184,7 +215,27 @@ pub(crate) fn verify_actor_token(secret: &str, token: &str) -> Result<Uuid, Stri
             return Err("token has expired".to_string());
         }
     }
-    Ok(actor_id)
+    let token_id = match payload.get("jti") {
+        Some(value) => Some(
+            value
+                .as_str()
+                .ok_or_else(|| "token `jti` must be a string".to_string())?
+                .to_string(),
+        ),
+        None => None,
+    };
+    let token_type = match payload.get("typ") {
+        Some(value) => value
+            .as_str()
+            .ok_or_else(|| "token `typ` must be a string".to_string())?
+            .to_string(),
+        None => TOKEN_TYPE_ACCESS.to_string(),
+    };
+    Ok(TokenClaims {
+        actor_id,
+        token_id,
+        token_type,
+    })
 }
 
 #[cfg(test)]
@@ -206,13 +257,31 @@ mod tests {
     fn tokens_verify_and_reject_tampering_and_expiry() {
         let actor = Uuid::new_v4();
         let token = issue_actor_token("secret", actor, Some(60)).unwrap();
-        assert_eq!(verify_actor_token("secret", &token).unwrap(), actor);
-        assert!(verify_actor_token("other", &token).is_err());
-        assert!(verify_actor_token("secret", &format!("{token}x")).is_err());
+        let claims = verify_token("secret", &token).unwrap();
+        assert_eq!(claims.actor_id, actor);
+        assert!(claims.token_id.is_some());
+        assert_eq!(claims.token_type, "access");
+        assert!(verify_token("other", &token).is_err());
+        assert!(verify_token("secret", &format!("{token}x")).is_err());
         let expired = issue_actor_token("secret", actor, Some(0)).unwrap();
-        assert!(verify_actor_token("secret", &expired).is_err());
+        assert!(verify_token("secret", &expired).is_err());
         let no_expiry = issue_actor_token("secret", actor, None).unwrap();
-        assert_eq!(verify_actor_token("secret", &no_expiry).unwrap(), actor);
+        assert_eq!(verify_token("secret", &no_expiry).unwrap().actor_id, actor);
         assert!(issue_actor_token("", actor, None).is_err());
+
+        let refresh = issue_refresh_token("secret", actor, Some(60)).unwrap();
+        assert_eq!(
+            verify_token("secret", &refresh).unwrap().token_type,
+            "refresh"
+        );
+        assert_ne!(
+            verify_token("secret", &token).unwrap().token_id,
+            verify_token(
+                "secret",
+                &issue_actor_token("secret", actor, Some(60)).unwrap()
+            )
+            .unwrap()
+            .token_id
+        );
     }
 }

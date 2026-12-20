@@ -9,8 +9,8 @@ use dadl_data::{
 };
 use dadl_parser::DocumentFormat;
 use dadl_runtime::{
-    Runtime, RuntimeError, RuntimeOptions, SecurityOptions, issue_actor_token, load_model,
-    load_model_str,
+    Runtime, RuntimeError, RuntimeOptions, SecurityOptions, issue_actor_token, issue_refresh_token,
+    load_model, load_model_str,
 };
 use serde_json::{Value, json};
 use std::collections::BTreeMap;
@@ -702,4 +702,243 @@ async fn rate_limit_returns_structured_429() {
     assert_eq!(status, StatusCode::TOO_MANY_REQUESTS);
     assert_eq!(body["error"]["code"], "RATE_LIMITED");
     assert!(body["error"]["message"].is_string());
+}
+
+#[tokio::test]
+async fn refresh_rotation_and_revocation() {
+    let (runtime, admin_id) = seeded_issue_tracker_runtime(SecurityOptions {
+        token_secret: Some("top-secret".to_string()),
+        token_ttl_seconds: 120,
+        refresh_ttl_seconds: 600,
+        ..Default::default()
+    })
+    .await;
+    let app = runtime.router();
+    let refresh = issue_refresh_token("top-secret", admin_id, Some(600)).unwrap();
+
+    // Refresh tokens cannot be used directly as access tokens.
+    let (status, _, _) = send(
+        &app,
+        Method::GET,
+        "/api/entities/issue",
+        &[("authorization", &format!("Bearer {refresh}"))],
+        None,
+    )
+    .await;
+    assert_eq!(status, StatusCode::UNAUTHORIZED);
+
+    let (status, _, refreshed) = send(
+        &app,
+        Method::POST,
+        "/api/auth/refresh",
+        &[],
+        Some(json!({"refresh_token": refresh})),
+    )
+    .await;
+    assert_eq!(status, StatusCode::OK, "{refreshed}");
+    assert_eq!(refreshed["token_type"], "Bearer");
+    assert_eq!(refreshed["expires_in"], 120);
+    assert_eq!(refreshed["actor_id"], admin_id.to_string());
+    let access = refreshed["access_token"].as_str().unwrap().to_string();
+    let rotated = refreshed["refresh_token"].as_str().unwrap().to_string();
+    assert_ne!(access, refresh);
+    assert_ne!(rotated, refresh);
+
+    let (status, _, _) = send(
+        &app,
+        Method::GET,
+        "/api/entities/issue",
+        &[("authorization", &format!("Bearer {access}"))],
+        None,
+    )
+    .await;
+    assert_eq!(status, StatusCode::OK);
+
+    // Consumed refresh token is single-use.
+    let (status, _, body) = send(
+        &app,
+        Method::POST,
+        "/api/auth/refresh",
+        &[],
+        Some(json!({"refresh_token": refresh})),
+    )
+    .await;
+    assert_eq!(status, StatusCode::UNAUTHORIZED);
+    assert_eq!(body["error"]["code"], "UNAUTHENTICATED");
+
+    // Revoking the access token blocks subsequent requests.
+    let (status, _, _) = send(
+        &app,
+        Method::POST,
+        "/api/auth/revoke",
+        &[("authorization", &format!("Bearer {access}"))],
+        None,
+    )
+    .await;
+    assert_eq!(status, StatusCode::NO_CONTENT);
+    let (status, _, body) = send(
+        &app,
+        Method::GET,
+        "/api/entities/issue",
+        &[("authorization", &format!("Bearer {access}"))],
+        None,
+    )
+    .await;
+    assert_eq!(status, StatusCode::UNAUTHORIZED);
+    assert!(
+        body["error"]["message"]
+            .as_str()
+            .unwrap()
+            .contains("revoked")
+    );
+
+    // Access token cannot be exchanged at refresh endpoint.
+    let access_again = issue_actor_token("top-secret", admin_id, Some(60)).unwrap();
+    let (status, _, _) = send(
+        &app,
+        Method::POST,
+        "/api/auth/refresh",
+        &[],
+        Some(json!({"refresh_token": access_again})),
+    )
+    .await;
+    assert_eq!(status, StatusCode::UNAUTHORIZED);
+}
+
+#[tokio::test]
+async fn static_denylist_rejects_matching_token_and_refresh_requires_secret() {
+    let actor = Uuid::new_v4();
+    let revoked = issue_actor_token("secret", actor, Some(60)).unwrap();
+    let runtime = minimal_runtime(SecurityOptions {
+        token_secret: Some("secret".to_string()),
+        revoked_tokens: vec![revoked.clone()],
+        ..Default::default()
+    })
+    .await;
+    let app = runtime.router();
+    let (status, _, body) = send(
+        &app,
+        Method::GET,
+        "/api/entities/note",
+        &[("authorization", &format!("Bearer {revoked}"))],
+        None,
+    )
+    .await;
+    assert_eq!(status, StatusCode::UNAUTHORIZED);
+    assert!(
+        body["error"]["message"]
+            .as_str()
+            .unwrap()
+            .contains("revoked")
+    );
+
+    let runtime = minimal_runtime(SecurityOptions::default()).await;
+    let app = runtime.router();
+    let (status, _, body) = send(
+        &app,
+        Method::POST,
+        "/api/auth/refresh",
+        &[],
+        Some(json!({"refresh_token": "anything"})),
+    )
+    .await;
+    assert_eq!(status, StatusCode::NOT_IMPLEMENTED);
+    assert_eq!(body["error"]["code"], "UNSUPPORTED_CAPABILITY");
+}
+
+const OIDC_JWKS: &str = r#"{"keys":[{"kty":"RSA","kid":"test-key","n":"rtvIF9bArlKuFvREEuVcq3Ifs2yR8bm7fTsMuCVWA33jHbJgaoa1cnRtPVmHMo0EL5dM5P-bVVRFTKKIL55PFBmyINDDqHljlqVKtqOPsMPf5TAl6roREum3ZXcw-AgEkhQ4DKkGDHYx-367Qgaa7RScDFMjhM4mF0CrTxXNp8imFMwZavGXWBHq3ZMwPPqPshPHJL_iFtXWWR7rkixOhqisvZE8K2ELtZgF4Rg-MbsgVSUG0aOVracaeFbix5ATe3ZkGi8UQ3Jn9cWz683-qVVY06rvLfNkJbou3LXVGtCa1sI0dxX7uFZBc9RpMKlTYdVw5YuNZLiIHLVwVI7Pbw","e":"AQAB"},{"kty":"RSA","kid":"expired-key","n":"yw4B3s1km5PsTOz6gXAzoMJc5vVhME5Gk6EFh6dQi00UBw1_eJh4fJfursfFQ8flhGvw28Nmgw0lhdvoMeFXLFci9mZeT9IAFik1NjcJgsKj6pH_zKtj_HFZHaZWujxG7f2BrrgDxlCO0Q0jmJA1xBXsNDrgCI-Z9YB-2JvxGZXvhGY7-eemkFrWUH9lwsgUGORNYgs4k_aqTo64OV-oRnnPERPWJhBN6e-8Pt9pEXJBne5QARCNhso64x-F0HrGAluKD8BMZtG_exqsePlIFtusM79ph8ijmZIoP51le7eNigTfFf0BrG7_x3zlyiexE75mfhmWF4JduwgYDVUmjQ","e":"AQAB"}]}"#;
+const OIDC_VALID_JWT: &str = "eyJhbGciOiJSUzI1NiIsInR5cCI6IkpXVCIsImtpZCI6InRlc3Qta2V5In0.eyJzdWIiOiIzMzMzMzMzMy0zMzMzLTMzMzMtMzMzMy0zMzMzMzMzMzMzMzMiLCJpc3MiOiJodHRwczovL2lzc3Vlci50ZXN0IiwiYXVkIjoiZGFkbC1ydW50aW1lIiwiZXhwIjo5OTk5OTk5OTk5LCJpYXQiOjE3MDAwMDAwMDAsImp0aSI6Im9pZGMtanRpLTEifQ.oDAwZF0AR96CJb6n8u6fGxTo0FE3os23lVFI469BdR9SNgX9ohW30xLFz1Woo4e1z9-zgbK7nV-yO5VjHsh-HWZ6-7uTt6l8L2iut881-tT7-Bb0vFtmLBwX1mKMhmMFOjiFPNdUfWs6-KEXsH3S6HAXkvT0MVfC9yo2dy5YcoWzwTFRZ11oU1zH_PKS8DaqXD18d3uDW6sPM2TslVebcjrIQAg-wjkPaSDX78yWrfExpi5_rXTF3l8VjtmCv4yL7EPP6F6RpN74xOdmEPSS2nqcuOT1q6GFuSUe02njnyKAtZ4TrdelznVmaQ2zlaP5B6-NwaEeM7sK-fkdMquV2A";
+const OIDC_EXPIRED_JWT: &str = "eyJhbGciOiJSUzI1NiIsInR5cCI6IkpXVCIsImtpZCI6ImV4cGlyZWQta2V5In0.eyJzdWIiOiIzMzMzMzMzMy0zMzMzLTMzMzMtMzMzMy0zMzMzMzMzMzMzMzMiLCJpc3MiOiJodHRwczovL2lzc3Vlci50ZXN0IiwiYXVkIjoiZGFkbC1ydW50aW1lIiwiZXhwIjoxLCJpYXQiOjF9.M3j_J7LJNwZl4coCYi3E4F2D9lCtWXVeXB1k9c6FBQwv_yOES7VNdmX7CJi2oME7gkCUlVSkb4odbW9u5q8jEvDftETme5VWiBUgjvf_PxyOj1WrMuK-lYxBgobVlDz5bxAb5TTwvqVkmrNC-JQ2m6kuupaQ2fXsHLFsLGIvG7983al88je_l_sfyKQbjBLfqh9CjE0H6QGPNbfdmBnuBQGEsrtk4t5YJQguL-SIZQrZqGpXbpZOoxlww0EiZII-vWsDXEcXpyBSHHVxge1WCNi5nnrQxQbbXvOz-CDdt4_1L-sKVtkj_KPv5TtT2ArKy7Ovwz212aRsMg7mv-E6Cg";
+
+#[tokio::test]
+async fn oidc_jwks_rs256_authorizes_and_rejects() {
+    let path = std::env::temp_dir().join(format!("dadl-jwks-{}.json", Uuid::new_v4()));
+    std::fs::write(&path, OIDC_JWKS).unwrap();
+    let runtime = minimal_runtime(SecurityOptions {
+        oidc_jwks_file: Some(path.clone()),
+        oidc_issuer: Some("https://issuer.test".to_string()),
+        oidc_audience: Some("dadl-runtime".to_string()),
+        ..Default::default()
+    })
+    .await;
+    let app = runtime.router();
+    let (status, _, body) = send(
+        &app,
+        Method::GET,
+        "/api/entities/note",
+        &[("authorization", &format!("Bearer {OIDC_VALID_JWT}"))],
+        None,
+    )
+    .await;
+    assert_eq!(status, StatusCode::OK, "{body}");
+    for token in [
+        OIDC_EXPIRED_JWT.to_string(),
+        format!("{OIDC_VALID_JWT}x"),
+        issue_actor_token("secret", Uuid::new_v4(), Some(60)).unwrap(),
+    ] {
+        let (status, _, _) = send(
+            &app,
+            Method::GET,
+            "/api/entities/note",
+            &[("authorization", &format!("Bearer {token}"))],
+            None,
+        )
+        .await;
+        assert_eq!(status, StatusCode::UNAUTHORIZED);
+    }
+
+    let wrong_issuer = minimal_runtime(SecurityOptions {
+        oidc_jwks_file: Some(path.clone()),
+        oidc_issuer: Some("https://wrong.test".to_string()),
+        ..Default::default()
+    })
+    .await;
+    let (status, _, _) = send(
+        &wrong_issuer.router(),
+        Method::GET,
+        "/api/entities/note",
+        &[("authorization", &format!("Bearer {OIDC_VALID_JWT}"))],
+        None,
+    )
+    .await;
+    assert_eq!(status, StatusCode::UNAUTHORIZED);
+
+    let wrong_audience = minimal_runtime(SecurityOptions {
+        oidc_jwks_file: Some(path.clone()),
+        oidc_audience: Some("wrong".to_string()),
+        ..Default::default()
+    })
+    .await;
+    let (status, _, _) = send(
+        &wrong_audience.router(),
+        Method::GET,
+        "/api/entities/note",
+        &[("authorization", &format!("Bearer {OIDC_VALID_JWT}"))],
+        None,
+    )
+    .await;
+    assert_eq!(status, StatusCode::UNAUTHORIZED);
+
+    let invalid_path = std::env::temp_dir().join(format!("dadl-jwks-bad-{}.json", Uuid::new_v4()));
+    std::fs::write(&invalid_path, "{not-json").unwrap();
+    let model = load_model_str(
+        "version: 1\napplication:\n  id: oidc-bad\n  name: Oidc Bad\n",
+        DocumentFormat::Yaml,
+    )
+    .unwrap();
+    let result = Runtime::new(
+        Box::new(InMemoryStorage::new()),
+        model,
+        RuntimeOptions {
+            security: SecurityOptions {
+                oidc_jwks_file: Some(invalid_path.clone()),
+                ..Default::default()
+            },
+            ..Default::default()
+        },
+    )
+    .await;
+    assert!(matches!(result, Err(RuntimeError::Config(_))));
+    let _ = std::fs::remove_file(path);
+    let _ = std::fs::remove_file(invalid_path);
 }

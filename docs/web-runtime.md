@@ -78,20 +78,28 @@ unchanged.
 `examples/issue-tracker/dadl.yaml` declares `permissions`, so entity endpoints need
 `X-DADL-Actor: <user-record-uuid>` or a runtime bearer token. The web runtime:
 
-- provides an **Actor (UUID)** input and **Bearer token** input in the top bar;
-  **Apply** persists both to `localStorage["dadl.actor"]` / `localStorage["dadl.token"]`
-  and triggers a reload of the current page;
-- also accepts `?actor=<uuid>` / `?token=<token>` in the URL as initial credentials;
+- provides **Actor (UUID)**, **Bearer token**, and **Refresh token** inputs in the
+  top bar; **Apply** persists them to `localStorage["dadl.actor"]` /
+  `localStorage["dadl.token"]` / `localStorage["dadl.refresh_token"]` and triggers a
+  reload of the current page;
+- also accepts `?actor=<uuid>` / `?token=<token>` / `?refresh_token=<token>` in the
+  URL as initial credentials;
+- **Refresh** posts the refresh token to `/api/auth/refresh`, stores the rotated
+  access/refresh tokens, and switches subsequent requests to the new bearer token;
+  **Sign out** posts the current access token to `/api/auth/revoke` and clears the
+  token/actor inputs and localStorage credentials;
 - sends `Authorization: Bearer <token>` on entity API requests when a token is set
   (token takes precedence over `X-DADL-Actor`); otherwise sends `X-DADL-Actor` only
   when the actor value is non-empty;
 - displays structured API errors (for example `401 UNAUTHENTICATED`,
-  `403 FORBIDDEN`, `409 INVALID_TRANSITION`, `422 WORKFLOW_VIOLATION`) in a banner.
+  `403 FORBIDDEN`, `409 INVALID_TRANSITION`, `422 WORKFLOW_VIOLATION`) in a banner,
+  including refresh/sign-out failures.
 
-Bearer tokens are issued with `dadl token --actor <uuid> --secret <secret>` (see
-`docs/runtime.md`). Token storage uses localStorage like the actor field; use short
-TTLs/trusted clients in production. OIDC/JWKS refresh/login flows are not implemented
-in the UI.
+Bearer/refresh tokens are issued with `dadl token --actor <uuid> --secret <secret>`
+(add `--refresh` for a refresh token; see `docs/runtime.md`). Token storage uses
+localStorage like the actor field; use short TTLs/trusted clients in production.
+External OIDC authorization redirect is not part of the UI; paste an OIDC JWT or
+obtained access token into the Bearer token field (runtime verifies it via JWKS).
 
 Seed initial actor/role records after the runtime has created the schema (the schema
 for `application.id: issue-tracker` is `dadl_issue_tracker`):

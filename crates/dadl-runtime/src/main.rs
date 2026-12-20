@@ -49,6 +49,28 @@ struct Args {
     /// Delete workflow audit entries older than this many days on startup
     #[arg(long, env = "DADL_AUDIT_RETENTION_DAYS")]
     audit_retention_days: Option<u32>,
+    /// Access token lifetime in seconds for refresh responses
+    #[arg(long, env = "DADL_TOKEN_TTL_SECONDS", default_value_t = 3600)]
+    token_ttl_seconds: u64,
+    /// Refresh token lifetime in seconds
+    #[arg(long, env = "DADL_REFRESH_TTL_SECONDS", default_value_t = 86400)]
+    refresh_ttl_seconds: u64,
+    /// Statically revoked bearer token or jti (repeatable, env comma list)
+    #[arg(
+        long = "revoked-token",
+        env = "DADL_AUTH_REVOKED_TOKENS",
+        value_delimiter = ','
+    )]
+    revoked_tokens: Vec<String>,
+    /// JWKS JSON file enabling OIDC RS256 bearer token verification
+    #[arg(long, env = "DADL_OIDC_JWKS_FILE")]
+    oidc_jwks_file: Option<PathBuf>,
+    /// Expected OIDC issuer claim
+    #[arg(long, env = "DADL_OIDC_ISSUER")]
+    oidc_issuer: Option<String>,
+    /// Expected OIDC audience claim
+    #[arg(long, env = "DADL_OIDC_AUDIENCE")]
+    oidc_audience: Option<String>,
     #[command(flatten)]
     database_options: DatabaseOptionsArgs,
 }
@@ -114,6 +136,17 @@ async fn run() -> Result<(), RuntimeError> {
                 rate_limit_rps: args.rate_limit_rps,
                 rate_limit_per_ip: args.rate_limit_per_ip,
                 audit_retention_days: args.audit_retention_days,
+                token_ttl_seconds: args.token_ttl_seconds,
+                refresh_ttl_seconds: args.refresh_ttl_seconds,
+                revoked_tokens: args
+                    .revoked_tokens
+                    .into_iter()
+                    .map(|token| token.trim().to_string())
+                    .filter(|token| !token.is_empty())
+                    .collect(),
+                oidc_jwks_file: args.oidc_jwks_file,
+                oidc_issuer: args.oidc_issuer.filter(|value| !value.trim().is_empty()),
+                oidc_audience: args.oidc_audience.filter(|value| !value.trim().is_empty()),
             },
         },
     )

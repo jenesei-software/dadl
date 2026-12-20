@@ -47,6 +47,12 @@ Flags:
 | `--rate-limit-rps <n>` | Rate limit in requests/second (`0`/unset disables) |
 | `--rate-limit-per-ip` | Use independent token buckets per client IP instead of one global bucket |
 | `--audit-retention-days <n>` | Delete workflow audit rows older than `n` days on startup (env `DADL_AUDIT_RETENTION_DAYS`; unset disables) |
+| `--token-ttl-seconds <n>` | Access token lifetime returned by refresh (default `3600`; env `DADL_TOKEN_TTL_SECONDS`) |
+| `--refresh-ttl-seconds <n>` | Refresh token lifetime (default `86400`; env `DADL_REFRESH_TTL_SECONDS`) |
+| `--revoked-token <value>` | Static revoked bearer token or `jti` (repeatable; env `DADL_AUTH_REVOKED_TOKENS` comma list) |
+| `--oidc-jwks-file <path>` | Local JWKS JSON file enabling OIDC RS256 bearer verification (env `DADL_OIDC_JWKS_FILE`) |
+| `--oidc-issuer <iss>` | Expected OIDC `iss` claim (env `DADL_OIDC_ISSUER`) |
+| `--oidc-audience <aud>` | Expected OIDC `aud` claim (env `DADL_OIDC_AUDIENCE`) |
 | `--database-pool-size <n>` | PostgreSQL pool size, default `8` (`1..=64`; env `DADL_DATABASE_POOL_SIZE`) |
 | `--database-connect-timeout-seconds <n>` | Connect/create/checkout timeout in seconds, default `10` (`1..=300`; env `DADL_DATABASE_CONNECT_TIMEOUT_SECONDS`) |
 | `--database-connect-retries <n>` | Startup connect retries, default `3` (`0..=20`; env `DADL_DATABASE_CONNECT_RETRIES`) |
@@ -223,7 +229,27 @@ cargo run -p dadl-cli -- token --actor 33333333-3333-3333-3333-333333333333 \
 
 Use it on entity requests: `Authorization: Bearer <token>`. TTL `0` issues an
 immediately expired token (useful in tests); library callers can use
-`dadl_runtime::issue_actor_token(secret, actor_uuid, ttl_seconds)`.
+`dadl_runtime::issue_actor_token(secret, actor_uuid, ttl_seconds)`. Tokens now carry
+`jti` and `typ` (`access`/`refresh`); older tokens without `typ` are treated as access
+tokens. `dadl token --refresh ...` / `issue_refresh_token` issues a refresh token.
+
+- `POST /api/auth/refresh` with `{"refresh_token":"..."}` verifies a non-revoked
+  refresh token, revokes it (single-use rotation), and returns
+  `{token_type:"Bearer", access_token, refresh_token, expires_in, actor_id}` using
+  configured TTLs. Refresh tokens are rejected on entity endpoints; invalid/expired/
+  revoked tokens return `401 UNAUTHENTICATED`; without `--token-secret` it returns
+  `501 UNSUPPORTED_CAPABILITY`.
+- `POST /api/auth/revoke` with a valid access `Authorization: Bearer <token>` adds
+  the token and its `jti` to the in-memory revocation set and returns `204`. Static
+  denylist entries via `--revoked-token`/`DADL_AUTH_REVOKED_TOKENS` reject matching
+  raw tokens or `jti`s. Revocation is process-local + configured denylist; use a
+  durable external store/message for multi-replica deployments starting later.
+- OIDC/JWKS: pass `--oidc-jwks-file` (plus optional `--oidc-issuer`/
+  `--oidc-audience`). Entity requests accept RS256 JWTs signed by a matching RSA JWK
+  `kid` (validated `exp`, optional `nbf`, configured `iss`/`aud`, UUID `sub`),
+  selected when the token is not a `dadl1` HMAC token. Startup fails on missing/
+  malformed JWKS. JWKS is read from the local file (remote discovery/fetch is left to
+  deployment tooling).
 
 ### Dev endpoints disabled by default
 
@@ -478,11 +504,13 @@ CLI parity/inspect, and PostgreSQL schema validation tests.
 
 ## Known limitations and follow-ups
 
-- No OIDC/JWKS/refresh/revocation or login UI; bearer tokens use a shared HMAC secret.
-  No runtime TLS termination, distributed rate limiting, or Studio visual
-  editor. Per-IP in-memory rate limiting is available via `--rate-limit-per-ip`;
-  permissions use `Authorization: Bearer` when a token secret is configured,
-  otherwise `X-DADL-Actor`. The React web runtime lives in `apps/web-runtime`
+- Auth supports HMAC access/refresh tokens, in-memory+static revocation, and local
+  OIDC/JWKS RS256 verification; remote JWKS fetch/caching/durable revocation store
+  and full hosted-IdP login redirect remain deployment follow-ups. No runtime TLS
+  termination, distributed rate limiting, or Studio visual editor. Per-IP in-memory
+  rate limiting is available via `--rate-limit-per-ip`; permissions use
+  `Authorization: Bearer` when a token secret or OIDC JWKS is configured, otherwise
+  `X-DADL-Actor`. The React web runtime lives in `apps/web-runtime`
   (`docs/web-runtime.md`). Record `where` conditions are pushed into storage queries
   (Postgres SQL/in-memory); field `fields` allowlists remain runtime masking/checks.
 - Workflows support static transitions, role restrictions, literal `set` actions,

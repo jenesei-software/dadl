@@ -4,6 +4,7 @@ import type {
   PageJson,
   QueryBodyJson,
   RecordJson,
+  RefreshResponseJson,
 } from "./model";
 
 interface ErrorEnvelope {
@@ -186,5 +187,15 @@ export class DadlApi {
       "GET",
       `/api/entities/${encodeURIComponent(entity)}/${encodeURIComponent(id)}/history?format=csv`,
     );
+  }
+
+  refreshTokens(refreshToken: string): Promise<RefreshResponseJson> {
+    return this.request<RefreshResponseJson>("POST", "/api/auth/refresh", {
+      refresh_token: refreshToken,
+    });
+  }
+
+  revokeToken(): Promise<void> {
+    return this.request<void>("POST", "/api/auth/revoke");
   }
 }

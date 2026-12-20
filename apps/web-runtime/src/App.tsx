@@ -40,6 +40,23 @@ function initialToken(): string {
   }
 }
 
+function initialRefreshToken(): string {
+  if (typeof window === "undefined") {
+    return "";
+  }
+  const queryRefresh = new URLSearchParams(window.location.search).get(
+    "refresh_token",
+  );
+  if (queryRefresh) {
+    return queryRefresh;
+  }
+  try {
+    return window.localStorage.getItem("dadl.refresh_token") ?? "";
+  } catch {
+    return "";
+  }
+}
+
 function viewIds(views: ViewsModel): string[] {
   return Object.keys(views.pages);
 }
@@ -70,6 +87,11 @@ export function App({ apiBaseUrl = "" }: { apiBaseUrl?: string }) {
   const [actorDraft, setActorDraft] = useState<string>(actor);
   const [token, setToken] = useState<string>(initialToken);
   const [tokenDraft, setTokenDraft] = useState<string>(token);
+  const [refreshToken, setRefreshToken] =
+    useState<string>(initialRefreshToken);
+  const [refreshTokenDraft, setRefreshTokenDraft] =
+    useState<string>(refreshToken);
+  const [credentialError, setCredentialError] = useState<string | null>(null);
   const [route, setRoute] = useState<ViewRoute | null>(null);
   const actorRef = useRef(actor);
   actorRef.current = actor;
@@ -116,8 +138,11 @@ export function App({ apiBaseUrl = "" }: { apiBaseUrl?: string }) {
   const applyCredentials = () => {
     const actorValue = actorDraft.trim();
     const tokenValue = tokenDraft.trim();
+    const refreshValue = refreshTokenDraft.trim();
     setActor(actorValue);
     setToken(tokenValue);
+    setRefreshToken(refreshValue);
+    setCredentialError(null);
     try {
       if (actorValue) {
         window.localStorage.setItem("dadl.actor", actorValue);
@@ -129,6 +154,60 @@ export function App({ apiBaseUrl = "" }: { apiBaseUrl?: string }) {
       } else {
         window.localStorage.removeItem("dadl.token");
       }
+      if (refreshValue) {
+        window.localStorage.setItem("dadl.refresh_token", refreshValue);
+      } else {
+        window.localStorage.removeItem("dadl.refresh_token");
+      }
+    } catch {
+      // localStorage may be unavailable in restricted contexts.
+    }
+  };
+  const refreshSession = async () => {
+    const candidate = refreshTokenDraft.trim();
+    if (!candidate) {
+      setCredentialError("Refresh token is required");
+      return;
+    }
+    setCredentialError(null);
+    try {
+      const refreshed = await api.refreshTokens(candidate);
+      setToken(refreshed.access_token);
+      setTokenDraft(refreshed.access_token);
+      setRefreshToken(refreshed.refresh_token);
+      setRefreshTokenDraft(refreshed.refresh_token);
+      try {
+        window.localStorage.setItem("dadl.token", refreshed.access_token);
+        window.localStorage.setItem(
+          "dadl.refresh_token",
+          refreshed.refresh_token,
+        );
+      } catch {
+        // localStorage may be unavailable in restricted contexts.
+      }
+    } catch (error) {
+      setCredentialError(formatError(error));
+    }
+  };
+  const signOut = async () => {
+    setCredentialError(null);
+    if (token.trim()) {
+      try {
+        await api.revokeToken();
+      } catch (error) {
+        setCredentialError(formatError(error));
+      }
+    }
+    setActor("");
+    setActorDraft("");
+    setToken("");
+    setTokenDraft("");
+    setRefreshToken("");
+    setRefreshTokenDraft("");
+    try {
+      window.localStorage.removeItem("dadl.actor");
+      window.localStorage.removeItem("dadl.token");
+      window.localStorage.removeItem("dadl.refresh_token");
     } catch {
       // localStorage may be unavailable in restricted contexts.
     }
@@ -243,11 +322,30 @@ export function App({ apiBaseUrl = "" }: { apiBaseUrl?: string }) {
             placeholder="Authorization: Bearer ..."
             onChange={(event) => setTokenDraft(event.target.value)}
           />
+          <label htmlFor="refresh-token-input">Refresh token</label>
+          <input
+            id="refresh-token-input"
+            type="password"
+            value={refreshTokenDraft}
+            placeholder="Refresh token"
+            onChange={(event) => setRefreshTokenDraft(event.target.value)}
+          />
           <button type="button" onClick={applyCredentials}>
             Apply
           </button>
+          <button type="button" onClick={() => void refreshSession()}>
+            Refresh
+          </button>
+          <button type="button" onClick={() => void signOut()}>
+            Sign out
+          </button>
         </div>
       </header>
+      {credentialError && (
+        <div className="error-banner" role="alert">
+          {credentialError}
+        </div>
+      )}
       <div className="workspace">
         <aside className="sidebar" aria-label="Navigation">
           {(views?.navigation ?? []).map((item) => {

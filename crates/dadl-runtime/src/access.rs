@@ -97,24 +97,95 @@ pub(crate) async fn authorize(
     }))
 }
 
+pub(crate) fn bearer_auth_enabled(runtime: &Runtime) -> bool {
+    runtime.inner.security.token_secret.is_some() || runtime.inner.security.oidc_jwks_file.is_some()
+}
+
+pub(crate) fn token_is_revoked(runtime: &Runtime, raw_token: &str, token_id: Option<&str>) -> bool {
+    let statically_revoked =
+        runtime.inner.security.revoked_tokens.iter().any(|entry| {
+            entry == raw_token || token_id.is_some_and(|identifier| identifier == entry)
+        });
+    if statically_revoked {
+        return true;
+    }
+    let revoked = runtime
+        .inner
+        .revoked_tokens
+        .lock()
+        .unwrap_or_else(|poisoned| poisoned.into_inner());
+    revoked.contains(raw_token) || token_id.is_some_and(|identifier| revoked.contains(identifier))
+}
+
+pub(crate) fn revoke_bearer_token(runtime: &Runtime, raw_token: &str, token_id: Option<&str>) {
+    let mut revoked = runtime
+        .inner
+        .revoked_tokens
+        .lock()
+        .unwrap_or_else(|poisoned| poisoned.into_inner());
+    revoked.insert(raw_token.to_string());
+    if let Some(identifier) = token_id {
+        revoked.insert(identifier.to_string());
+    }
+}
+
+pub(crate) fn authenticate_bearer(
+    runtime: &Runtime,
+    headers: &HeaderMap,
+) -> Result<(String, crate::token::TokenClaims), ApiError> {
+    let value = headers
+        .get(AUTHORIZATION)
+        .ok_or_else(|| ApiError::unauthenticated("missing `Authorization: Bearer` token"))?;
+    let text = value
+        .to_str()
+        .map_err(|_| ApiError::unauthenticated("`Authorization` header is not valid UTF-8"))?;
+    let token = text
+        .strip_prefix("Bearer ")
+        .map(str::trim)
+        .filter(|token| !token.is_empty())
+        .ok_or_else(|| {
+            ApiError::unauthenticated("`Authorization` header must use `Bearer <token>`")
+        })?;
+    let claims = if token.starts_with("dadl1.") {
+        let secret = runtime
+            .inner
+            .security
+            .token_secret
+            .as_deref()
+            .ok_or_else(|| ApiError::unauthenticated("HMAC token auth is not configured"))?;
+        crate::token::verify_token(secret, token).map_err(ApiError::unauthenticated)?
+    } else if let Some(path) = runtime.inner.security.oidc_jwks_file.as_deref() {
+        let jwks = std::fs::read_to_string(path).map_err(|error| {
+            ApiError::from_runtime(RuntimeError::Config(format!(
+                "cannot read OIDC JWKS file `{}`: {error}",
+                path.display()
+            )))
+        })?;
+        crate::oidc::verify_oidc_token(
+            token,
+            &jwks,
+            runtime.inner.security.oidc_issuer.as_deref(),
+            runtime.inner.security.oidc_audience.as_deref(),
+        )
+        .map_err(ApiError::unauthenticated)?
+    } else {
+        return Err(ApiError::unauthenticated(
+            "token authentication is not configured",
+        ));
+    };
+    if claims.token_type != crate::token::TOKEN_TYPE_ACCESS {
+        return Err(ApiError::unauthenticated("token is not an access token"));
+    }
+    if token_is_revoked(runtime, token, claims.token_id.as_deref()) {
+        return Err(ApiError::unauthenticated("token has been revoked"));
+    }
+    Ok((token.to_string(), claims))
+}
+
 fn resolve_actor_id(runtime: &Runtime, headers: &HeaderMap) -> Result<Option<Uuid>, ApiError> {
-    if let Some(secret) = runtime.inner.security.token_secret.as_deref() {
-        let value = headers
-            .get(AUTHORIZATION)
-            .ok_or_else(|| ApiError::unauthenticated("missing `Authorization: Bearer` token"))?;
-        let text = value
-            .to_str()
-            .map_err(|_| ApiError::unauthenticated("`Authorization` header is not valid UTF-8"))?;
-        let token = text
-            .strip_prefix("Bearer ")
-            .map(str::trim)
-            .filter(|token| !token.is_empty())
-            .ok_or_else(|| {
-                ApiError::unauthenticated("`Authorization` header must use `Bearer <token>`")
-            })?;
-        let actor_id =
-            crate::token::verify_actor_token(secret, token).map_err(ApiError::unauthenticated)?;
-        return Ok(Some(actor_id));
+    if bearer_auth_enabled(runtime) {
+        let (_, claims) = authenticate_bearer(runtime, headers)?;
+        return Ok(Some(claims.actor_id));
     }
     if runtime.model().permissions.is_none() {
         return Ok(None);

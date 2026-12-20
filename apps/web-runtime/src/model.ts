@@ -159,6 +159,14 @@ export interface HistoryPageJson {
   offset: number;
 }
 
+export interface RefreshResponseJson {
+  token_type: string;
+  access_token: string;
+  refresh_token: string;
+  expires_in: number;
+  actor_id: string;
+}
+
 export interface QueryFilterJson {
   field: string;
   op: ViewFilterOperator;

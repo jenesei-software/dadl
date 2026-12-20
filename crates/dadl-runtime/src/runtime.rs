@@ -6,9 +6,9 @@ use dadl_analyzer::check_document;
 use dadl_data::{ApplyOptions, DataValue, SchemaPlanner, SchemaState, StoragePort};
 use dadl_model::ApplicationModel;
 use dadl_parser::DocumentFormat;
-use std::collections::BTreeMap;
+use std::collections::{BTreeMap, BTreeSet};
 use std::path::Path;
-use std::sync::Arc;
+use std::sync::{Arc, Mutex as StdMutex};
 use tokio::sync::{Mutex, MutexGuard};
 
 /// Options controlling runtime schema synchronization and HTTP security.
@@ -30,6 +30,7 @@ pub(crate) struct RuntimeInner {
     pub(crate) model: ApplicationModel,
     pub(crate) computed: BTreeMap<String, EntityComputed>,
     pub(crate) security: SecurityOptions,
+    pub(crate) revoked_tokens: StdMutex<BTreeSet<String>>,
     pub(crate) rate_limiter: Option<RateLimiter>,
     pub(crate) metrics: Metrics,
 }
@@ -78,6 +79,9 @@ impl Runtime {
             ));
         }
         validate_cors_origins(&options.security.cors_origins)?;
+        if let Some(jwks_file) = options.security.oidc_jwks_file.as_deref() {
+            crate::oidc::validate_jwks_file(jwks_file).map_err(RuntimeError::Config)?;
+        }
         let rate_limit_per_ip = options.security.rate_limit_per_ip;
         let rate_limiter = options
             .security
@@ -144,6 +148,7 @@ impl Runtime {
                 model: effective_model,
                 computed,
                 security: options.security,
+                revoked_tokens: StdMutex::new(BTreeSet::new()),
                 rate_limiter,
                 metrics: Metrics::default(),
             }),
@@ -392,6 +397,7 @@ mod tests {
                 model,
                 computed: BTreeMap::new(),
                 security: SecurityOptions::default(),
+                revoked_tokens: StdMutex::new(BTreeSet::new()),
                 rate_limiter: None,
                 metrics: Metrics::default(),
             }),

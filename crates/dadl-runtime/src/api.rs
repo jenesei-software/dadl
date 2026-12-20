@@ -37,7 +37,9 @@ pub fn router(runtime: Runtime) -> Router {
             "/api/entities/{entity}/{id}",
             get(read_entity).patch(update_entity).delete(delete_entity),
         )
-        .route("/api/entities/{entity}/{id}/history", get(history_entity));
+        .route("/api/entities/{entity}/{id}/history", get(history_entity))
+        .route("/api/auth/refresh", post(refresh_token))
+        .route("/api/auth/revoke", post(revoke_token));
     if runtime.inner.security.dev_endpoints {
         let dev_router = Router::new()
             .route("/api/dev/templates", get(crate::dev::templates))
@@ -88,6 +90,61 @@ async fn metrics(State(runtime): State<Runtime>) -> Response {
 
 async fn model(State(runtime): State<Runtime>) -> Json<ApplicationModel> {
     Json(runtime.model().clone())
+}
+
+async fn refresh_token(State(runtime): State<Runtime>, body: Bytes) -> Result<Response, ApiError> {
+    let Some(secret) = runtime.inner.security.token_secret.as_deref() else {
+        return Err(ApiError::new(
+            StatusCode::NOT_IMPLEMENTED,
+            "UNSUPPORTED_CAPABILITY",
+            "token refresh requires `--token-secret`",
+        ));
+    };
+    let body = parse_json_body(&body, false)?;
+    let refresh = body
+        .get("refresh_token")
+        .and_then(Value::as_str)
+        .map(str::trim)
+        .filter(|token| !token.is_empty())
+        .ok_or_else(|| ApiError::bad_request("INVALID_BODY", "`refresh_token` is required"))?;
+    let claims = crate::token::verify_token(secret, refresh).map_err(ApiError::unauthenticated)?;
+    if claims.token_type != crate::token::TOKEN_TYPE_REFRESH {
+        return Err(ApiError::unauthenticated("token is not a refresh token"));
+    }
+    if crate::access::token_is_revoked(&runtime, refresh, claims.token_id.as_deref()) {
+        return Err(ApiError::unauthenticated("token has been revoked"));
+    }
+    crate::access::revoke_bearer_token(&runtime, refresh, claims.token_id.as_deref());
+    let access_ttl = match runtime.inner.security.token_ttl_seconds {
+        0 => 3600,
+        value => value,
+    };
+    let refresh_ttl = match runtime.inner.security.refresh_ttl_seconds {
+        0 => 86_400,
+        value => value,
+    };
+    let access_token = crate::token::issue_actor_token(secret, claims.actor_id, Some(access_ttl))
+        .map_err(ApiError::from_runtime)?;
+    let refresh_token =
+        crate::token::issue_refresh_token(secret, claims.actor_id, Some(refresh_ttl))
+            .map_err(ApiError::from_runtime)?;
+    Ok(Json(json!({
+        "token_type": "Bearer",
+        "access_token": access_token,
+        "refresh_token": refresh_token,
+        "expires_in": access_ttl,
+        "actor_id": claims.actor_id.to_string(),
+    }))
+    .into_response())
+}
+
+async fn revoke_token(
+    State(runtime): State<Runtime>,
+    headers: HeaderMap,
+) -> Result<Response, ApiError> {
+    let (raw_token, claims) = crate::access::authenticate_bearer(&runtime, &headers)?;
+    crate::access::revoke_bearer_token(&runtime, &raw_token, claims.token_id.as_deref());
+    Ok(StatusCode::NO_CONTENT.into_response())
 }
 
 fn entity_model(runtime: &Runtime, entity: &str) -> Result<EntityModel, ApiError> {
