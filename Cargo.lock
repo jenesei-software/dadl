@@ -510,6 +510,7 @@ dependencies = [
  "dadl-parser",
  "pulldown-cmark",
  "serde",
+ "serde_json",
 ]
 
 [[package]]

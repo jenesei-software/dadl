@@ -1,81 +1,130 @@
 import { useEffect, useMemo, useRef, useState } from "react";
 import {
-  docs,
+  docLocaleSwitchTarget,
+  docRoutePath,
+  docUi,
   getDoc,
+  getDocLocale,
   renderMarkdown,
+  resolveDocNav,
   rewriteRenderedLinks,
   searchDocs,
+  type DocLocaleCode,
 } from "./docs";
 import { renderMermaidDiagrams } from "./mermaid";
 
 interface DocsPageProps {
   slug?: string;
+  locale: DocLocaleCode;
   onNavigate: (to: string) => void;
 }
 
-export function DocsPage({ slug, onNavigate }: DocsPageProps) {
-  const doc = getDoc(slug);
+export function DocsPage({ slug, locale, onNavigate }: DocsPageProps) {
+  const doc = getDoc(slug, locale);
+  const localeInfo = getDocLocale(locale);
+  const ui = docUi(locale);
+  const navGroups = resolveDocNav(locale);
   const articleRef = useRef<HTMLElement>(null);
   const [query, setQuery] = useState("");
   const rendered = useMemo(
     () => (doc ? renderMarkdown(doc.source) : { html: "", headings: [] }),
     [doc],
   );
-  const searchResults = useMemo(() => searchDocs(query), [query]);
+  const searchResults = useMemo(
+    () => searchDocs(query, locale),
+    [query, locale],
+  );
 
   useEffect(() => {
     if (articleRef.current && doc) {
-      rewriteRenderedLinks(articleRef.current, doc.slug);
+      rewriteRenderedLinks(articleRef.current, doc.slug, locale);
       void renderMermaidDiagrams(articleRef.current);
     }
-  }, [doc, rendered.html]);
+  }, [doc, rendered.html, locale]);
 
   if (!doc) {
     return (
       <main className="not-found-page">
-        <h1>Document not found</h1>
-        <p>The documentation page `{slug}` does not exist.</p>
+        <h1>{locale === "ru-RU" ? "Документ не найден" : "Document not found"}</h1>
+        <p>
+          {locale === "ru-RU"
+            ? `Страница документации «${slug}» не существует.`
+            : `The documentation page \`${slug}\` does not exist.`}
+        </p>
         <div className="not-found-actions">
-          <a href="/docs">Back to documentation</a>
-          <a href="/">Back to landing</a>
+          <a href={docRoutePath(locale, "overview")}>
+            {locale === "ru-RU" ? "К документации" : "Back to documentation"}
+          </a>
+          <a href="/">{locale === "ru-RU" ? "На главную" : "Back to landing"}</a>
         </div>
       </main>
     );
   }
 
   const trimmedQuery = query.trim();
+  const localeTargets = docLocaleSwitchTarget(locale, doc.slug);
+  const showTopNav = navGroups.some((group) => group.entries.length > 0);
 
   return (
-    <div className="docs-shell">
+    <div className="docs-shell" data-docs-locale={locale}>
       <header className="docs-topbar">
         <a className="docs-brand" href="/">
           DADL
         </a>
-        <span className="docs-topbar-title">Documentation</span>
+        <span className="docs-topbar-title">{localeInfo.title}</span>
+        {showTopNav && (
+          <nav className="docs-topnav" aria-label={ui.docsAria}>
+            {navGroups.map((group) => {
+              const first = group.entries[0];
+              if (!first) return null;
+              return (
+                <a key={group.title} href={docRoutePath(locale, first.slug)}>
+                  {group.title}
+                </a>
+              );
+            })}
+          </nav>
+        )}
+        <div className="docs-locales" role="group" aria-label={ui.languageAria}>
+          {localeTargets.map((target) => (
+            <a
+              key={target.locale.code}
+              className={target.active ? "docs-locale active" : "docs-locale"}
+              href={target.href}
+              hrefLang={target.locale.lang}
+              lang={target.locale.lang}
+              title={target.locale.label}
+              aria-current={target.active ? "true" : undefined}
+            >
+              {target.locale.code.toUpperCase()}
+            </a>
+          ))}
+        </div>
         <button type="button" onClick={() => onNavigate("/")}>
-          Landing
+          {ui.landing}
         </button>
       </header>
       <div className="docs-layout">
-        <aside className="docs-sidebar" aria-label="Documentation">
+        <aside className="docs-sidebar" aria-label={ui.docsAria}>
           <form
             className="docs-search"
             role="search"
             onSubmit={(event) => event.preventDefault()}
           >
-            <label htmlFor="docs-search-input">Search documentation</label>
+            <label htmlFor="docs-search-input">{ui.searchLabel}</label>
             <div className="docs-search-field">
               <input
                 id="docs-search-input"
                 type="search"
-                placeholder="Search docs…"
+                placeholder={ui.searchPlaceholder}
                 value={query}
                 onChange={(event) => setQuery(event.target.value)}
               />
               {query && (
                 <button
                   type="button"
-                  aria-label="Clear search"
+                  className="docs-search-clear"
+                  aria-label={ui.clearSearch}
                   onClick={() => setQuery("")}
                 >
                   ×
@@ -87,14 +136,14 @@ export function DocsPage({ slug, onNavigate }: DocsPageProps) {
             <div className="docs-search-results" aria-live="polite">
               {searchResults.length === 0 ? (
                 <p className="docs-search-empty">
-                  No matching documents for `{trimmedQuery}`.
+                  {ui.noResults.replace("{query}", trimmedQuery)}
                 </p>
               ) : (
                 <ul>
                   {searchResults.map((result) => (
                     <li key={result.slug}>
                       <a
-                        href={`/docs/${result.slug}${
+                        href={`${docRoutePath(locale, result.slug)}${
                           result.headingId ? `#${result.headingId}` : ""
                         }`}
                         onClick={() => setQuery("")}
@@ -108,18 +157,23 @@ export function DocsPage({ slug, onNavigate }: DocsPageProps) {
               )}
             </div>
           )}
-          <nav>
-            {docs.map((entry) => (
-              <a
-                key={entry.slug}
-                href={`/docs/${entry.slug}`}
-                className={entry.slug === doc.slug ? "active" : ""}
-                aria-current={entry.slug === doc.slug ? "page" : undefined}
-              >
-                {entry.title}
-              </a>
-            ))}
-          </nav>
+          {navGroups.map((group) => (
+            <section className="docs-nav-group" key={group.title}>
+              <h2>{group.title}</h2>
+              <nav aria-label={group.title}>
+                {group.entries.map((entry) => (
+                  <a
+                    key={entry.slug}
+                    href={docRoutePath(locale, entry.slug)}
+                    className={entry.slug === doc.slug ? "active" : ""}
+                    aria-current={entry.slug === doc.slug ? "page" : undefined}
+                  >
+                    {entry.title}
+                  </a>
+                ))}
+              </nav>
+            </section>
+          ))}
         </aside>
         <main className="docs-main">
           <article
@@ -129,8 +183,8 @@ export function DocsPage({ slug, onNavigate }: DocsPageProps) {
             dangerouslySetInnerHTML={{ __html: rendered.html }}
           />
         </main>
-        <aside className="docs-toc" aria-label="On this page">
-          <h2>On this page</h2>
+        <aside className="docs-toc" aria-label={ui.tocTitle}>
+          <h2>{ui.tocTitle}</h2>
           {rendered.headings.length > 0 ? (
             <ul>
               {rendered.headings.map((heading) => (
@@ -143,7 +197,7 @@ export function DocsPage({ slug, onNavigate }: DocsPageProps) {
               ))}
             </ul>
           ) : (
-            <p className="muted">No sections</p>
+            <p className="muted">{ui.noSections}</p>
           )}
         </aside>
       </div>

@@ -66,6 +66,8 @@ describe("website SEO and social metadata", () => {
     const routes = collectStaticRouteMetadata(workspaceRoot);
     expect(routes[0].path).toBe("/docs");
     expect(routes.some((route) => route.path === "/docs/runtime")).toBe(true);
+    expect(routes.some((route) => route.path === "/docs/ru-RU")).toBe(true);
+    expect(routes.some((route) => route.path === "/docs/ru-RU/language")).toBe(true);
     const dir = mkdtempSync(join(tmpdir(), "dadl-website-seo-"));
     try {
       writeFileSync(
@@ -87,6 +89,21 @@ describe("website SEO and social metadata", () => {
       expect(runtime).toContain(
         'link rel="canonical" href="https://example.test/docs/runtime"',
       );
+      const ruIndex = readFileSync(join(dir, "docs/ru-RU/index.html"), "utf8");
+      expect(ruIndex).toContain("<title>Документация — DADL</title>");
+      expect(ruIndex).toContain(
+        'property="og:url" content="https://example.test/docs/ru-RU"',
+      );
+      const ruLanguage = readFileSync(
+        join(dir, "docs/ru-RU/language/index.html"),
+        "utf8",
+      );
+      expect(ruLanguage).toContain(
+        "<title>Справочник по языку DADL MVP — DADL</title>",
+      );
+      expect(ruLanguage).toContain(
+        'link rel="canonical" href="https://example.test/docs/ru-RU/language"',
+      );
     } finally {
       rmSync(dir, { recursive: true, force: true });
     }
@@ -104,6 +121,17 @@ describe("website SEO and social metadata", () => {
     expect(
       document.head.querySelector('link[rel="canonical"]')?.getAttribute("href"),
     ).toContain("/docs/runtime");
+  });
+
+  it("updates document metadata for Russian docs routes", async () => {
+    setPath("/docs/ru-RU/language");
+    render(<App />);
+    await waitFor(() =>
+      expect(document.title).toBe("Справочник по языку DADL MVP — DADL"),
+    );
+    expect(
+      document.head.querySelector('link[rel="canonical"]')?.getAttribute("href"),
+    ).toContain("/docs/ru-RU/language");
   });
 });
 
@@ -143,6 +171,34 @@ describe("documentation search", () => {
       screen.getByText(/No matching documents for/),
     ).toBeInTheDocument();
   });
+
+  it("scopes search to the active locale and navigates to localized docs", async () => {
+    const user = userEvent.setup();
+    const results = searchDocs("языку", "ru-RU");
+    expect(results.length).toBeGreaterThan(0);
+    expect(results.every((result) => result.locale === "ru-RU")).toBe(true);
+    expect(results[0].slug).toBe("language");
+    expect(searchDocs("языку", "en-US")).toEqual([]);
+
+    setPath("/docs/ru-RU/language");
+    render(<App />);
+    const input = screen.getByLabelText("Поиск по документации");
+    await user.type(input, "языку");
+    const result = await waitFor(() => {
+      const link = document.querySelector<HTMLAnchorElement>(
+        ".docs-search-results a",
+      );
+      expect(link).not.toBeNull();
+      return link as HTMLAnchorElement;
+    });
+    expect(result.getAttribute("href")).toMatch(/^\/docs\/ru-RU\/language/);
+
+    await user.clear(input);
+    await user.type(input, "zzzz-missing");
+    expect(
+      screen.getByText(/Ничего не найдено по запросу/),
+    ).toBeInTheDocument();
+  });
 });
 
 describe("Mermaid diagram rendering", () => {
@@ -167,6 +223,35 @@ describe("Mermaid diagram rendering", () => {
     expect(rendered.headings).toEqual([
       { id: "diagram", text: "Diagram", level: 2 },
     ]);
+  });
+
+  it("renders callouts, strips front matter, and keeps localized mermaid blocks", () => {
+    const rendered = renderMarkdown(
+      [
+        "---",
+        "title: Front Matter Title",
+        "description: Front matter description",
+        "---",
+        "# Body Title",
+        "",
+        "> **Note:** Read carefully.",
+        "",
+        "> **Осторожно:** Опасно.",
+        "",
+        "```mermaid",
+        "flowchart TD",
+        "  A --> B",
+        "```",
+      ].join("\n"),
+    );
+    expect(rendered.html).not.toContain("Front Matter Title");
+    expect(rendered.html).toContain("<h1>Body Title</h1>");
+    expect(rendered.html).toContain('<blockquote class="callout-note">');
+    expect(rendered.html).toContain('<blockquote class="callout-danger">');
+    expect(rendered.html).toContain(
+      '<div class="mermaid" data-mermaid-block="true">flowchart TD',
+    );
+    expect(rendered.headings).toEqual([]);
   });
 
   it("uses the injected loader and preserves fallback source on failure", async () => {

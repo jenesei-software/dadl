@@ -160,6 +160,42 @@ describe("DADL website documentation", () => {
     expect(window.location.pathname).toBe("/");
     expect(screen.getByRole("heading", { name: "DADL" })).toBeInTheDocument();
   });
+
+  it("renders Russian docs with localized chrome, grouped navigation, and language switch", async () => {
+    const user = userEvent.setup();
+    setPath("/docs/ru-RU/language");
+    render(<App />);
+
+    expect(
+      screen.getByRole("heading", { level: 1, name: /Справочник по языку DADL MVP/ }),
+    ).toBeInTheDocument();
+    expect(screen.getByText("Документация")).toBeInTheDocument();
+    expect(screen.getByRole("heading", { name: "Руководство" })).toBeInTheDocument();
+    expect(screen.getByRole("heading", { name: "На этой странице" })).toBeInTheDocument();
+    expect(screen.getByLabelText("Поиск по документации")).toBeInTheDocument();
+    expect(screen.getByRole("link", { name: "RU-RU" })).toHaveAttribute(
+      "href",
+      "/docs/ru-RU/language",
+    );
+    await user.click(screen.getByRole("link", { name: "EN-US" }));
+    expect(window.location.pathname).toBe("/docs/language");
+    expect(
+      screen.getByRole("heading", { level: 1, name: /DADL MVP language reference/ }),
+    ).toBeInTheDocument();
+  });
+
+  it("shows a localized not-found state for a missing Russian doc", () => {
+    setPath("/docs/ru-RU/does-not-exist");
+    render(<App />);
+
+    expect(
+      screen.getByRole("heading", { name: "Документ не найден" }),
+    ).toBeInTheDocument();
+    expect(screen.getByRole("link", { name: "К документации" })).toHaveAttribute(
+      "href",
+      "/docs/ru-RU",
+    );
+  });
 });
 
 describe("documentation helpers", () => {

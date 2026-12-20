@@ -4,11 +4,15 @@ Status snapshot after completing the data/query/schema follow-ups, runtime/secur
 hardening (TLS, shared rate limiting, OIDC login redirect, policy metrics, coordinated
 audit pruning), Studio migration UI, Studio multi-file workspace/save/autocomplete/
 breakpoint debugger (X-01), web runtime themes/custom components/nested
-layouts/permission hints (X-03), and website docs experience (search, Mermaid, route
-metadata). Remaining backlog is the larger platform item P-04 (external JS/TS UI
-plugin host/process plugins/physical plugin crate split), optional pixel screenshot
-diff (Q-02), plus optional follow-ups noted in rows. Behavior changes still start as
-OpenSpec `sdd-loop` changes before implementation.
+layouts/permission hints (X-03), website docs experience (search, Mermaid, route
+metadata), and bilingual English/Russian structured docs portal with grouped
+navigation/language switch in the docs plugin and website. Remaining backlog is the
+larger platform item P-04 (external JS/TS UI
+plugin host/process plugins/physical plugin crate split), X-01 follow-ups X-06
+(cross-file imports), X-07 (stdio JSON-RPC LSP server), X-08 (expression/workflow
+stepping debugger), optional pixel screenshot diff (Q-02), plus optional follow-ups
+noted in rows. Behavior changes still start as OpenSpec `sdd-loop` changes before
+implementation.
 
 ## Declarative landing task (new north-star slice)
 
@@ -54,7 +58,7 @@ manifests, resolving to a static `dist/` that matches the current site one-to-on
   DOM/docs/CSS parity harness; optional pixel screenshot diff not automated).
 - [x] `/`, `/docs`, `/docs/:slug`, markdown links and unknown-route behavior match
   (static `404.html` + runtime 404/asset/directory hosting; docs bundle full repository
-  README + `docs/*.md` via `source_root`).
+  `docs/en-US` + `docs/ru-RU` via `source_root`).
 - [x] Production build works statically through `dadl-runtime --web-dir` (`404.html`
   served with HTTP 404 for unknown non-API paths; API routes keep precedence).
 - [x] Tests cover model diagnostics, build output, docs routing/rendering, wordmark
@@ -103,15 +107,18 @@ manifests, resolving to a static `dist/` that matches the current site one-to-on
 | X-01 | Studio multi-file workspace, save-to-disk, LSP/autocomplete, breakpoint debugger | Complete: multi-file tabs/workspace persistence and save-to-disk handle/picker/download fallback (`add-studio-multi-file-workspace`), plus context-aware autocomplete dev endpoint/editor popup and computed-field trace/breakpoint debugger panel (`add-studio-autocomplete-and-debugger`); HTTP dev endpoints replace a separate stdio LSP transport |
 | X-02 | Authenticated `/api/dev/*`, runtime model watcher/hot reload | Complete: optional `--dev-token`/`DADL_DEV_TOKEN` bearer auth on disabled-by-default `/api/dev/*` (`add-dev-endpoint-auth`); `Runtime::reload_model` + file watcher (`--watch-model`, `--watch-model-interval-seconds`, `dadl dev --watch`) with schema/computed hot reload and weak-ref polling (`add-runtime-model-hot-reload`) |
 | X-03 | Web runtime themes/custom components/nested layouts/token UI/permission hints | Complete: theme modes/design tokens + Theme selector, reusable `views.components`, recursive nested `sections` layouts (`add-view-themes-components-layouts`), and runtime `/api/auth/me` identity + advisory role/action permission hints with disabled actions/summaries (`add-runtime-identity-permission-hints`) |
-| X-04 | Website SSR/SEO/OG/social previews, docs search, Mermaid diagram rendering | Implemented in `enhance-website-docs-experience`: per-route title/description/canonical/Open Graph/Twitter metadata in SPA, build-emitted static route HTML with baked metadata (`dist/docs/**`), client-side docs search with excerpts/navigation, and lazy Mermaid rendering with dark theme/fallback source; full article HTML SSR and declarative-site plugin parity for these enhancements remain optional follow-ups |
+| X-04 | Website SSR/SEO/OG/social previews, docs search, Mermaid diagram rendering | Implemented in `enhance-website-docs-experience`: per-route title/description/canonical/Open Graph/Twitter metadata in SPA, build-emitted static route HTML with baked metadata (`dist/docs/**`), client-side docs search with excerpts/navigation, and lazy Mermaid rendering with dark theme/fallback source; bilingual grouped docs, localized search/Mermaid/metadata and language switch added to both docs plugin and website in `add-bilingual-structured-docs`; full article HTML SSR remains an optional follow-up |
 | X-05 | Deployment/CI for website (GitHub Pages/static host) and browser E2E suite | Complete: CI/static deploy in `add-website-ci`, web runtime Playwright E2E in `add-web-runtime-browser-e2e`, and CI web job installs Playwright Chromium + runs E2E (`wire-ci-e2e-tls`) alongside Rust/PostgreSQL/TLS/website parity/artifact jobs |
+| X-06 | Cross-file model imports and workspace composition | Planned: workspace/import manifest or `imports` syntax, deterministic merge semantics for entities/permissions/workflows/views/plugins, path/workspace-boundary/cycle/duplicate diagnostics, and CLI/runtime/Studio multi-file loading |
+| X-07 | CLI stdio JSON-RPC LSP server | Planned: `dadl lsp` over stdio with Content-Length framing, initialize/capabilities, didOpen/didChange/didClose diagnostics, and completion via `dadl-devtools::complete_model`; hover/definition/code actions later |
+| X-08 | Expression/workflow stepping debugger | Planned: expression/guard source spans, stateful debug sessions (`start`/`step`/`continue`/`variables`/`stop`), and workflow guard/transition simulation; current Studio breakpoints only step computed fields from trace |
 
 ### Documentation / verification follow-ups (P2)
 
 | ID | Task | Notes |
 |---|---|---|
 | Q-01 | Keep roadmap/plugin docs linked from README and website docs browser | This file + `docs/plugins.md` |
-| Q-02 | Add visual regression/parity harness for landing once plugin-built | Done via `pnpm website:parity` DOM/docs/CSS parity harness (`add-website-parity-harness`); optional pixel screenshot diff remains (should align declarative docs plugin with website search/Mermaid/metadata first) |
+| Q-02 | Add visual regression/parity harness for landing once plugin-built | Done via `pnpm website:parity` DOM/docs/CSS parity harness (`add-website-parity-harness`), extended to bilingual docs parity in `add-bilingual-structured-docs` (search/Mermaid/callouts/language switch/metadata); optional pixel screenshot diff remains |
 
 ## Recommended next step
 
@@ -120,9 +127,11 @@ including name-derived schema adoption, query projection pushdown, targeted Post
 materialized evaluation, Studio schema migrations, Studio multi-file
 workspace/save/autocomplete/breakpoint debugger, web runtime themes/custom
 components/nested layouts/permission hints, hosted OIDC redirect/exchange, website
-metadata/search/Mermaid, and policy metrics. Remaining larger item is P-04 (external
-JS/TS UI plugin host/process plugins/physical runtime plugin crate split) plus
-optional Q-02 pixel screenshot diff (after aligning declarative site features with
-the React website). The landing model remains the acceptance test for plugin
-boundaries: if it cannot describe the current site without kernel special cases, the
-plugin boundaries are wrong.
+metadata/search/Mermaid, bilingual docs portal, and policy metrics. Remaining larger
+item is P-04 (external
+JS/TS UI plugin host/process plugins/physical runtime plugin crate split), followed by
+the bounded X-01 follow-ups X-06 cross-file imports, X-07 stdio JSON-RPC LSP server,
+and X-08 expression/workflow stepping debugger, plus optional Q-02 pixel screenshot
+diff. The landing model remains the acceptance test for plugin boundaries: if it
+cannot describe the current site without kernel special cases, the plugin boundaries
+are wrong.

@@ -188,7 +188,14 @@ site:
             decoded = pathname;
           }
           const normalized = decoded.replace(/\/+$/, "") || "/";
-          if (normalized.startsWith("/docs/")) {
+          if (normalized.startsWith("/docs/ru-RU/")) {
+            const slug = normalized.slice("/docs/ru-RU/".length);
+            title.textContent = "Документ не найден";
+            message.textContent = `Страница документации «${slug}» не существует.`;
+          } else if (normalized.startsWith("/docs/ru-RU")) {
+            title.textContent = "Документ не найден";
+            message.textContent = "Страница документации не существует.";
+          } else if (normalized.startsWith("/docs/")) {
             const slug = normalized.slice("/docs/".length);
             title.textContent = "Document not found";
             message.textContent = `The documentation page \`${slug}\` does not exist.`;
@@ -198,11 +205,75 @@ site:
           }
         })();
 docs:
-  title: Documentation
   brand: DADL
   base_path: /docs
   source_root: ../..
-  sources:
-    - README.md
-    - docs/*.md
-  overview: README.md
+  locales:
+    - code: en-US
+      label: English
+      lang: en-US
+      title: Documentation
+      sources:
+        - docs/en-US/README.md
+        - docs/en-US/*.md
+      overview: docs/en-US/README.md
+      navigation:
+        - title: Getting started
+          items:
+            - overview
+            - concept
+        - title: Guide
+          items:
+            - language
+            - expressions
+            - data-engine
+            - runtime
+            - web-runtime
+            - studio
+            - devtools
+            - dependencies
+            - diagnostics
+        - title: Platform
+          items:
+            - plugins
+            - plugin-authoring
+            - site
+            - docs-plugin
+            - wordmark-plugin
+        - title: Roadmap
+          items:
+            - roadmap
+    - code: ru-RU
+      label: Русский
+      lang: ru-RU
+      title: Документация
+      sources:
+        - docs/ru-RU/README.md
+        - docs/ru-RU/*.md
+      overview: docs/ru-RU/README.md
+      navigation:
+        - title: Начало работы
+          items:
+            - overview
+            - concept
+        - title: Руководство
+          items:
+            - language
+            - expressions
+            - data-engine
+            - runtime
+            - web-runtime
+            - studio
+            - devtools
+            - dependencies
+            - diagnostics
+        - title: Платформа
+          items:
+            - plugins
+            - plugin-authoring
+            - site
+            - docs-plugin
+            - wordmark-plugin
+        - title: Дорожная карта
+          items:
+            - roadmap

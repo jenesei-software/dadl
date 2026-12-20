@@ -2,7 +2,12 @@ import { useEffect, useState } from "react";
 import type { MouseEvent as ReactMouseEvent } from "react";
 import { DocsPage } from "./DocsPage";
 import { LandingPage } from "./LandingPage";
-import { getDoc } from "./docs";
+import {
+  DEFAULT_DOC_LOCALE,
+  getDoc,
+  isDocLocale,
+  type DocLocaleCode,
+} from "./docs";
 import {
   applyDocumentMeta,
   docMeta,
@@ -13,18 +18,37 @@ import {
 
 type Route =
   | { kind: "landing" }
-  | { kind: "docs"; slug?: string }
+  | { kind: "docs"; locale: DocLocaleCode; slug?: string }
   | { kind: "not-found" };
+
+function parseDocsRoute(rest: string): { locale: DocLocaleCode; slug?: string } {
+  const trimmed = rest.replace(/\/+$/, "");
+  if (!trimmed) return { locale: DEFAULT_DOC_LOCALE };
+  let decoded = trimmed;
+  try {
+    decoded = decodeURIComponent(trimmed);
+  } catch {
+    decoded = trimmed;
+  }
+  const segments = decoded.split("/").filter(Boolean);
+  const first = segments[0];
+  if (first && isDocLocale(first)) {
+    const slug = segments.slice(1).join("/");
+    return { locale: first, slug: slug || undefined };
+  }
+  if (first === "en-US") {
+    return { locale: "en-US" };
+  }
+  return { locale: DEFAULT_DOC_LOCALE, slug: decoded };
+}
 
 function parseRoute(pathname: string): Route {
   if (pathname === "/" || pathname === "") return { kind: "landing" };
-  if (pathname === "/docs" || pathname === "/docs/") return { kind: "docs" };
+  if (pathname === "/docs" || pathname === "/docs/") {
+    return { kind: "docs", locale: DEFAULT_DOC_LOCALE };
+  }
   if (pathname.startsWith("/docs/")) {
-    const slug = decodeURIComponent(pathname.slice("/docs/".length)).replace(
-      /\/+$/,
-      "",
-    );
-    return slug ? { kind: "docs", slug } : { kind: "docs" };
+    return { kind: "docs", ...parseDocsRoute(pathname.slice("/docs/".length)) };
   }
   return { kind: "not-found" };
 }
@@ -46,20 +70,21 @@ export function App() {
     }
     if (currentRoute.kind === "docs") {
       if (!currentRoute.slug) {
-        applyDocumentMeta(docsIndexMeta());
+        applyDocumentMeta(docsIndexMeta(currentRoute.locale));
         return;
       }
-      const doc = getDoc(currentRoute.slug);
+      const doc = getDoc(currentRoute.slug, currentRoute.locale);
       if (doc) {
         applyDocumentMeta(
           docMeta({
             slug: doc.slug,
             title: doc.title,
             description: doc.description,
+            locale: currentRoute.locale,
           }),
         );
       } else {
-        applyDocumentMeta(notFoundMeta(location));
+        applyDocumentMeta(notFoundMeta(location, currentRoute.locale));
       }
       return;
     }
@@ -111,7 +136,11 @@ export function App() {
     <div className="site-root" onClick={handleClick}>
       {route.kind === "landing" && <LandingPage />}
       {route.kind === "docs" && (
-        <DocsPage slug={route.slug} onNavigate={navigate} />
+        <DocsPage
+          slug={route.slug}
+          locale={route.locale}
+          onNavigate={navigate}
+        />
       )}
       {route.kind === "not-found" && (
         <main className="not-found-page">

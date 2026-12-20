@@ -7,8 +7,50 @@ import {
   extractDocDescription,
   injectMetaIntoHtml,
   landingMeta,
+  type MetaLocale,
   type RouteMeta,
 } from "./src/meta.ts";
+
+interface FrontMatter {
+  title?: string;
+  description?: string;
+}
+
+function splitFrontMatter(source: string): { body: string; frontMatter: FrontMatter } {
+  const text = source.replace(/^\uFEFF/, "");
+  const lines = text.split(/\r?\n/);
+  if (lines[0]?.trim() !== "---") {
+    return { body: text, frontMatter: {} };
+  }
+  const frontMatter: FrontMatter = {};
+  let closeIndex = -1;
+  for (let index = 1; index < lines.length; index += 1) {
+    if (lines[index].trim() === "---") {
+      closeIndex = index;
+      break;
+    }
+    const separator = lines[index].indexOf(":");
+    if (separator < 0) continue;
+    const key = lines[index].slice(0, separator).trim();
+    let value = lines[index].slice(separator + 1).trim();
+    if (
+      (value.startsWith('"') && value.endsWith('"')) ||
+      (value.startsWith("'") && value.endsWith("'"))
+    ) {
+      value = value.slice(1, -1);
+    }
+    if (!value) continue;
+    if (key === "title") frontMatter.title = value;
+    if (key === "description") frontMatter.description = value;
+  }
+  if (closeIndex < 0) {
+    return { body: text, frontMatter: {} };
+  }
+  return {
+    body: lines.slice(closeIndex + 1).join("\n"),
+    frontMatter,
+  };
+}
 
 function titleFromSource(source: string, fallback: string): string {
   const line = source
@@ -24,27 +66,46 @@ function titleFromSlug(slug: string): string {
     .join(" ");
 }
 
-export function collectStaticRouteMetadata(rootDir: string): RouteMeta[] {
-  const readme = readFileSync(join(rootDir, "README.md"), "utf8");
-  const docsDir = join(rootDir, "docs");
-  const docs = readdirSync(docsDir)
+function collectLocaleRoutes(
+  rootDir: string,
+  locale: MetaLocale,
+  docsDir: string,
+  overviewPath: string,
+): RouteMeta[] {
+  const overviewRaw = readFileSync(join(rootDir, overviewPath), "utf8");
+  const overview = splitFrontMatter(overviewRaw);
+  const docs = readdirSync(join(rootDir, docsDir))
     .filter((name) => name.toLowerCase().endsWith(".md"))
     .map((name) => {
       const slug = name.replace(/\.md$/i, "");
-      const source = readFileSync(join(docsDir, name), "utf8");
+      if (slug.toLowerCase() === "readme") return null;
+      const raw = readFileSync(join(rootDir, docsDir, name), "utf8");
+      const { body, frontMatter } = splitFrontMatter(raw);
       return docMeta({
         slug,
-        title: titleFromSource(source, titleFromSlug(slug)),
-        description: extractDocDescription(source),
+        title: frontMatter.title ?? titleFromSource(body, titleFromSlug(slug)),
+        description: frontMatter.description ?? extractDocDescription(body),
+        locale,
       });
     })
+    .filter((route): route is RouteMeta => route !== null)
     .sort((left, right) => left.path.localeCompare(right.path));
-  const overview = docMeta({
-    slug: "overview",
-    title: titleFromSource(readme, "Overview"),
-    description: extractDocDescription(readme),
-  });
-  return [docsIndexMeta(), overview, ...docs];
+  const index = docsIndexMeta(locale);
+  if (overview.frontMatter.title || overview.frontMatter.description) {
+    // Index metadata still represents the docs home; the overview body is rendered by the SPA.
+  }
+  return [index, ...docs];
+}
+
+export function collectStaticRouteMetadata(rootDir: string): RouteMeta[] {
+  const en = collectLocaleRoutes(
+    rootDir,
+    "en-US",
+    "docs/en-US",
+    "docs/en-US/README.md",
+  );
+  const ru = collectLocaleRoutes(rootDir, "ru-RU", "docs/ru-RU", "docs/ru-RU/README.md");
+  return [...en, ...ru];
 }
 
 export function writeStaticRoutePages(
@@ -74,7 +135,7 @@ export function seoRoutePlugin(workspaceRoot: string): Plugin {
     configResolved(config) {
       outDir = join(config.root, config.build.outDir);
     },
-      closeBundle() {
+    closeBundle() {
       const origin = process.env.DADL_SITE_URL?.trim() ?? "";
       const landingTemplate = readFileSync(join(outDir, "index.html"), "utf8");
       writeFileSync(

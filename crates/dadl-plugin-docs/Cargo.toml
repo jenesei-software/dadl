@@ -9,3 +9,5 @@ dadl-model.workspace = true
 dadl-parser.workspace = true
 pulldown-cmark.workspace = true
 serde.workspace = true
+
+serde_json.workspace = true

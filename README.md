@@ -11,7 +11,8 @@ permissions (role-based plus record where conditions pushed into storage queries
 runtime (`apps/web-runtime`) rendering tables, forms, cards, navigation, filters,
 actions, and conditional elements over the Issue Tracker vertical slice (role, user,
 project, issue, comment). The DADL website (`apps/website`) provides an interactive
-particle-wordmark landing page and a browser for this README and `docs/*.md`.
+particle-wordmark landing page and a bilingual browser for `docs/en-US/` and
+`docs/ru-RU/`.
 
 ## How DADL works
 
@@ -102,7 +103,7 @@ by the runtime schema planner, and served through the HTTP API. Reads return sto
 `fields` plus evaluated `computed` values; writes and queries go through the same
 `StoragePort` contract for in-memory or PostgreSQL storage.
 
-High-level concept and roadmap: [`docs/concept.md`](docs/concept.md).
+High-level concept and roadmap: [`docs/en-US/concept.md`](docs/en-US/concept.md).
 
 ## Requirements
 
@@ -160,7 +161,7 @@ cargo run -p dadl-runtime -- --model examples/issue-tracker/dadl.yaml \
 ```
 
 `/api/dev/*` endpoints are disabled by default; CORS allowlist and global rate limit
-(`429 RATE_LIMITED`) are opt-in (`docs/runtime.md`).
+(`429 RATE_LIMITED`) are opt-in (`docs/en-US/runtime.md`).
 
 PostgreSQL pool/TLS/reconnect options are shared by `dadl-runtime` and `dadl dev`:
 
@@ -182,8 +183,8 @@ Supported env variables: `DADL_DATABASE_POOL_SIZE`,
 `DADL_DATABASE_TLS_MODE` (`disable` default, `require`, `verify-full`), and
 `DADL_DATABASE_CA_CERT` (PEM, `verify-full` only). Invalid values fail startup before
 binding or starting Compose; TLS never falls back to plaintext. Pooled connections
-reconnect automatically after PostgreSQL drops them (`docs/runtime.md`,
-`docs/data-engine.md`).
+reconnect automatically after PostgreSQL drops them (`docs/en-US/runtime.md`,
+`docs/en-US/data-engine.md`).
 
 ## Usage
 
@@ -246,15 +247,20 @@ cargo run -p dadl-runtime -- \
   --web-dir apps/website/dist
 ```
 
-The website renders `README.md` and every `docs/*.md` page at `/docs/:slug`
-(`overview` is the README), with sidebar navigation, per-page headings, client-side
-routing for relative Markdown links, client-side docs search across titles/headings/body
-text, and lazy-rendered Mermaid diagrams (source text remains as fallback if rendering
-fails). Each route updates title/description/canonical/Open Graph/Twitter metadata in
+The website renders the English docs (`docs/en-US/README.md` + `docs/en-US/*.md`) at
+`/docs` and `/docs/:slug`, and the Russian mirror (`docs/ru-RU/README.md` +
+`docs/ru-RU/*.md`) at `/docs/ru-RU` and `/docs/ru-RU/:slug`. Both locales share the
+same slugs and grouped
+sidebar sections (`Getting started`, `Guide`, `Platform`, `Roadmap` / localized
+titles), a language switch (`EN-US` / `RU-RU`) preserving the current page, per-page
+headings/TOC, client-side routing for relative Markdown links inside the active locale,
+locale-scoped client-side search across titles/headings/body text, callout styling, and
+lazy-rendered Mermaid diagrams (source text remains as fallback if rendering fails).
+Each route updates localized title/description/canonical/Open Graph/Twitter metadata in
 the browser, and `pnpm website:build` emits baked static route copies under
-`dist/docs/index.html` and `dist/docs/<slug>/index.html` for crawlers/social previews;
-set `DADL_SITE_URL` (for example `https://example.com`) at build time to make canonical
-and `og:url` values absolute.
+`dist/docs/{,ru-RU}/index.html` and `dist/docs/{,ru-RU}/<slug>/index.html` for crawlers
+and social previews; set `DADL_SITE_URL` (for example `https://example.com`) at build
+time to make canonical and `og:url` values absolute.
 
 Build and serve the declarative website model instead:
 
@@ -267,11 +273,14 @@ cargo run -p dadl-runtime -- \
   --web-dir examples/website/dist
 ```
 
-The generated directory includes landing `index.html`, `docs/index.html` from the
-repository README plus every `docs/*.md` slug page (via `source_root: ../..`), docs
-CSS, wordmark CSS/JS, site CSS/script, and `404.html` (served with HTTP 404 by
-`--web-dir` for unknown routes). `pnpm website:parity` builds this model to a temporary
-directory and compares every docs page (titles/sidebar/TOC/headings/links) plus landing
+The generated directory includes landing `index.html`, English docs under `docs/`
+(`docs/index.html` from `docs/en-US/README.md` plus every `docs/en-US/*.md` slug) and
+Russian docs under `docs/ru-RU/` (via `source_root: ../..`), grouped sidebar navigation,
+language switch links, docs CSS + client search/Mermaid script (`docs/docs.css`,
+`docs/docs.js`), wordmark CSS/JS, site CSS/script, and `404.html` (served with HTTP 404
+by `--web-dir` for unknown routes). `pnpm website:parity` builds this model to a
+temporary directory and compares every English and Russian docs page (localized
+titles/grouped sidebar/language switch/TOC/headings/links/metadata) plus landing
 semantic DOM, head tags, and key CSS tokens/declarations against `apps/website` and the
 prototype styles.
 
@@ -298,7 +307,7 @@ cargo run -p dadl-cli -- build my-plugin/model.yaml --out my-plugin/dist --plugi
 cargo run -p dadl-cli -- plugin build my-plugin
 ```
 
-See [`docs/plugin-authoring.md`](docs/plugin-authoring.md) for the complete authoring
+See [`docs/en-US/plugin-authoring.md`](docs/en-US/plugin-authoring.md) for the complete authoring
 guide.
 
 Invalid examples live under `examples/invalid/`.
@@ -333,43 +342,51 @@ npx --yes @fission-ai/openspec@1.15.0 validate --all --strict --no-interactive
 
 ## Documentation
 
-- [`docs/language.md`](docs/language.md) — MVP language reference and restricted
+- [`docs/en-US/`](docs/en-US/) - English documentation bundle (`README.md` overview +
+  language/runtime/data-engine/plugin/site/studio docs with the same slugs as the
+  Russian mirror).
+- [`docs/en-US/language.md`](docs/en-US/language.md) — MVP language reference and restricted
   YAML/JSON profile.
-- [`docs/data-engine.md`](docs/data-engine.md) — Data Engine storage-port contract,
+- [`docs/en-US/data-engine.md`](docs/en-US/data-engine.md) — Data Engine storage-port contract,
   hybrid relational mapping, system schema, migrations, and computed-field policy.
-- [`docs/expressions.md`](docs/expressions.md) — typed expression engine syntax,
+- [`docs/en-US/expressions.md`](docs/en-US/expressions.md) — typed expression engine syntax,
   semantics, errors, and built-in functions.
-- [`docs/dependencies.md`](docs/dependencies.md) — dependency graph, cycles,
+- [`docs/en-US/dependencies.md`](docs/en-US/dependencies.md) — dependency graph, cycles,
   topological evaluation, and incremental recomputation.
-- [`docs/diagnostics.md`](docs/diagnostics.md) — diagnostic shape, codes, and CLI
+- [`docs/en-US/diagnostics.md`](docs/en-US/diagnostics.md) — diagnostic shape, codes, and CLI
   contract.
-- [`docs/concept.md`](docs/concept.md) — preliminary platform concept and long-term
+- [`docs/en-US/concept.md`](docs/en-US/concept.md) — preliminary platform concept and long-term
   plan.
-- [`docs/runtime.md`](docs/runtime.md) - Runtime HTTP API, schema synchronization,
+- [`docs/en-US/runtime.md`](docs/en-US/runtime.md) - Runtime HTTP API, schema synchronization,
   computed-field evaluation, error mapping, and Issue Tracker walkthrough.
-- [`docs/web-runtime.md`](docs/web-runtime.md) - React web runtime setup, static
+- [`docs/en-US/web-runtime.md`](docs/en-US/web-runtime.md) - React web runtime setup, static
   hosting, actor/permissions UI flow, and Issue Tracker walkthrough.
-- [`docs/devtools.md`](docs/devtools.md) - CLI developer tools: model inspection,
+- [`docs/en-US/devtools.md`](docs/en-US/devtools.md) - CLI developer tools: model inspection,
   dependency graphs, expression debugger, templates, and dev workflow.
-- [`docs/studio.md`](docs/studio.md) - DADL Studio editor, runtime dev API,
+- [`docs/en-US/studio.md`](docs/en-US/studio.md) - DADL Studio editor, runtime dev API,
   dependency graph viewer, expression debugger, and dev/static hosting.
-- [`apps/website/`](apps/website/) - Landing page and bundled documentation browser;
-  `pnpm website:dev`, `website:test`, and `website:build`.
-- [`docs/plugins.md`](docs/plugins.md) - Plugin-first kernel architecture (bare
+- [`apps/website/`](apps/website/) - Landing page and bilingual bundled documentation
+  browser (`/docs`, `/docs/ru-RU`); `pnpm website:dev`, `website:test`, and
+  `website:build`.
+- [`docs/en-US/plugins.md`](docs/en-US/plugins.md) - Plugin-first kernel architecture (bare
   `dadl-kernel`, `crates/dadl-standard-plugins`, capability gating,
   `plugins: ["@dadl/preset-app"]`, section/component hooks, `dadl plugins`, external
   `--plugin-dir` manifests/permissions/integrity, sandboxed WASM plugin ABI/limits) and
   extension model.
-- [`docs/plugin-authoring.md`](docs/plugin-authoring.md) - Plugin author guide:
+- [`docs/en-US/plugin-authoring.md`](docs/en-US/plugin-authoring.md) - Plugin author guide:
   `dadl plugin init`/`build` scaffolding, manifest/permissions/integrity, WASM ABI and
   host imports, in-repo Rust plugins, diagnostics/troubleshooting.
-- [`docs/site.md`](docs/site.md) - HTML/site plugin (`@dadl/preset-site`) `site`
+- [`docs/en-US/site.md`](docs/en-US/site.md) - HTML/site plugin (`@dadl/preset-site`) `site`
   schema and static `dadl build` output.
-- [`docs/docs-plugin.md`](docs/docs-plugin.md) - Markdown docs plugin
-  (`@dadl/plugin-docs`): docs schema, sidebar/TOC/link routing, merged build output.
-- [`docs/wordmark-plugin.md`](docs/wordmark-plugin.md) - particle wordmark plugin
+- [`docs/en-US/docs-plugin.md`](docs/en-US/docs-plugin.md) - Markdown docs plugin
+  (`@dadl/plugin-docs`): legacy and localized `locales` collections, grouped
+  navigation, language switch, front matter/callouts/Mermaid/search, sidebar/TOC/link
+  routing, merged build output.
+- [`docs/ru-RU/`](docs/ru-RU/) - Russian translations mirroring the bundled docs and
+  `README.md` with the same slugs for the bilingual website/model.
+- [`docs/en-US/wordmark-plugin.md`](docs/en-US/wordmark-plugin.md) - particle wordmark plugin
   (`@dadl/plugin-particle-wordmark`), component props/assets, and
   `examples/website/dadl.yaml` declarative landing/docs model.
-- [`docs/roadmap.md`](docs/roadmap.md) - remaining backlog including the declarative
+- [`docs/en-US/roadmap.md`](docs/en-US/roadmap.md) - remaining backlog including the declarative
   DADL landing task.
 - [`openspec/`](openspec/) — SDD specs, changes, and the `sdd-loop` schema.

@@ -1,3 +1,5 @@
+export type MetaLocale = "en-US" | "ru-RU";
+
 export interface RouteMeta {
   title: string;
   description: string;
@@ -9,6 +11,7 @@ export interface DocMetaInput {
   slug: string;
   title: string;
   description?: string;
+  locale?: MetaLocale;
 }
 
 export const SITE_NAME = "DADL";
@@ -61,7 +64,16 @@ export function landingMeta(): RouteMeta {
   };
 }
 
-export function docsIndexMeta(): RouteMeta {
+export function docsIndexMeta(locale: MetaLocale = "en-US"): RouteMeta {
+  if (locale === "ru-RU") {
+    return {
+      title: `Документация — ${SITE_NAME}`,
+      description:
+        "Документация DADL: язык, выражения, runtime, data engine, плагины, workflows и инструменты разработчика.",
+      path: "/docs/ru-RU",
+      type: "website",
+    };
+  }
   return {
     title: `Documentation — ${SITE_NAME}`,
     description:
@@ -71,19 +83,39 @@ export function docsIndexMeta(): RouteMeta {
   };
 }
 
+function docRoute(locale: MetaLocale, slug: string): string {
+  const prefix = locale === "ru-RU" ? "/docs/ru-RU" : "/docs";
+  if (slug === "overview") return prefix;
+  return `${prefix}/${slug}`;
+}
+
 export function docMeta(doc: DocMetaInput): RouteMeta {
+  const locale = doc.locale ?? "en-US";
   const description =
     doc.description?.trim() ||
-    `Documentation for ${doc.title} in the ${SITE_NAME} platform.`;
+    (locale === "ru-RU"
+      ? `Документация по разделу «${doc.title}» на платформе ${SITE_NAME}.`
+      : `Documentation for ${doc.title} in the ${SITE_NAME} platform.`);
   return {
     title: `${doc.title} — ${SITE_NAME}`,
     description,
-    path: `/docs/${doc.slug}`,
+    path: docRoute(locale, doc.slug),
     type: "article",
   };
 }
 
-export function notFoundMeta(path: string): RouteMeta {
+export function notFoundMeta(
+  path: string,
+  locale: MetaLocale = "en-US",
+): RouteMeta {
+  if (locale === "ru-RU") {
+    return {
+      title: `Страница не найдена — ${SITE_NAME}`,
+      description: `Страница ${path} не найдена на сайте ${SITE_NAME}.`,
+      path,
+      type: "website",
+    };
+  }
   return {
     title: `Page not found — ${SITE_NAME}`,
     description: `The page ${path} does not exist on the ${SITE_NAME} website.`,

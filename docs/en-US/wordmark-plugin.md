@@ -72,7 +72,8 @@ components or unsafe asset paths fail site build before any pages are written.
 `examples/website/dadl.yaml` uses `@dadl/preset-site`, the particle wordmark component,
 inline `site.css` (stage/landing/not-found styling), Google Fonts `Bricolage Grotesque`,
 a `not_found` page, and a `docs` section with `source_root: ../..` bundling the
-repository `README.md` + every `docs/*.md` page:
+repository docs: `docs/en-US/README.md` + every `docs/en-US/*.md` page and the
+`docs/ru-RU/` mirror:
 
 ```bash
 cargo run -p dadl-cli -- check examples/website/dadl.yaml

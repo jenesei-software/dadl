@@ -158,6 +158,48 @@ body {
   border-color: var(--accent);
 }
 
+.docs-topnav {
+  display: flex;
+  align-items: center;
+  gap: 0.8rem;
+}
+
+.docs-topnav a {
+  color: var(--muted);
+  text-decoration: none;
+  font-size: 0.82rem;
+}
+
+.docs-topnav a:hover {
+  color: var(--ink);
+}
+
+.docs-locales {
+  display: flex;
+  align-items: center;
+  gap: 0.3rem;
+}
+
+.docs-locale {
+  border: 1px solid var(--panel-border);
+  color: var(--muted);
+  text-decoration: none;
+  border-radius: 6px;
+  padding: 0.25rem 0.45rem;
+  font-size: 0.72rem;
+  letter-spacing: 0.04em;
+}
+
+.docs-locale:hover {
+  border-color: var(--accent);
+  color: var(--ink);
+}
+
+.docs-locale.active {
+  color: var(--ink);
+  border-color: var(--accent);
+}
+
 .docs-layout {
   display: grid;
   grid-template-columns: 240px minmax(0, 1fr) 220px;
@@ -264,6 +306,19 @@ body {
   display: flex;
   flex-direction: column;
   gap: 0.15rem;
+}
+
+.docs-nav-group {
+  margin-bottom: 0.9rem;
+}
+
+.docs-nav-group h2 {
+  margin: 0 0 0.35rem;
+  padding: 0 0.55rem;
+  font-size: 0.68rem;
+  text-transform: uppercase;
+  letter-spacing: 0.1em;
+  color: var(--muted);
 }
 
 .docs-sidebar a {
@@ -452,6 +507,22 @@ body {
   background: var(--panel);
 }
 
+.markdown-body blockquote.callout-note {
+  border-left-color: var(--accent);
+}
+
+.markdown-body blockquote.callout-tip {
+  border-left-color: #3d9a67;
+}
+
+.markdown-body blockquote.callout-warning {
+  border-left-color: #c98428;
+}
+
+.markdown-body blockquote.callout-danger {
+  border-left-color: #c94b5c;
+}
+
 .markdown-body hr {
   border: 0;
   border-top: 1px solid var(--panel-border);
@@ -515,6 +586,10 @@ body {
   }
 
   .docs-toc {
+    display: none;
+  }
+
+  .docs-topnav {
     display: none;
   }
 }

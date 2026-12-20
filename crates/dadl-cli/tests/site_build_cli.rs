@@ -211,7 +211,10 @@ docs:
         report["pages"],
         serde_json::json!(["docs/index.html", "docs/language/index.html", "index.html"])
     );
-    assert_eq!(report["assets"], serde_json::json!(["docs/docs.css"]));
+    assert_eq!(
+        report["assets"],
+        serde_json::json!(["docs/docs.css", "docs/docs.js"])
+    );
     let overview = std::fs::read_to_string(out.join("docs/index.html")).unwrap();
     assert!(overview.contains("<h2 id=\"overview-section\">Overview Section</h2>"));
     assert!(overview.contains("href=\"/docs/language/\""));
@@ -242,7 +245,8 @@ fn build_renders_declarative_website_landing_and_docs() {
         "docs/index.html".to_string(),
         "index.html".to_string(),
     ];
-    for entry in std::fs::read_dir(workspace_root().join("docs")).unwrap() {
+    expected_pages.push("docs/ru-RU/index.html".to_string());
+    for entry in std::fs::read_dir(workspace_root().join("docs/en-US")).unwrap() {
         let path = entry.unwrap().path();
         if path.extension().and_then(|ext| ext.to_str()) == Some("md") {
             let stem = path
@@ -250,7 +254,22 @@ fn build_renders_declarative_website_landing_and_docs() {
                 .and_then(|stem| stem.to_str())
                 .unwrap()
                 .to_ascii_lowercase();
-            expected_pages.push(format!("docs/{stem}/index.html"));
+            if stem != "readme" {
+                expected_pages.push(format!("docs/{stem}/index.html"));
+            }
+        }
+    }
+    for entry in std::fs::read_dir(workspace_root().join("docs/ru-RU")).unwrap() {
+        let path = entry.unwrap().path();
+        if path.extension().and_then(|ext| ext.to_str()) == Some("md") {
+            let stem = path
+                .file_stem()
+                .and_then(|stem| stem.to_str())
+                .unwrap()
+                .to_ascii_lowercase();
+            if stem != "readme" {
+                expected_pages.push(format!("docs/ru-RU/{stem}/index.html"));
+            }
         }
     }
     expected_pages.sort();
@@ -268,6 +287,7 @@ fn build_renders_declarative_website_landing_and_docs() {
             "assets/particle-wordmark.js",
             "assets/site.js",
             "docs/docs.css",
+            "docs/docs.js",
             "site.css"
         ])
     );
@@ -302,6 +322,12 @@ fn build_renders_declarative_website_landing_and_docs() {
     let wordmark = std::fs::read_to_string(out.join("docs/wordmark-plugin/index.html")).unwrap();
     assert!(wordmark.contains("Particle Wordmark Plugin"));
     assert!(wordmark.contains("href=\"/docs/docs-plugin/\""));
+    let ru_language = std::fs::read_to_string(out.join("docs/ru-RU/language/index.html")).unwrap();
+    assert!(ru_language.contains("lang=\"ru-RU\""));
+    assert!(ru_language.contains("Справочник по языку DADL MVP"));
+    assert!(ru_language.contains("href=\"/docs/language/\" hreflang=\"en-US\""));
+    assert!(out.join("docs/docs.js").is_file());
+    assert!(out.join("docs/ru-RU/index.html").is_file());
     let not_found = std::fs::read_to_string(out.join("404.html")).unwrap();
     assert!(not_found.contains("<main class=\"not-found-page\">"));
     assert!(not_found.contains("<h1 id=\"not-found-title\">Page not found</h1>"));
