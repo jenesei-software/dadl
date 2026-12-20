@@ -284,9 +284,10 @@ pnpm website:build:dadl
 CI (`.github/workflows/ci.yml`) runs Rust fmt/clippy/tests with a PostgreSQL 16
 service, frontend tests/builds + `website:parity`, and uploads the generated
 `dist-site` artifact. `.github/workflows/website-pages.yml` builds and deploys the
-static site to GitHub Pages on `main`/manual dispatch; generated links are root-absolute
-(`/docs`, `/assets`), so Pages must serve at a domain root (custom domain or
-`<user>.github.io`) rather than a project subpath.
+static site to GitHub Pages on `main` for public repositories or on manual dispatch
+(private repositories without a Pages-capable plan are skipped automatically to avoid
+red runs); generated links are root-absolute (`/docs`, `/assets`), so Pages must serve
+at a domain root (custom domain or `<user>.github.io`) rather than a project subpath.
 
 Create and run a new external WebAssembly plugin scaffold:
 
