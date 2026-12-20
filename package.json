@@ -13,6 +13,9 @@
     "website:build": "pnpm --dir apps/website build",
     "website:test": "pnpm --dir apps/website test",
     "website:parity": "pnpm --dir apps/website parity",
-    "website:build:dadl": "cargo run -p dadl-cli -- build examples/website/dadl.yaml --out dist-site --format json"
+    "website:build:dadl": "cargo run -p dadl-cli -- build examples/website/dadl.yaml --out dist-site --format json",
+    "backlog:check": "node scripts/backlog.mjs check",
+    "backlog:render": "node scripts/backlog.mjs render",
+    "backlog:test": "node --test scripts/backlog.test.mjs"
   }
 }

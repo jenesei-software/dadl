@@ -355,8 +355,17 @@ SDD-проверки:
 ```bash
 node scripts/sdd-state.mjs check
 node scripts/check-change-size.mjs
+node scripts/backlog.mjs check
+node --test scripts/backlog.test.mjs
 npx --yes @fission-ai/openspec@1.15.0 validate --all --strict --no-interactive
 ```
+
+Централизованный бэклог: редактируйте `docs/backlog.json` (единый канонический
+источник с текстами `en`/`ru`, статусами и зависимостями), затем запустите
+`node scripts/backlog.mjs render` (или `pnpm backlog:render`) для перегенерации
+`docs/en-US/roadmap.md` и `docs/ru-RU/roadmap.md`. `node scripts/backlog.mjs check`
+падает на невалидных пунктах или устаревших страницах дорожной карты и выполняется
+в CI.
 
 ## Документация
 
@@ -406,6 +415,9 @@ npx --yes @fission-ai/openspec@1.15.0 validate --all --strict --no-interactive
 - [`docs/wordmark-plugin.md`](wordmark-plugin.md) - плагин частичного словесного
   логотипа (`@dadl/plugin-particle-wordmark`), пропсы/ресурсы компонента и
   декларативная модель целевой страницы/документации `examples/website/dadl.yaml`.
-- [`docs/roadmap.md`](roadmap.md) - оставшийся бэклог, включая задачу
-  декларативной целевой страницы DADL.
+- [`docs/backlog.json`](../../docs/backlog.json) - канонический централизованный
+  бэклог (локализованные снимок, разделы, пункты, статусы, приоритеты, зависимости,
+  следующий шаг); редактируйте его и запускайте `node scripts/backlog.mjs render`.
+- [`docs/ru-RU/roadmap.md`](roadmap.md) - сгенерированная русская страница
+  дорожной карты/бэклога (английское зеркало генерируется в `docs/en-US/roadmap.md`).
 - [`openspec/`](../../openspec/) — SDD-спецификации, изменения и схема `sdd-loop`.

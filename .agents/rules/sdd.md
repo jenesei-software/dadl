@@ -66,6 +66,7 @@ Each `verify.md` declares `Implementation scope:` as a comma-separated list of r
 - Strictly validate OpenSpec: `npx --yes @fission-ai/openspec@1.15.0 validate --all --strict --no-interactive`.
 - Strictly validate archived changes: `npx --yes @fission-ai/openspec@1.15.0 validate --archived --strict --no-interactive`.
 - Print fingerprints for an active change: `node scripts/sdd-state.mjs fingerprint -- <change-name>`.
+- Validate/render centralized backlog: `node scripts/backlog.mjs check`, `node scripts/backlog.mjs render`, `node --test scripts/backlog.test.mjs` (`docs/backlog.json` is canonical; generated roadmap pages must not be hand-edited).
 
 The project has no code checks yet. When the project defines them, run them together with the SDD checks above.
 

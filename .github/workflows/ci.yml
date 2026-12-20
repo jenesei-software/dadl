@@ -59,6 +59,8 @@ jobs:
         with:
           node-version: 22
           cache: pnpm
+      - run: node scripts/backlog.mjs check
+      - run: node --test scripts/backlog.test.mjs
       - run: pnpm install --frozen-lockfile
       - run: pnpm --dir apps/web-runtime test
       - run: pnpm --dir apps/web-runtime build

@@ -15,6 +15,7 @@ SDD tooling runs on Node.js only:
 - OpenSpec CLI: `npx --yes @fission-ai/openspec@1.15.0 <command>` (pinned version, no global install required).
 - Generated `openspec-*` skills use bare `openspec ...` commands; treat every such command as `npx --yes @fission-ai/openspec@1.15.0 ...`.
 - Repository guards: `node scripts/sdd-state.mjs check`, `node scripts/sdd-state.mjs fingerprint -- <change-name>`, `node scripts/check-change-size.mjs`.
+- Centralized backlog: `docs/backlog.json` is the single canonical source; never hand-edit generated `docs/en-US/roadmap.md` or `docs/ru-RU/roadmap.md`. Update the JSON, run `node scripts/backlog.mjs render`, and keep `node scripts/backlog.mjs check` passing (also run `node --test scripts/backlog.test.mjs`).
 
 Keep a change inside the reviewable budget: at most 4 capabilities and 24 delta scenarios, enforced by `node scripts/check-change-size.mjs` (changes created on or after 2026-11-09). Split a larger change into sequential ones instead of growing a single verification cycle.
 

@@ -340,8 +340,16 @@ SDD checks:
 ```bash
 node scripts/sdd-state.mjs check
 node scripts/check-change-size.mjs
+node scripts/backlog.mjs check
+node --test scripts/backlog.test.mjs
 npx --yes @fission-ai/openspec@1.15.0 validate --all --strict --no-interactive
 ```
+
+Centralized backlog: edit `docs/backlog.json` (single canonical source with `en`/`ru`
+text and statuses/dependencies), then run `node scripts/backlog.mjs render` (or
+`pnpm backlog:render`) to regenerate `docs/en-US/roadmap.md` and
+`docs/ru-RU/roadmap.md`. `node scripts/backlog.mjs check` fails on invalid items or
+stale generated roadmap pages and runs in CI.
 
 ## Documentation
 
@@ -390,6 +398,9 @@ npx --yes @fission-ai/openspec@1.15.0 validate --all --strict --no-interactive
 - [`docs/en-US/wordmark-plugin.md`](docs/en-US/wordmark-plugin.md) - particle wordmark plugin
   (`@dadl/plugin-particle-wordmark`), component props/assets, and
   `examples/website/dadl.yaml` declarative landing/docs model.
-- [`docs/en-US/roadmap.md`](docs/en-US/roadmap.md) - remaining backlog including the declarative
-  DADL landing task.
+- [`docs/backlog.json`](docs/backlog.json) - canonical centralized backlog (localized
+  snapshot, sections, items, statuses, priorities, dependencies, next step); edit it
+  and run `node scripts/backlog.mjs render`.
+- [`docs/en-US/roadmap.md`](docs/en-US/roadmap.md) - generated English roadmap/backlog
+  page (Russian mirror generated at `docs/ru-RU/roadmap.md`).
 - [`openspec/`](openspec/) — SDD specs, changes, and the `sdd-loop` schema.
